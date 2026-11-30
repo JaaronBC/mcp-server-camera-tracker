@@ -16,6 +16,7 @@ from ultralytics import YOLO
 from ultralytics.utils.plotting import Annotator, colors
 
 from agents.dashboard.config import CAPTURES_DIR
+from agents.drone_identification import AsyncDroneIdentificationRuntime
 from agents.tracking.calibration import GroundPlaneCalibration, load_ground_plane_calibration
 from agents.coordinator import AgentCoordinator
 from agents.tracking.agent_tracking import (
@@ -354,8 +355,9 @@ def _publish_tracking_outputs(
     udp_socket,
     stable_identity_visualization_enabled: bool,
     display_identity_by_track: dict[str, dict[str, Any]] | None = None,
+    drone_labels_by_track: dict[str, str] | None = None,
 ) -> None:
-    if stable_identity_visualization_enabled:
+    if stable_identity_visualization_enabled or drone_labels_by_track:
         annotated = result.plot(labels=False)
     else:
         annotated = result.plot()
@@ -364,6 +366,7 @@ def _publish_tracking_outputs(
         tracking_candidates=tracking_candidates,
         stable_identity_visualization_enabled=stable_identity_visualization_enabled,
         display_identity_by_track=display_identity_by_track,
+        drone_labels_by_track=drone_labels_by_track,
         result_names=getattr(result, "names", None),
     )
     commit_live_tracking_frame_state(
@@ -512,9 +515,10 @@ def _apply_stable_identity_webcam_overlays(
     tracking_candidates,
     stable_identity_visualization_enabled: bool,
     display_identity_by_track: dict[str, dict[str, Any]] | None,
+    drone_labels_by_track: dict[str, str] | None = None,
     result_names: dict[int, str] | None = None,
 ) -> None:
-    if not stable_identity_visualization_enabled:
+    if not stable_identity_visualization_enabled and not drone_labels_by_track:
         return
 
     annotator = Annotator(frame, line_width=None, font_size=None, pil=False)
@@ -560,6 +564,13 @@ def _apply_stable_identity_webcam_overlays(
         identity_label = display_label if has_mapped_identity else f"id:{track_id}"
 
         label_parts = [class_name, identity_label]
+        drone_label = (
+            drone_labels_by_track.get(track_id)
+            if isinstance(drone_labels_by_track, dict)
+            else None
+        )
+        if isinstance(drone_label, str) and drone_label.strip():
+            label_parts.append(drone_label.strip())
         if isinstance(confidence_text, str):
             label_parts.append(confidence_text)
         rendered_label = " ".join(label_parts)
@@ -1155,6 +1166,7 @@ def run_live_tracking_loop(
     is_video_file = configured_video_path is not None
 
     model, camera, calibration, udp_socket, tracking_runtime = initialized
+    drone_identification_runtime = AsyncDroneIdentificationRuntime()
     frame_buffer = _LatestFrameBuffer()
     capture_stop_event = threading.Event()
     capture_thread = threading.Thread(
@@ -1237,6 +1249,17 @@ def run_live_tracking_loop(
                 max_ground_x=MAX_GROUND_X,
                 max_ground_z=MAX_GROUND_Z,
             )
+            drone_identification_runtime.submit_new_tracks(frame, tracking_candidates)
+            visible_track_ids = {
+                candidate.yolo_track_id
+                for candidate in tracking_candidates
+                if isinstance(candidate.yolo_track_id, str)
+            }
+            drone_labels_by_track = {
+                track_id: label
+                for track_id, label in drone_identification_runtime.labels_snapshot().items()
+                if track_id in visible_track_ids
+            }
 
             _consume_identity_reassociation_if_enabled(
                 state=state,
@@ -1306,6 +1329,7 @@ def run_live_tracking_loop(
                     TRACKING_STABLE_IDENTITY_VISUALIZATION_ENABLED
                 ),
                 display_identity_by_track=display_identity_by_track,
+                drone_labels_by_track=drone_labels_by_track,
             )
             publish_ms = (time.perf_counter() - publish_started) * 1000.0
             frame_age_ms = max(
@@ -1371,6 +1395,7 @@ def run_live_tracking_loop(
             )
         except OSError:
             pass
+        drone_identification_runtime.shutdown()
         udp_socket.close()
         tracking_runtime.shutdown()
         camera.release()

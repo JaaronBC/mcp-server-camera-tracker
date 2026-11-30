@@ -70,8 +70,9 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
     def test_resolve_model_path_uses_drone_model(self) -> None:
         self.assertEqual(
             resolve_model_path(),
-            str(Path(__file__).resolve().parents[1] / "YoloModels" / "yolov8.pt"),
+            str(Path(__file__).resolve().parents[1] / "YoloModels" / "droneModel.pt"),
         )
+        self.assertTrue(Path(resolve_model_path()).is_file())
 
     def test_video_frames_are_shown_and_tracked(self) -> None:
         frame = np.zeros((24, 32, 3), dtype=np.uint8)

@@ -461,6 +461,40 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
 
         self.assertEqual(fake_result.plot_calls[0], {})
 
+    def test_drone_identification_label_is_drawn_on_the_yolo_frame(self) -> None:
+        state = SharedDashboardState()
+        fake_result = _FakePlotResult()
+        fake_annotator = _FakeAnnotator()
+        candidate = _candidate(
+            detection_id="det-12",
+            yolo_track_id="12",
+            timestamp=350.0,
+            detection_reference="fdet-12",
+        )
+
+        with (
+            patch.object(tracking_loop, "publish_tracking_frame_message", return_value={}),
+            patch.object(tracking_loop, "Annotator", return_value=fake_annotator),
+        ):
+            tracking_loop._publish_tracking_outputs(
+                state=state,
+                result=fake_result,
+                now=350.0,
+                tracks={"12": self._track_snapshot(track_id="12", timestamp=350.0)},
+                tracking_candidates=[candidate],
+                tracking_agent_observation=None,
+                trail_length=20,
+                detections_for_file=[],
+                udp_socket=None,
+                stable_identity_visualization_enabled=False,
+                display_identity_by_track={},
+                drone_labels_by_track={"12": "DJI Mini 4 Pro"},
+            )
+
+        self.assertEqual(fake_result.plot_calls[0].get("labels"), False)
+        drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
+        self.assertIn("person id:12 DJI Mini 4 Pro 0.90", drawn_texts)
+
     def test_stable_overlay_formats_provisional_confirmed_and_fallback_labels(self) -> None:
         frame = np.zeros((120, 160, 3), dtype=np.uint8)
         fake_annotator = _FakeAnnotator()
