@@ -985,7 +985,7 @@ def run_live_tracking_loop(
     frame_index = 0
     previous_gray = None
     last_detection_at = 0.0
-    detection_stride = 2
+    detection_stride = 3
     motion_threshold = 0.01
     min_detection_interval = 0.25
     max_detection_gap = 1.0
