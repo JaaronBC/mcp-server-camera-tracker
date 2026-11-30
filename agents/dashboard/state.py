@@ -12,10 +12,74 @@ from agents.tracking.observation_feedback import TrackingObservationFeedbackCons
 from agents.tracking.identity_registry import PersistentIdentityRegistry
 
 
+class TrackingLoopMetrics:
+    WINDOW_SIZE = 120
+    TIMING_FIELDS = (
+        "capture_ms",
+        "inference_ms",
+        "postprocessing_ms",
+        "publish_ms",
+        "frame_age_ms",
+    )
+
+    def __init__(self) -> None:
+        self._samples: deque[dict[str, float | int]] = deque(maxlen=self.WINDOW_SIZE)
+        self._skipped_frames_total = 0
+
+    def record_frame(
+        self,
+        *,
+        capture_ms: float,
+        inference_ms: float,
+        postprocessing_ms: float,
+        publish_ms: float,
+        frame_age_ms: float,
+        skipped_frames: int,
+    ) -> None:
+        self._samples.append(
+            {
+                "capture_ms": capture_ms,
+                "inference_ms": inference_ms,
+                "postprocessing_ms": postprocessing_ms,
+                "publish_ms": publish_ms,
+                "frame_age_ms": frame_age_ms,
+                "skipped_frames": skipped_frames,
+            }
+        )
+        self._skipped_frames_total += skipped_frames
+
+    def snapshot(self) -> dict[str, Any]:
+        if self._samples:
+            timings = {}
+            for field in self.TIMING_FIELDS:
+                values = [float(sample[field]) for sample in self._samples]
+                timings[field] = {
+                    "last_ms": values[-1],
+                    "average_ms": sum(values) / len(values),
+                    "max_ms": max(values),
+                }
+            skipped_frames_last = int(self._samples[-1]["skipped_frames"])
+        else:
+            timings = {
+                field: {"last_ms": None, "average_ms": None, "max_ms": None}
+                for field in self.TIMING_FIELDS
+            }
+            skipped_frames_last = 0
+
+        return {
+            "sample_count": len(self._samples),
+            "window_size": self.WINDOW_SIZE,
+            "timings": timings,
+            "skipped_frames_last": skipped_frames_last,
+            "skipped_frames_total": self._skipped_frames_total,
+        }
+
+
 class SharedDashboardState:
     def __init__(self, video_path: str | None = None) -> None:
         self.lock = threading.Lock()
         self.running = True
+        self.tracking_loop_metrics = TrackingLoopMetrics()
 
         self.camera_status = "starting"
         self.detector_status = "starting"

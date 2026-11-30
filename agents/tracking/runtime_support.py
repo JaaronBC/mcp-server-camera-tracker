@@ -330,7 +330,7 @@ def commit_live_tracking_frame_state(
     with state.lock:
         state.latest_annotated_frame = annotated_frame
         state.frame_height, state.frame_width = annotated_frame.shape[:2]
-        state.last_live_frame_time = now
+        state.last_live_frame_time = max(state.last_live_frame_time, now)
         state.last_observation_time = now
         state.camera_status = "connected"
         state.detector_status = "running"

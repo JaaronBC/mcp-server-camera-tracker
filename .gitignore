@@ -448,3 +448,4 @@ agents/captures/**
 !captures/probes/**/*.patch
 
 yolo11n.pt
+YoloModels/drone-yolo11x.pt
