@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
+import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import cv2
+import torch
 from ultralytics import YOLO
 from ultralytics.utils.plotting import Annotator, colors
 
@@ -67,12 +71,100 @@ from .config import (
     TRACKING_STABLE_IDENTITY_VISUALIZATION_ENABLED,
 )
 from .state import SharedDashboardState
+from .timestamped_bytetrack import (
+    TRACKER_TIMEBASE_SECONDS,
+    register_timestamped_bytetrack,
+    use_capture_monotonic_timestamp,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+TRACKER_CONFIG_PATH = Path(__file__).with_name("bytetrack.yaml")
+YOLO_INFERENCE_INTERVAL_SECONDS = TRACKER_TIMEBASE_SECONDS
+
+
+@dataclass(frozen=True)
+class _CapturedFrame:
+    sequence: int
+    frame: Any
+    captured_at: float
+    captured_monotonic_at: float
+    capture_duration_ms: float
+
+
+class _LatestFrameBuffer:
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._sequence = 0
+        self._frame: _CapturedFrame | None = None
+        self._finished = False
+        self._error: Exception | None = None
+
+    def publish(
+        self,
+        frame: Any,
+        captured_at: float,
+        captured_monotonic_at: float,
+        capture_duration_ms: float,
+    ) -> None:
+        with self._condition:
+            if self._finished:
+                return
+            self._sequence += 1
+            self._frame = _CapturedFrame(
+                sequence=self._sequence,
+                frame=frame,
+                captured_at=captured_at,
+                captured_monotonic_at=captured_monotonic_at,
+                capture_duration_ms=capture_duration_ms,
+            )
+            self._condition.notify_all()
+
+    def finish(self, error: Exception | None = None) -> None:
+        with self._condition:
+            if error is not None or not self._finished:
+                self._error = error
+            self._finished = True
+            self._condition.notify_all()
+
+    def wait_for_newer(
+        self,
+        after_sequence: int,
+        not_before: float,
+        timeout: float = 0.1,
+    ) -> _CapturedFrame | None:
+        timeout_deadline = time.monotonic() + timeout
+        with self._condition:
+            while True:
+                now = time.monotonic()
+                if (
+                    self._sequence > after_sequence
+                    and self._frame is not None
+                    and now >= not_before
+                ):
+                    return self._frame
+                if self._finished and self._sequence <= after_sequence:
+                    return None
+
+                remaining = timeout_deadline - now
+                if remaining <= 0:
+                    return None
+                if self._sequence > after_sequence:
+                    remaining = min(remaining, max(0.0, not_before - now))
+                self._condition.wait(timeout=remaining)
+
+    @property
+    def finished(self) -> bool:
+        with self._condition:
+            return self._finished
+
+    @property
+    def error(self) -> Exception | None:
+        with self._condition:
+            return self._error
 
 
 def resolve_model_path() -> str:
-    return str(PROJECT_ROOT / "YoloModels" / "droneModel.pt")
+    return str(PROJECT_ROOT / "YoloModels" / "drone-yolo11x.pt")
 
 
 def build_tracking_message(timestamp: float, detections: list[dict]) -> dict:
@@ -92,16 +184,110 @@ def _capture_frame_or_mark_error(state: SharedDashboardState, camera) -> tuple[b
     return True, frame
 
 
-def _run_detection_or_mark_error(state: SharedDashboardState, model: YOLO, frame):
+def _capture_latest_frames(
+    state: SharedDashboardState,
+    camera,
+    frame_buffer: _LatestFrameBuffer,
+    stop_event: threading.Event,
+    is_video_file: bool,
+    source: str | int,
+) -> None:
     try:
-        result = model.track(
-            source=frame,
-            tracker="bytetrack.yaml",
-            classes=[0],
-            persist=True,
-            verbose=False,
-            conf=0.65,
-        )[0]
+        frame_interval = 0.0
+        if is_video_file:
+            fps = float(camera.get(cv2.CAP_PROP_FPS))
+            frame_interval = 1.0 / fps if math.isfinite(fps) and fps > 0 else 1.0 / 30.0
+        next_capture_at = time.monotonic()
+
+        while not stop_event.is_set():
+            with state.lock:
+                if not state.running:
+                    break
+
+            if frame_interval:
+                wait_seconds = next_capture_at - time.monotonic()
+                if wait_seconds > 0 and stop_event.wait(wait_seconds):
+                    break
+
+            capture_started = time.perf_counter()
+            if is_video_file:
+                ok, frame = camera.read()
+            else:
+                ok, frame = _capture_frame_or_mark_error(state, camera)
+            capture_duration_ms = (time.perf_counter() - capture_started) * 1000.0
+            if not ok:
+                if not is_video_file:
+                    continue
+                if stop_event.is_set():
+                    break
+
+                frame_count = camera.get(cv2.CAP_PROP_FRAME_COUNT)
+                frame_position = camera.get(cv2.CAP_PROP_POS_FRAMES)
+                is_video_end = frame_count > 0 and frame_position >= frame_count
+                with state.lock:
+                    if state.detector_status != "error":
+                        if is_video_end:
+                            state.camera_status = "stopped"
+                            state.detector_status = "stopped"
+                            state.input_error = None
+                        else:
+                            state.camera_status = "frame_error"
+                            state.detector_status = "error"
+                            state.input_error = f"Unable to read a frame from {source!r}."
+                break
+
+            if frame is None:
+                raise RuntimeError("Camera returned an empty frame.")
+
+            captured_at = time.time()
+            captured_monotonic_at = time.monotonic()
+            with state.lock:
+                if state.detector_status != "error":
+                    state.camera_status = "connected"
+                    state.input_error = None
+                state.frame_height, state.frame_width = frame.shape[:2]
+                state.last_live_frame_time = captured_at
+            frame_buffer.publish(
+                frame,
+                captured_at,
+                captured_monotonic_at,
+                capture_duration_ms,
+            )
+
+            if frame_interval:
+                next_capture_at += frame_interval
+                next_capture_at = max(next_capture_at, time.monotonic())
+    except Exception as error:
+        frame_buffer.finish(error)
+    else:
+        frame_buffer.finish()
+
+
+def _resolve_yolo_device() -> int | str:
+    return 0 if torch.cuda.is_available() else "cpu"
+
+
+def _run_detection_or_mark_error(
+    state: SharedDashboardState,
+    model: YOLO,
+    frame,
+    device: int | str,
+    captured_monotonic_at: float,
+):
+    try:
+        register_timestamped_bytetrack()
+        with use_capture_monotonic_timestamp(captured_monotonic_at):
+            result = model.track(
+                source=frame,
+                tracker=str(TRACKER_CONFIG_PATH),
+                classes=[0],
+                persist=True,
+                verbose=False,
+                conf=0.1,
+                imgsz=640,
+                augment=False,
+                device=device,
+            )[0]
     except Exception as error:
         with state.lock:
             state.camera_status = "frame_error"
@@ -969,44 +1155,65 @@ def run_live_tracking_loop(
     is_video_file = configured_video_path is not None
 
     model, camera, calibration, udp_socket, tracking_runtime = initialized
-
+    frame_buffer = _LatestFrameBuffer()
+    capture_stop_event = threading.Event()
+    capture_thread = threading.Thread(
+        target=_capture_latest_frames,
+        args=(state, camera, frame_buffer, capture_stop_event, is_video_file, source),
+        daemon=True,
+    )
     try:
+        inference_device = _resolve_yolo_device()
+        if isinstance(inference_device, int):
+            print(
+                "YOLO inference using CUDA device "
+                f"{inference_device}: {torch.cuda.get_device_name(inference_device)}"
+            )
+        else:
+            print("CUDA unavailable; YOLO inference is falling back to CPU.")
+
+        capture_thread.start()
+        last_frame_sequence = 0
+        next_inference_at = time.monotonic()
         while True:
             with state.lock:
                 if not state.running:
                     break
 
-            if is_video_file:
-                ok, frame = camera.read()
-                if not ok:
-                    frame_count = camera.get(cv2.CAP_PROP_FRAME_COUNT)
-                    frame_position = camera.get(cv2.CAP_PROP_POS_FRAMES)
-                    is_video_end = frame_count > 0 and frame_position >= frame_count
-                    with state.lock:
-                        if is_video_end:
-                            state.camera_status = "stopped"
-                            state.detector_status = "stopped"
-                            state.input_error = None
-                        else:
-                            state.camera_status = "frame_error"
-                            state.detector_status = "error"
-                            state.input_error = f"Unable to read a frame from {source!r}."
+            next_frame = frame_buffer.wait_for_newer(
+                last_frame_sequence,
+                next_inference_at,
+            )
+            if next_frame is None:
+                if frame_buffer.error is not None:
+                    raise frame_buffer.error
+                if frame_buffer.finished:
                     break
-            else:
-                ok, frame = _capture_frame_or_mark_error(state, camera)
-                if not ok:
-                    continue
-            assert frame is not None
+                with state.lock:
+                    if not state.running:
+                        break
+                continue
 
-            now = time.time()
             with state.lock:
-                state.camera_status = "connected"
-                state.detector_status = "running"
-                state.input_error = None
-                state.frame_height, state.frame_width = frame.shape[:2]
-                state.last_live_frame_time = now
+                if not state.running:
+                    break
+                if state.detector_status != "error":
+                    state.detector_status = "running"
+            skipped_frames = max(0, next_frame.sequence - last_frame_sequence - 1)
+            last_frame_sequence = next_frame.sequence
+            frame = next_frame.frame
+            frame_timestamp = next_frame.captured_at
+            next_inference_at = time.monotonic() + YOLO_INFERENCE_INTERVAL_SECONDS
 
-            detection_result = _run_detection_or_mark_error(state, model, frame)
+            inference_started = time.perf_counter()
+            detection_result = _run_detection_or_mark_error(
+                state,
+                model,
+                frame,
+                inference_device,
+                next_frame.captured_monotonic_at,
+            )
+            inference_ms = (time.perf_counter() - inference_started) * 1000.0
             if isinstance(detection_result, tuple) and len(detection_result) == 2:
                 result, should_break = detection_result
             else:
@@ -1016,13 +1223,14 @@ def run_live_tracking_loop(
                     break
                 continue
 
-            now = time.time()
+            postprocessing_started = time.perf_counter()
+            processing_now = time.time()
             with state.lock:
                 track_trails_snapshot = dict(state.track_trails)
             tracks, detections_for_file, tracking_candidates, selected_event_reasons = build_tracking_frame_outputs(
                 boxes=result.boxes,
                 model_names=model.names,
-                now=now,
+                now=frame_timestamp,
                 frame_shape=frame.shape,
                 calibration=calibration,
                 track_trails=track_trails_snapshot,
@@ -1032,13 +1240,13 @@ def run_live_tracking_loop(
 
             _consume_identity_reassociation_if_enabled(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracking_candidates=tracking_candidates,
             )
 
             _update_identity_registry_if_enabled(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracking_candidates=tracking_candidates,
             )
 
@@ -1050,7 +1258,7 @@ def run_live_tracking_loop(
             tracking_agent_observation = _apply_tracking_agent_runtime_cycle(
                 state=state,
                 tracking_runtime=tracking_runtime,
-                now=now,
+                now=processing_now,
                 frame=frame,
                 tracks=tracks,
                 tracking_candidates=tracking_candidates,
@@ -1060,32 +1268,34 @@ def run_live_tracking_loop(
             _package_tracking_evidence_if_enabled(
                 state=state,
                 frame=frame,
-                now=now,
+                now=frame_timestamp,
                 tracking_candidates=tracking_candidates,
                 tracking_agent_observation=tracking_agent_observation,
             )
 
             _consume_tracking_observation_feedback(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracks=tracks,
             )
 
             _generate_tracking_estimate_proposals(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracks=tracks,
             )
 
             _publish_tracking_estimate_diagnostics(
                 state=state,
-                now=now,
+                now=processing_now,
             )
 
+            postprocessing_ms = (time.perf_counter() - postprocessing_started) * 1000.0
+            publish_started = time.perf_counter()
             _publish_tracking_outputs(
                 state=state,
                 result=result,
-                now=now,
+                now=frame_timestamp,
                 tracks=tracks,
                 tracking_candidates=tracking_candidates,
                 tracking_agent_observation=tracking_agent_observation,
@@ -1097,6 +1307,20 @@ def run_live_tracking_loop(
                 ),
                 display_identity_by_track=display_identity_by_track,
             )
+            publish_ms = (time.perf_counter() - publish_started) * 1000.0
+            frame_age_ms = max(
+                0.0,
+                (time.monotonic() - next_frame.captured_monotonic_at) * 1000.0,
+            )
+            with state.lock:
+                state.tracking_loop_metrics.record_frame(
+                    capture_ms=next_frame.capture_duration_ms,
+                    inference_ms=inference_ms,
+                    postprocessing_ms=postprocessing_ms,
+                    publish_ms=publish_ms,
+                    frame_age_ms=frame_age_ms,
+                    skipped_frames=skipped_frames,
+                )
     except Exception as error:
         with state.lock:
             state.camera_status = "frame_error"
@@ -1131,6 +1355,10 @@ def run_live_tracking_loop(
             state.tracking_stable_identity_visualization_enabled = False
             state.latest_tracking_display_identity_by_track = {}
             state.latest_tracking_display_identity_summary = None
+        capture_stop_event.set()
+        frame_buffer.finish()
+        if capture_thread.is_alive():
+            capture_thread.join(timeout=1.0)
         if evidence_store is not None:
             evidence_store.shutdown()
         try:

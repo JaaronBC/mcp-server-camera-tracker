@@ -17,6 +17,19 @@ py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 
+For Windows systems with an NVIDIA GPU, install the CUDA-enabled PyTorch builds instead:
+
+```powershell
+python -m pip install -r requirements-gpu.txt
+```
+
+The tracking loop selects CUDA device 0 when PyTorch reports CUDA available, and otherwise
+prints that it is using the CPU fallback. Verify GPU support in the project environment with:
+
+```powershell
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+```
+
 Mac:
 python3.13 -m venv .venv
 source .venv/bin/activate
@@ -28,6 +41,39 @@ Set shared model endpoint configuration in your environment or `.env`:
 - `OPENAI_BASE_URL=https://128.171.10.83:9443/v1`
 
 If `OPENAI_BASE_URL` is unset, the project defaults to `https://128.171.10.83:9443/v1`.
+
+### Drone detector model
+
+Live tracking loads `YoloModels\drone-yolo11x.pt`, a YOLO11x drone checkpoint referenced by the
+[Drone-Detection project](https://github.com/harshagarwalnyu/Drone-Detection) and hosted at
+[Hugging Face](https://huggingface.co/doguilmak/Drone-Detection-YOLOv11x). Download the checkpoint
+into that path before starting live tracking:
+
+```powershell
+Invoke-WebRequest `
+  -Uri "https://huggingface.co/doguilmak/Drone-Detection-YOLOv11x/resolve/main/weight/best.pt" `
+  -OutFile "YoloModels\drone-yolo11x.pt"
+```
+
+Verify the downloaded file with SHA-256
+`8762f0759ddab1cdcf5a39fe95ff8ef676e90d0f4406394ce75ff50bb25aca4a`. The checkpoint is a
+single-class detector (`drone`, class `0`). Inference uses the source project's `conf=0.1`,
+`imgsz=640`, and no test-time augmentation; this application continues to use its existing
+ByteTrack integration. On a supplied 341-frame, 1080p clip, 640px detected a drone in all frames,
+while 960px did so in 339. Mean inference time was 28.0 ms/frame at 640px and 47.3 ms/frame at
+960px on an RTX 5050. Sampled detections looked comparable, and 640px detected the blurred drone
+in the final frame where 960px did not. The clip has no ground-truth labels, so this is a limited
+comparison rather than a formal accuracy measurement; validate against representative footage
+before relying on it. The published accuracy and latency are from the model's own validation
+setup.
+
+Camera capture runs independently from inference and retains only the newest frame, overwriting
+intermediate frames instead of queuing stale work. YOLO inference is capped at 10 frames per second;
+video files are read at their reported playback rate. The timestamp-aware ByteTrack adapter advances
+motion prediction and expires lost tracks using capture timestamps, with a 1.5-second retention
+window rather than a count of detector calls. The dashboard header reports rolling 120-frame
+average and maximum capture-read, YOLO, post-processing, publish, and frame-age times, along with
+the latest and cumulative count of frames overwritten before inference.
 
 ## Testing
 
