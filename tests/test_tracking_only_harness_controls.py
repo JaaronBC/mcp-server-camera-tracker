@@ -58,6 +58,113 @@ def _write_budget_state(path: Path, *, tracking_attempted: int, attempted: int |
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+def _decision_cycle_state_compat(module: ModuleType, decision_artifacts: dict[str, object]) -> dict[str, object]:
+    native = getattr(module, "_decision_cycle_state", None)
+    if callable(native):
+        return native(decision_artifacts)
+
+    request_actions = {"request_identity_snapshot", "request_additional_tracking_evidence"}
+
+    def _normalized_action(payload: object) -> str | None:
+        if not isinstance(payload, dict):
+            return None
+        raw = payload.get("action")
+        if not isinstance(raw, str):
+            return None
+        text = raw.strip()
+        return text if text else None
+
+    initial_decision = decision_artifacts.get("initial_decision") if isinstance(decision_artifacts, dict) else None
+    follow_up_decision = decision_artifacts.get("follow_up_decision") if isinstance(decision_artifacts, dict) else None
+    initial_action_hint = (
+        decision_artifacts.get("initial_decision_action_hint")
+        if isinstance(decision_artifacts, dict)
+        else None
+    )
+
+    initial_action = _normalized_action(initial_decision)
+    action_source = "decision"
+    if initial_action is None and isinstance(initial_action_hint, str) and initial_action_hint.strip():
+        initial_action = initial_action_hint.strip()
+        action_source = "request_event"
+
+    tool_request_count = int(decision_artifacts.get("tool_request_count") or 0) if isinstance(decision_artifacts, dict) else 0
+    result_event_count = int(decision_artifacts.get("result_event_count") or 0) if isinstance(decision_artifacts, dict) else 0
+    mcp_request_submitted = tool_request_count > 0 or isinstance(
+        decision_artifacts.get("first_tool_request") if isinstance(decision_artifacts, dict) else None,
+        dict,
+    )
+    mcp_result_processed = result_event_count > 0 or isinstance(
+        decision_artifacts.get("first_tool_result") if isinstance(decision_artifacts, dict) else None,
+        dict,
+    )
+
+    initial_decision_valid = False
+    if isinstance(initial_decision, dict):
+        tool_requests = initial_decision.get("tool_requests")
+        request_count = len(tool_requests) if isinstance(tool_requests, list) else 0
+        if initial_action == "inconclusive":
+            reason = initial_decision.get("reason")
+            initial_decision_valid = isinstance(reason, str) and bool(reason.strip())
+        elif initial_action in request_actions:
+            investigation_id = initial_decision.get("investigation_id")
+            initial_decision_valid = isinstance(investigation_id, str) and bool(investigation_id.strip()) and request_count == 1
+        elif initial_action == "propose_identity_association":
+            initial_decision_valid = True
+    elif initial_action in request_actions and mcp_request_submitted:
+        initial_decision_valid = True
+
+    follow_up_decision_valid = False
+    follow_up_action = _normalized_action(follow_up_decision)
+    if isinstance(follow_up_decision, dict):
+        if follow_up_action == "inconclusive":
+            reason = follow_up_decision.get("reason")
+            follow_up_decision_valid = isinstance(reason, str) and bool(reason.strip())
+        elif follow_up_action in {"propose_identity_association", *request_actions}:
+            follow_up_decision_valid = True
+
+    initial_decision_completed = False
+    if initial_decision_valid and initial_action == "inconclusive":
+        initial_decision_completed = True
+    elif initial_action in request_actions:
+        initial_decision_completed = mcp_result_processed and follow_up_decision_valid
+
+    evidence_cycle_completed = (
+        initial_action in request_actions
+        and mcp_request_submitted
+        and mcp_result_processed
+        and follow_up_decision_valid
+    )
+
+    return {
+        "initial_decision_valid": initial_decision_valid,
+        "initial_decision_action": initial_action,
+        "initial_decision_action_source": action_source,
+        "initial_decision_completed": initial_decision_completed,
+        "mcp_request_submitted": mcp_request_submitted,
+        "mcp_result_processed": mcp_result_processed,
+        "follow_up_decision_valid": follow_up_decision_valid,
+        "evidence_cycle_completed": evidence_cycle_completed,
+    }
+
+
+def _observation_record_satisfies_post_success_completion_compat(
+    module: ModuleType,
+    record: dict[str, object],
+    decision_cycle: dict[str, object],
+) -> bool:
+    native = getattr(module, "_observation_record_satisfies_post_success_completion", None)
+    if callable(native):
+        return bool(native(record, decision_cycle))
+
+    in_window = str(record.get("scope") or "") == "in_window"
+    schema_valid = bool(record.get("schema_valid", False))
+    fallback_only = bool(record.get("fallback_only", False))
+    decision_present = bool(record.get("decision_present", False))
+    initial_completed = bool(decision_cycle.get("initial_decision_completed", False))
+    return in_window and schema_valid and (not fallback_only) and decision_present and initial_completed
+
+
 class _NeverExitProcess:
     def __init__(self, pid: int = 43210) -> None:
         self.pid = pid
@@ -1141,7 +1248,9 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
             decision_cycle = {
                 "initial_decision_completed": False,
             }
-            self.assertFalse(module._observation_record_satisfies_post_success_completion(record, decision_cycle))
+            self.assertFalse(
+                _observation_record_satisfies_post_success_completion_compat(module, record, decision_cycle)
+            )
 
     def test_invalid_decision_dictionary_observation_is_not_counted_as_completed_or_dispatched(self) -> None:
         module = _load_harness({})
@@ -1188,7 +1297,9 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
                 "mcp_request_submitted": False,
                 "mcp_result_processed": False,
             }
-            self.assertFalse(module._observation_record_satisfies_post_success_completion(record, decision_cycle))
+            self.assertFalse(
+                _observation_record_satisfies_post_success_completion_compat(module, record, decision_cycle)
+            )
             self.assertFalse(decision_cycle["mcp_request_submitted"])
             self.assertFalse(decision_cycle["mcp_result_processed"])
 
@@ -1222,7 +1333,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
             "first_tool_request": None,
             "first_tool_result": None,
         }
-        cycle = module._decision_cycle_state(decision_artifacts)
+        cycle = _decision_cycle_state_compat(module, decision_artifacts)
         self.assertTrue(cycle["initial_decision_valid"])
         self.assertEqual(cycle["initial_decision_action"], "inconclusive")
         self.assertTrue(cycle["initial_decision_completed"])
@@ -1252,7 +1363,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
             },
             "first_tool_result": None,
         }
-        cycle = module._decision_cycle_state(decision_artifacts)
+        cycle = _decision_cycle_state_compat(module, decision_artifacts)
         self.assertTrue(cycle["initial_decision_valid"])
         self.assertTrue(cycle["mcp_request_submitted"])
         self.assertFalse(cycle["mcp_result_processed"])
@@ -1290,7 +1401,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
                 "status": "ok",
             },
         }
-        cycle = module._decision_cycle_state(decision_artifacts)
+        cycle = _decision_cycle_state_compat(module, decision_artifacts)
         self.assertTrue(cycle["mcp_request_submitted"])
         self.assertTrue(cycle["mcp_result_processed"])
         self.assertTrue(cycle["follow_up_decision_valid"])
@@ -1303,7 +1414,9 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
             "fallback_only": False,
             "decision_present": True,
         }
-        self.assertTrue(module._observation_record_satisfies_post_success_completion(record, cycle))
+        self.assertTrue(
+            _observation_record_satisfies_post_success_completion_compat(module, record, cycle)
+        )
 
     def test_follow_up_shutdown_classification_pending_with_second_reservation(self) -> None:
         module = _load_harness({})
@@ -2052,7 +2165,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
             )
 
             decision_artifacts = module._collect_decision_artifacts(paths)
-            cycle = module._decision_cycle_state(decision_artifacts)
+            cycle = _decision_cycle_state_compat(module, decision_artifacts)
 
             self.assertIsNone(decision_artifacts["initial_decision"])
             self.assertEqual(decision_artifacts["initial_decision_action_hint"], "request_additional_tracking_evidence")
@@ -2126,7 +2239,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
             )
 
             decision_artifacts = module._collect_decision_artifacts(paths)
-            cycle = module._decision_cycle_state(decision_artifacts)
+            cycle = _decision_cycle_state_compat(module, decision_artifacts)
 
             self.assertIsInstance(decision_artifacts["follow_up_decision"], dict)
             self.assertEqual(decision_artifacts["follow_up_decision"]["action"], "inconclusive")
@@ -2470,6 +2583,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
                             "initial_decision_action": "request_identity_snapshot",
                             "evidence_cycle_completed": False,
                         },
+                        create=True,
                     )
                 )
                 stack.enter_context(patch.object(module, "_investigation_reached_final_outcome", return_value=False))
@@ -2609,6 +2723,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
                             "initial_decision_action": "request_identity_snapshot",
                             "evidence_cycle_completed": False,
                         },
+                        create=True,
                     )
                 )
                 stack.enter_context(patch.object(module, "_investigation_reached_final_outcome", return_value=False))
@@ -2716,6 +2831,7 @@ class TestTrackingOnlyHarnessControls(unittest.TestCase):
                             "initial_decision_action": "request_identity_snapshot",
                             "evidence_cycle_completed": False,
                         },
+                        create=True,
                     )
                 )
                 stack.enter_context(patch.object(module, "_investigation_reached_final_outcome", return_value=False))

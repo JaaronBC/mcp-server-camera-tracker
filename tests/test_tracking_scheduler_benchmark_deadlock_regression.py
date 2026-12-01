@@ -50,7 +50,7 @@ class TrackingSchedulerBenchmarkDeadlockRegressionTest(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="deadlock_regression_"))
         out_path = root / "result.json"
 
-        ctx = mp.get_context("fork")
+        ctx = mp.get_context("spawn")
         process = ctx.Process(target=_child, args=(str(root), str(out_path)))
         process.start()
         process.join(30.0)

@@ -14,6 +14,8 @@ Required consistency:
 3. Tool mapping is strict:
    - `request_identity_snapshot` -> `get_identity_snapshot`
    - `request_additional_tracking_evidence` -> `get_track_evidence_history`
+   - Required arguments for `get_identity_snapshot`: exactly one selector (`app_identity_id` or `detection_reference`).
+   - Required arguments for `get_track_evidence_history`: `track_id`.
 4. `inconclusive` requires non-empty `decision.reason`.
 5. If `decision.evidence_references` is present, only trusted non-empty strings are allowed (`frame_reference`, `detection_reference`, `tracking_message_id`). Never invent references.
 

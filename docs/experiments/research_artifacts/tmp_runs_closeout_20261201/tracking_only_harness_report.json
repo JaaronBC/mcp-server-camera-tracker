@@ -1,0 +1,545 @@
+{
+  "status": "ok",
+  "runtime_configuration": {
+    "request_ttl_seconds": 2.0,
+    "analysis_interval_seconds": 0.01,
+    "tool_timeout_seconds": 0.75,
+    "max_requests_per_cycle": 8,
+    "tracking_cycle_simulated_sleep_seconds": 0.25,
+    "execution_mode": "mocked_mcp_session_only",
+    "external_provider_calls": 0,
+    "actual_llm_execution_count": 0
+  },
+  "monitor_probe": {
+    "heartbeat_enabled": {
+      "decision_cycle_started": true,
+      "request_dispatched_during_tracking": true,
+      "tracking_started_at": 1796106479.326556,
+      "tracking_finished_at": 1796106479.57709,
+      "tracking_started": true,
+      "tracking_finished": true,
+      "monitor_cycle_count": 2,
+      "runtime_error": null,
+      "dispatch_times": {
+        "req-new-1": 1796106479.077152,
+        "req-new-2": 1796106479.077152,
+        "req-new-disabled-1": 1796106479.586584
+      },
+      "polled_result_count": 3,
+      "polled_results": [
+        {
+          "schema_version": "1.0",
+          "event_type": "decision_tool_result",
+          "request_id": "req-stale-1",
+          "investigation_id": "inv-stale-1",
+          "iteration_index": 1,
+          "tool_name": "get_track_evidence_history",
+          "status": "expired",
+          "result_payload": {},
+          "error_code": "request_expired",
+          "error": "request_expired_before_dispatch",
+          "started_at": 1796106479.068183,
+          "finished_at": 1796106479.068183,
+          "idempotency_key": "inv-stale-1:req-stale-1:get_track_evidence_history",
+          "delivery_kind": "mcp_result"
+        },
+        {
+          "schema_version": "1.0",
+          "event_type": "decision_tool_result",
+          "request_id": "req-new-1",
+          "investigation_id": "inv-new-1",
+          "iteration_index": 1,
+          "tool_name": "get_track_evidence_history",
+          "status": "ok",
+          "result_payload": {
+            "available": true,
+            "state": "recorded_observation",
+            "track_id": "track-1",
+            "messages": [
+              {
+                "message_id": "msg-harness-1",
+                "model_depth": {
+                  "value": 2.2,
+                  "provenance": "harness-mock"
+                }
+              }
+            ],
+            "request_id": "req-new-1",
+            "execution_mode": "bounded_mcp_dispatch",
+            "mutation_authorized": false,
+            "tool_name": "get_track_evidence_history",
+            "started_at": 1796106479.077179,
+            "finished_at": 1796106479.12833
+          },
+          "error_code": null,
+          "error": null,
+          "started_at": 1796106479.12833,
+          "finished_at": 1796106479.12833,
+          "idempotency_key": "inv-new-1:req-new-1:get_track_evidence_history",
+          "delivery_kind": "mcp_result"
+        },
+        {
+          "schema_version": "1.0",
+          "event_type": "decision_tool_result",
+          "request_id": "req-new-2",
+          "investigation_id": "inv-new-2",
+          "iteration_index": 1,
+          "tool_name": "get_track_evidence_history",
+          "status": "ok",
+          "result_payload": {
+            "available": true,
+            "state": "recorded_observation",
+            "track_id": "track-2",
+            "messages": [
+              {
+                "message_id": "msg-harness-1",
+                "model_depth": {
+                  "value": 2.2,
+                  "provenance": "harness-mock"
+                }
+              }
+            ],
+            "request_id": "req-new-2",
+            "execution_mode": "bounded_mcp_dispatch",
+            "mutation_authorized": false,
+            "tool_name": "get_track_evidence_history",
+            "started_at": 1796106479.131433,
+            "finished_at": 1796106479.1825678
+          },
+          "error_code": null,
+          "error": null,
+          "started_at": 1796106479.1825678,
+          "finished_at": 1796106479.1825678,
+          "idempotency_key": "inv-new-2:req-new-2:get_track_evidence_history",
+          "delivery_kind": "mcp_result"
+        }
+      ]
+    },
+    "heartbeat_disabled": {
+      "decision_cycle_started": true,
+      "request_dispatched_during_tracking": true,
+      "tracking_started_at": 1796106479.8352451,
+      "tracking_finished_at": 1796106480.112927,
+      "tracking_started": true,
+      "tracking_finished": true,
+      "monitor_cycle_count": 2,
+      "runtime_error": null,
+      "dispatch_times": {
+        "req-new-disabled-1": 1796106479.586585
+      },
+      "polled_result_count": 1,
+      "polled_results": [
+        {
+          "schema_version": "1.0",
+          "event_type": "decision_tool_result",
+          "request_id": "req-new-disabled-1",
+          "investigation_id": "inv-new-disabled-1",
+          "iteration_index": 1,
+          "tool_name": "get_track_evidence_history",
+          "status": "ok",
+          "result_payload": {
+            "available": true,
+            "state": "recorded_observation",
+            "track_id": "track-disabled-1",
+            "messages": [
+              {
+                "message_id": "msg-harness-1",
+                "model_depth": {
+                  "value": 2.2,
+                  "provenance": "harness-mock"
+                }
+              }
+            ],
+            "request_id": "req-new-disabled-1",
+            "execution_mode": "bounded_mcp_dispatch",
+            "mutation_authorized": false,
+            "tool_name": "get_track_evidence_history",
+            "started_at": 1796106479.5866072,
+            "finished_at": 1796106479.63794
+          },
+          "error_code": null,
+          "error": null,
+          "started_at": 1796106479.63794,
+          "finished_at": 1796106479.63794,
+          "idempotency_key": "inv-new-disabled-1:req-new-disabled-1:get_track_evidence_history",
+          "delivery_kind": "mcp_result"
+        }
+      ]
+    }
+  },
+  "submissions": {
+    "accepted_records": [
+      {
+        "accepted": true,
+        "duplicate": false,
+        "rejected": false,
+        "dedupe_key": "inv-new-1:req-new-1"
+      },
+      {
+        "accepted": true,
+        "duplicate": false,
+        "rejected": false,
+        "dedupe_key": "inv-new-2:req-new-2"
+      }
+    ],
+    "duplicate_submission": {
+      "accepted": false,
+      "duplicate": true,
+      "rejected": false,
+      "reason": "duplicate_request"
+    },
+    "heartbeat_disabled_probe_submission": {
+      "accepted": true,
+      "duplicate": false,
+      "rejected": false,
+      "dedupe_key": "inv-new-disabled-1:req-new-disabled-1"
+    }
+  },
+  "stale_backlog": {
+    "seed_request_id": "req-stale-1",
+    "first_cycle": {
+      "pending_count": 0,
+      "published_count": 0,
+      "duplicate_count": 0,
+      "expired_count": 1,
+      "terminal_rejections": 0,
+      "timeout_count": 0,
+      "rejected_count": 0,
+      "execution": "bounded_mcp_dispatch",
+      "tool_timeout_seconds": 0.75
+    },
+    "second_cycle_fresh_transport_session": {
+      "pending_count": 0,
+      "published_count": 0,
+      "duplicate_count": 0,
+      "expired_count": 0,
+      "terminal_rejections": 0,
+      "timeout_count": 0,
+      "rejected_count": 0,
+      "execution": "bounded_mcp_dispatch",
+      "tool_timeout_seconds": 0.75
+    },
+    "result_events_for_seed": 1,
+    "repeated_across_sessions_or_cycles": false
+  },
+  "safeguards": {
+    "expired_requests_rejected_without_execution": true,
+    "id_track_iteration_correlation_consistent": true,
+    "duplicate_execution_count": 0,
+    "orphaned_tasks_detected": false
+  },
+  "session_calls": [
+    {
+      "tool_name": "get_track_evidence_history",
+      "arguments": {
+        "track_id": "track-1",
+        "max_messages": 5
+      },
+      "execution_started_at": 1796106479.0772,
+      "execution_finished_at": 1796106479.128284
+    },
+    {
+      "tool_name": "get_track_evidence_history",
+      "arguments": {
+        "track_id": "track-2",
+        "max_messages": 5
+      },
+      "execution_started_at": 1796106479.1314518,
+      "execution_finished_at": 1796106479.182522
+    },
+    {
+      "tool_name": "get_track_evidence_history",
+      "arguments": {
+        "track_id": "track-disabled-1",
+        "max_messages": 5
+      },
+      "execution_started_at": 1796106479.586616,
+      "execution_finished_at": 1796106479.637804
+    }
+  ],
+  "requests": [
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_request",
+      "request_id": "req-stale-1",
+      "investigation_id": "inv-stale-1",
+      "iteration_index": 1,
+      "llm_correlation_id": "corr-stale-1",
+      "decision_action": "request_additional_tracking_evidence",
+      "tool_name": "get_track_evidence_history",
+      "arguments": {
+        "track_id": "track-stale",
+        "request_id": "req-stale-1"
+      },
+      "snapshot_constraints": {},
+      "correlation_id": "corr-stale-1",
+      "created_at": 1796106359.067929,
+      "expires_at": 1796106419.067929,
+      "dedupe_key": "inv-stale-1:req-stale-1"
+    },
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_request",
+      "request_id": "req-new-1",
+      "investigation_id": "inv-new-1",
+      "iteration_index": 1,
+      "llm_correlation_id": "corr-new-1",
+      "decision_action": "request_additional_tracking_evidence",
+      "tool_name": "get_track_evidence_history",
+      "arguments": {
+        "track_id": "track-1",
+        "max_messages": 5
+      },
+      "snapshot_constraints": {},
+      "correlation_id": null,
+      "created_at": 1796106479.0722811,
+      "expires_at": 1796106481.0722811,
+      "dedupe_key": "inv-new-1:req-new-1"
+    },
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_request",
+      "request_id": "req-new-2",
+      "investigation_id": "inv-new-2",
+      "iteration_index": 1,
+      "llm_correlation_id": "corr-new-2",
+      "decision_action": "request_additional_tracking_evidence",
+      "tool_name": "get_track_evidence_history",
+      "arguments": {
+        "track_id": "track-2",
+        "max_messages": 5
+      },
+      "snapshot_constraints": {},
+      "correlation_id": null,
+      "created_at": 1796106479.073958,
+      "expires_at": 1796106481.073958,
+      "dedupe_key": "inv-new-2:req-new-2"
+    },
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_request",
+      "request_id": "req-new-disabled-1",
+      "investigation_id": "inv-new-disabled-1",
+      "iteration_index": 1,
+      "llm_correlation_id": "corr-new-disabled-1",
+      "decision_action": "request_additional_tracking_evidence",
+      "tool_name": "get_track_evidence_history",
+      "arguments": {
+        "track_id": "track-disabled-1",
+        "max_messages": 5
+      },
+      "snapshot_constraints": {},
+      "correlation_id": null,
+      "created_at": 1796106479.583134,
+      "expires_at": 1796106481.583134,
+      "dedupe_key": "inv-new-disabled-1:req-new-disabled-1"
+    }
+  ],
+  "results": [
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_result",
+      "request_id": "req-stale-1",
+      "investigation_id": "inv-stale-1",
+      "iteration_index": 1,
+      "tool_name": "get_track_evidence_history",
+      "status": "expired",
+      "result_payload": {},
+      "error_code": "request_expired",
+      "error": "request_expired_before_dispatch",
+      "started_at": 1796106479.068183,
+      "finished_at": 1796106479.068183,
+      "idempotency_key": "inv-stale-1:req-stale-1:get_track_evidence_history"
+    },
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_result",
+      "request_id": "req-new-1",
+      "investigation_id": "inv-new-1",
+      "iteration_index": 1,
+      "tool_name": "get_track_evidence_history",
+      "status": "ok",
+      "result_payload": {
+        "available": true,
+        "state": "recorded_observation",
+        "track_id": "track-1",
+        "messages": [
+          {
+            "message_id": "msg-harness-1",
+            "model_depth": {
+              "value": 2.2,
+              "provenance": "harness-mock"
+            }
+          }
+        ],
+        "request_id": "req-new-1",
+        "execution_mode": "bounded_mcp_dispatch",
+        "mutation_authorized": false,
+        "tool_name": "get_track_evidence_history",
+        "started_at": 1796106479.077179,
+        "finished_at": 1796106479.12833
+      },
+      "error_code": null,
+      "error": null,
+      "started_at": 1796106479.12833,
+      "finished_at": 1796106479.12833,
+      "idempotency_key": "inv-new-1:req-new-1:get_track_evidence_history"
+    },
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_result",
+      "request_id": "req-new-2",
+      "investigation_id": "inv-new-2",
+      "iteration_index": 1,
+      "tool_name": "get_track_evidence_history",
+      "status": "ok",
+      "result_payload": {
+        "available": true,
+        "state": "recorded_observation",
+        "track_id": "track-2",
+        "messages": [
+          {
+            "message_id": "msg-harness-1",
+            "model_depth": {
+              "value": 2.2,
+              "provenance": "harness-mock"
+            }
+          }
+        ],
+        "request_id": "req-new-2",
+        "execution_mode": "bounded_mcp_dispatch",
+        "mutation_authorized": false,
+        "tool_name": "get_track_evidence_history",
+        "started_at": 1796106479.131433,
+        "finished_at": 1796106479.1825678
+      },
+      "error_code": null,
+      "error": null,
+      "started_at": 1796106479.1825678,
+      "finished_at": 1796106479.1825678,
+      "idempotency_key": "inv-new-2:req-new-2:get_track_evidence_history"
+    },
+    {
+      "schema_version": "1.0",
+      "event_type": "decision_tool_result",
+      "request_id": "req-new-disabled-1",
+      "investigation_id": "inv-new-disabled-1",
+      "iteration_index": 1,
+      "tool_name": "get_track_evidence_history",
+      "status": "ok",
+      "result_payload": {
+        "available": true,
+        "state": "recorded_observation",
+        "track_id": "track-disabled-1",
+        "messages": [
+          {
+            "message_id": "msg-harness-1",
+            "model_depth": {
+              "value": 2.2,
+              "provenance": "harness-mock"
+            }
+          }
+        ],
+        "request_id": "req-new-disabled-1",
+        "execution_mode": "bounded_mcp_dispatch",
+        "mutation_authorized": false,
+        "tool_name": "get_track_evidence_history",
+        "started_at": 1796106479.5866072,
+        "finished_at": 1796106479.63794
+      },
+      "error_code": null,
+      "error": null,
+      "started_at": 1796106479.63794,
+      "finished_at": 1796106479.63794,
+      "idempotency_key": "inv-new-disabled-1:req-new-disabled-1:get_track_evidence_history"
+    }
+  ],
+  "dashboard_final_poll": {
+    "available": true,
+    "result_count": 0,
+    "results": [],
+    "retained_terminal_results": 4
+  },
+  "metrics": {
+    "counts": {
+      "requests_submitted": 4,
+      "dispatched": 3,
+      "executed": 3,
+      "completed": 3,
+      "expired": 1,
+      "rejected": 0,
+      "duplicate_executions": 0
+    },
+    "latency_seconds": {
+      "dispatch": {
+        "count": 3,
+        "mean": 0.003838698069254557,
+        "max": 0.004870891571044922
+      },
+      "execution": {
+        "count": 3,
+        "mean": 0.05120619138081869,
+        "max": 0.051332712173461914
+      },
+      "end_to_end": {
+        "count": 4,
+        "mean": 30.928455770015717,
+        "max": 121.05984807014465
+      }
+    },
+    "lifecycle": [
+      {
+        "request_id": "req-stale-1",
+        "investigation_id": "inv-stale-1",
+        "track_id": "track-stale",
+        "iteration_index": 1,
+        "status": "expired",
+        "created_at": 1796106359.067929,
+        "dispatch_at": null,
+        "execution_started_at": null,
+        "execution_finished_at": null,
+        "result_received_at": 1796106480.127777,
+        "result_tool_name": "get_track_evidence_history"
+      },
+      {
+        "request_id": "req-new-1",
+        "investigation_id": "inv-new-1",
+        "track_id": "track-1",
+        "iteration_index": 1,
+        "status": "ok",
+        "created_at": 1796106479.0722811,
+        "dispatch_at": 1796106479.077152,
+        "execution_started_at": 1796106479.077179,
+        "execution_finished_at": 1796106479.12833,
+        "result_received_at": 1796106480.1277812,
+        "result_tool_name": "get_track_evidence_history"
+      },
+      {
+        "request_id": "req-new-2",
+        "investigation_id": "inv-new-2",
+        "track_id": "track-2",
+        "iteration_index": 1,
+        "status": "ok",
+        "created_at": 1796106479.073958,
+        "dispatch_at": 1796106479.077152,
+        "execution_started_at": 1796106479.131433,
+        "execution_finished_at": 1796106479.1825678,
+        "result_received_at": 1796106480.1277819,
+        "result_tool_name": "get_track_evidence_history"
+      },
+      {
+        "request_id": "req-new-disabled-1",
+        "investigation_id": "inv-new-disabled-1",
+        "track_id": "track-disabled-1",
+        "iteration_index": 1,
+        "status": "ok",
+        "created_at": 1796106479.583134,
+        "dispatch_at": 1796106479.586585,
+        "execution_started_at": 1796106479.5866072,
+        "execution_finished_at": 1796106479.63794,
+        "result_received_at": 1796106480.127785,
+        "result_tool_name": "get_track_evidence_history"
+      }
+    ]
+  }
+}

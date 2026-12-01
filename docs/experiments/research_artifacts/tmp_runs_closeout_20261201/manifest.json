@@ -1,0 +1,142 @@
+{
+  "generated_at": "2026-12-01T18:46:04.715072+00:00",
+  "source_root": "/tmp/mcp_camera_tracker_runs",
+  "archive_root": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201",
+  "entries": [
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/gpt41nano_tracking_eval_report.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/gpt41nano_tracking_eval_report.json",
+      "size_bytes": 91866,
+      "sha256": "27673ee25d3eb68a87e279b86cca382d6a13bbb6ece9dcc0e162ae7c541ab211",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/gpt41nano_tracking_eval_report.md",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/gpt41nano_tracking_eval_report.md",
+      "size_bytes": 649,
+      "sha256": "6abef5bb8951f01c0f5ea64f736abf0c9cdc68ba6e1acd671f88fbb0848b36ac",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/tracking_model_eval_gpt41nano.py",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/tracking_model_eval_gpt41nano.py",
+      "size_bytes": 89030,
+      "sha256": "47bbba69db5f077db55dd0da10b5d6787e0413550cfc104e3a6275ad872c1b04",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_phase1_investigation_report.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_phase1_investigation_report.json",
+      "size_bytes": 320206,
+      "sha256": "8410331e2aec5fc2fe19ae255bc26b65c1bbed92fad74ca840e7a1fffe893223",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_benchmark_before_after_comparison.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_benchmark_before_after_comparison.json",
+      "size_bytes": 7173,
+      "sha256": "ee99451bf051e2342df183667491760c3f913679b5205eb84bea4f67a0d8c1ec",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_selected_config_validation_results.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_selected_config_validation_results.json",
+      "size_bytes": 700013,
+      "sha256": "526db106089034e643dab921facbd40b963f48eb14e2196040cbceb637fe4f88",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_selected_config_validation_table.tsv",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_selected_config_validation_table.tsv",
+      "size_bytes": 5971,
+      "sha256": "f88d494e85b0dc8969e00502ba163344aec849455bfc1a89dc0d6e72113e67b7",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_phase1_before_after_table.tsv",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_phase1_before_after_table.tsv",
+      "size_bytes": 7418,
+      "sha256": "1e67915cd5f86318b62b3d5d11b2072c6d72eeb1237a37a608f88d3560b17ad9",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_bench_aggregate_rows.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_bench_aggregate_rows.json",
+      "size_bytes": 25105,
+      "sha256": "e19b7dbba60713bca38750e4e0dfcdeb758d4d8e9ae43a244e76c36dfdda55f8",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_bench_aggregate_rows_corrected_baseline.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_bench_aggregate_rows_corrected_baseline.json",
+      "size_bytes": 27184,
+      "sha256": "43694f36c18b015a5989852e94bbc0fac3c5ab488a834a15fb83faed5639416e",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_bench_smoke.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_bench_smoke.json",
+      "size_bytes": 21243,
+      "sha256": "903c4c4a71b98a94460b29d62db42c40cc725497d9c8e7d6cc72eb30428d03df",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_bench_sustained_check.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_bench_sustained_check.json",
+      "size_bytes": 433287,
+      "sha256": "ab7d256840e100d6452966991f9cf576c571d30e5da63e7488db67a57adfdb41",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_focused_sweep_results.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_focused_sweep_results.json",
+      "size_bytes": 2277026,
+      "sha256": "c39e7bfe5939458e4373e9148c22dc0b7a391be9195fbae5e951f5cfff7f25b4",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/ipc_focused_sweep_table.tsv",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/ipc_focused_sweep_table.tsv",
+      "size_bytes": 15589,
+      "sha256": "bd2e182cd6517a9203f44591f4dc640fa3017e013f0863f288764954f57dc364",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/run_tracking_only_harness.py",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/run_tracking_only_harness.py",
+      "size_bytes": 22196,
+      "sha256": "0178d2ef9313b8fcb5a646b96ee91bbfaa8566239e712bf56a02697b0970c8a8",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/tracking_only_harness_report.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/tracking_only_harness_report.json",
+      "size_bytes": 17322,
+      "sha256": "71009cbfb18bedb959694c6ccc95b2f88747e759304289d48cd33b86f531dde8",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/final_evidence_ref_preflight_20261201_073447/tracking_scheduler_canary_real_provider_report.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/final_evidence_ref_preflight_20261201_073447/tracking_scheduler_canary_real_provider_report.json",
+      "size_bytes": 26605,
+      "sha256": "8ddf607356aa97a6acaf711f183ccdeebb313c8c6e26a3b422d89a027a39947e",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/final_evidence_ref_invalid_20261201_073520/tracking_scheduler_canary_real_provider_report.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/final_evidence_ref_invalid_20261201_073520/tracking_scheduler_canary_real_provider_report.json",
+      "size_bytes": 27133,
+      "sha256": "e328a08a3a406f513270b052dbbef7fa4389f259378ad4b97ae6045ab84b577b",
+      "redactions_applied": 0
+    },
+    {
+      "original_path": "/tmp/mcp_camera_tracker_runs/final_evidence_ref_real_20261201_073538/tracking_scheduler_canary_real_provider_report.json",
+      "archived_path": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/research_artifacts/tmp_runs_closeout_20261201/final_evidence_ref_real_20261201_073538/tracking_scheduler_canary_real_provider_report.json",
+      "size_bytes": 27231,
+      "sha256": "c47e92be339554fe53c8ae79f76f5f8e17cd7e16e257d9ed11a8ceb147ce57e5",
+      "redactions_applied": 0
+    }
+  ],
+  "excluded": [],
+  "missing": []
+}

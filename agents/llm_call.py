@@ -91,13 +91,26 @@ def classify_llm_error(error: Exception) -> str:
     return "runtime_error"
 
 
-def create_openai_client(default_openai_base_url: str) -> AsyncOpenAI:
+def create_openai_client(
+    default_openai_base_url: str,
+    *,
+    max_retries: int | None = None,
+    http_client: Any | None = None,
+) -> AsyncOpenAI:
     load_dotenv()
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
     base_url = os.getenv("OPENAI_BASE_URL", default_openai_base_url)
-    return AsyncOpenAI(base_url=base_url, api_key=api_key)
+    kwargs: dict[str, Any] = {
+        "base_url": base_url,
+        "api_key": api_key,
+    }
+    if isinstance(max_retries, int):
+        kwargs["max_retries"] = max_retries
+    if http_client is not None:
+        kwargs["http_client"] = http_client
+    return AsyncOpenAI(**kwargs)
 
 
 def extract_json_object(raw_text: str) -> dict | None:

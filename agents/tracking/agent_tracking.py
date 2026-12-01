@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+import traceback
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -64,6 +65,11 @@ _TRACKING_SKILL_PROMPT_CACHE: dict[tuple[str, ...], str] = {}
 _TRACKING_SKILL_DIAGNOSTIC_CACHE: set[tuple[str, str, str | None]] = set()
 
 _PROVIDER_ERROR_CODE_ALLOWED_PATTERN = re.compile(r"[^a-z0-9._:-]+")
+_SENSITIVE_VALUE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s,;]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b(sk-[a-z0-9_-]{8,})\b"), "[REDACTED]"),
+    (re.compile(r"(?i)\b(api[_-]?key|token|secret|password)\b\s*[:=]\s*[^\s,;]+"), r"\1=[REDACTED]"),
+)
 
 
 def _sanitize_provider_error_code(raw_code: object) -> str | None:
@@ -618,6 +624,30 @@ def _classify_runtime_exception_category(error: Exception) -> str:
     return "runtime_exception"
 
 
+def _sanitize_runtime_exception_message(error: Exception) -> str | None:
+    message = str(error)
+    if not isinstance(message, str):
+        return None
+    trimmed = message.strip()
+    if not trimmed:
+        return None
+    redacted = trimmed
+    for pattern, replacement in _SENSITIVE_VALUE_PATTERNS:
+        redacted = pattern.sub(replacement, redacted)
+    return redacted[:256]
+
+
+def _runtime_exception_traceback_origin(error: Exception) -> str | None:
+    tb = error.__traceback__
+    if tb is None:
+        return None
+    frames = traceback.extract_tb(tb)
+    if not frames:
+        return None
+    last = frames[-1]
+    return f"{last.filename}:{last.lineno}:{last.name}"[:512]
+
+
 def _sanitize_validation_error_codes(error_codes: list[str] | None) -> list[str]:
     if not isinstance(error_codes, list):
         return []
@@ -703,6 +733,82 @@ def _sanitize_request_metadata(payload: dict[str, Any] | None) -> dict[str, Any]
     return output if output else None
 
 
+def _sanitize_reference_value(value: Any, *, max_length: int = 384) -> str | None:
+    normalized = _nonempty_str(value)
+    if normalized is None:
+        return None
+    if normalized.startswith("data:image/"):
+        header = normalized.split(",", 1)[0]
+        return f"{header},[REDACTED]"
+    return normalized[:max_length]
+
+
+def _sanitize_decision_evidence_references(payload: Any) -> dict[str, str] | None:
+    if not isinstance(payload, dict):
+        return None
+
+    output: dict[str, str] = {}
+    for key in ("frame_reference", "detection_reference", "tracking_message_id"):
+        sanitized = _sanitize_reference_value(payload.get(key))
+        if sanitized is not None:
+            output[key] = sanitized
+    return output if output else None
+
+
+def _sanitize_evidence_reference_context(payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return None
+
+    provided_payload = payload.get("provided")
+    provided = _sanitize_decision_evidence_references(provided_payload)
+
+    allowed_payload = payload.get("allowed")
+    allowed_output: dict[str, list[str]] = {}
+    if isinstance(allowed_payload, dict):
+        for key in ("frame_reference", "detection_reference", "tracking_message_id"):
+            values = allowed_payload.get(key)
+            if not isinstance(values, list):
+                continue
+            sanitized_values = [
+                sanitized
+                for item in values
+                if (sanitized := _sanitize_reference_value(item)) is not None
+            ]
+            deduped = sorted(set(sanitized_values))
+            if deduped:
+                allowed_output[key] = deduped
+
+    removed_payload = payload.get("removed")
+    removed_values: list[str] = []
+    if isinstance(removed_payload, list):
+        removed_values = sorted(
+            set(
+                sanitized
+                for item in removed_payload
+                if (sanitized := _sanitize_reference_value(item)) is not None
+            )
+        )
+
+    rejected_fields_payload = payload.get("rejected_fields")
+    rejected_fields: list[str] = []
+    if isinstance(rejected_fields_payload, list):
+        rejected_fields = [
+            str(item)
+            for item in rejected_fields_payload
+            if isinstance(item, str)
+            and item in {"frame_reference", "detection_reference", "tracking_message_id"}
+        ]
+    rejected_fields = sorted(set(rejected_fields))
+
+    output: dict[str, Any] = {
+        "provided": provided,
+        "allowed": allowed_output if allowed_output else None,
+        "removed": removed_values if removed_values else None,
+        "rejected_fields": rejected_fields if rejected_fields else None,
+    }
+    return output
+
+
 def _emit_tracking_vlm_attempt_diagnostic(
     *,
     attempt_id: str | None,
@@ -721,6 +827,9 @@ def _emit_tracking_vlm_attempt_diagnostic(
     decision_validation_error_codes: list[str] | None = None,
     runtime_exception_class: str | None = None,
     runtime_exception_category: str | None = None,
+    runtime_exception_message: str | None = None,
+    runtime_exception_traceback: str | None = None,
+    http_status_code: int | None = None,
     timing_markers: dict[str, Any] | None = None,
     request_metadata: dict[str, Any] | None = None,
     provider_attempt_count: int | None = 1,
@@ -729,6 +838,9 @@ def _emit_tracking_vlm_attempt_diagnostic(
     evidence_reference_validation_errors: list[str] | None = None,
     evidence_reference_validation_performed: bool | None = None,
     functional_fixture_validation_success: bool | None = None,
+    decision_action: str | None = None,
+    decision_evidence_references: dict[str, Any] | None = None,
+    evidence_reference_context: dict[str, Any] | None = None,
 ) -> None:
     identity_metrics = _collect_identity_diagnostic_details(
         raw_proposals=raw_proposals,
@@ -772,6 +884,23 @@ def _emit_tracking_vlm_attempt_diagnostic(
         if isinstance(completion_tokens, int):
             output_tokens = completion_tokens
 
+    sanitized_request_metadata = _sanitize_request_metadata(request_metadata)
+    effective_configured_timeout_seconds = None
+    effective_output_token_limit = None
+    effective_model_identifier = None
+    if isinstance(sanitized_request_metadata, dict):
+        configured_timeout_seconds = sanitized_request_metadata.get("configured_timeout_seconds")
+        if isinstance(configured_timeout_seconds, (int, float)):
+            effective_configured_timeout_seconds = float(configured_timeout_seconds)
+
+        output_token_limit = sanitized_request_metadata.get("output_token_limit")
+        if isinstance(output_token_limit, int):
+            effective_output_token_limit = int(output_token_limit)
+
+        model_identifier = sanitized_request_metadata.get("model_identifier")
+        if isinstance(model_identifier, str) and model_identifier.strip():
+            effective_model_identifier = model_identifier.strip()
+
     payload: dict[str, object] = {
         "schema_version": "1.0",
         "event_type": "tracking_vlm_attempt_completed",
@@ -794,13 +923,27 @@ def _emit_tracking_vlm_attempt_diagnostic(
         ),
         "runtime_exception_class": _sanitize_provider_error_code(runtime_exception_class),
         "runtime_exception_category": _sanitize_provider_error_code(runtime_exception_category),
+        "runtime_exception_message": (
+            runtime_exception_message[:256]
+            if isinstance(runtime_exception_message, str) and runtime_exception_message.strip()
+            else None
+        ),
+        "runtime_exception_traceback": (
+            runtime_exception_traceback[:512]
+            if isinstance(runtime_exception_traceback, str) and runtime_exception_traceback.strip()
+            else None
+        ),
+        "http_status_code": (int(http_status_code) if isinstance(http_status_code, int) else None),
         "raw_identity_candidate_count": identity_metrics["raw_identity_candidate_count"],
         "normalized_identity_candidate_count": identity_metrics["normalized_identity_candidate_count"],
         "usable_identity_proposal_count": identity_metrics["usable_identity_proposal_count"],
         "rejected_identity_candidate_count": identity_metrics["rejected_identity_candidate_count"],
         "rejection_reasons": identity_metrics["rejection_reasons"],
         "timing_markers": _sanitize_timing_markers(timing_markers),
-        "request_metadata": _sanitize_request_metadata(request_metadata),
+        "request_metadata": sanitized_request_metadata,
+        "request_timeout_seconds": effective_configured_timeout_seconds,
+        "output_token_limit": effective_output_token_limit,
+        "model": effective_model_identifier,
         "provider_attempt_count": provider_attempt_count,
         "retry_count": retry_count,
         "fallback_executed": fallback_executed,
@@ -821,6 +964,9 @@ def _emit_tracking_vlm_attempt_diagnostic(
         "total_execution_duration_ms": latency_ms,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
+        "decision_action": _sanitize_provider_error_code(decision_action),
+        "decision_evidence_references": _sanitize_decision_evidence_references(decision_evidence_references),
+        "evidence_reference_context": _sanitize_evidence_reference_context(evidence_reference_context),
     }
     try:
         _append_tracking_vlm_attempt_diagnostic_record(payload)
@@ -1230,6 +1376,13 @@ class LLMVisualTrackingAgent:
                 normalized_proposals=None,
                 runtime_exception_class=_sanitize_runtime_exception_class_name(error),
                 runtime_exception_category=_classify_runtime_exception_category(error),
+                runtime_exception_message=_sanitize_runtime_exception_message(error),
+                runtime_exception_traceback=_runtime_exception_traceback_origin(error),
+                http_status_code=(
+                    int(exception_fields.get("http_status_code"))
+                    if isinstance(exception_fields.get("http_status_code"), int)
+                    else None
+                ),
                 timing_markers=timing_markers,
                 request_metadata=request_metadata,
             )
@@ -1354,10 +1507,32 @@ class LLMVisualTrackingAgent:
         raw_proposals = parsed.get("proposals")
         uncertainty_flags = parsed.get("uncertainty_flags")
         supporting_evidence = parsed.get("supporting_evidence")
+        raw_decision_payload = parsed.get("decision") if isinstance(parsed.get("decision"), dict) else None
+        raw_decision_action = (
+            _nonempty_str(raw_decision_payload.get("action"))
+            if isinstance(raw_decision_payload, dict)
+            else None
+        )
+        raw_decision_evidence_references = (
+            raw_decision_payload.get("evidence_references")
+            if isinstance(raw_decision_payload, dict)
+            else None
+        )
+        decision_reference_context: dict[str, Any] | None = None
+        if isinstance(raw_decision_payload, dict):
+            _, decision_reference_context = _validate_decision_evidence_references_against_context_with_details(
+                raw_decision_payload,
+                follow_up_context=follow_up_context,
+                frame_reference=frame_reference,
+                detections=detections,
+            )
         decision_payload, decision_errors = _validate_tracking_decision_payload(parsed.get("decision"))
         decision_reference_errors: list[str] = []
         if isinstance(decision_payload, dict):
-            decision_reference_errors = _validate_decision_evidence_references_against_context(
+            (
+                decision_reference_errors,
+                decision_reference_context,
+            ) = _validate_decision_evidence_references_against_context_with_details(
                 decision_payload,
                 follow_up_context=follow_up_context,
                 frame_reference=frame_reference,
@@ -1397,13 +1572,14 @@ class LLMVisualTrackingAgent:
                     "decision_evidence_reference_removed",
                 }
             ]
+            schema_status = "complete" if schema_complete else "incomplete"
             _emit_tracking_vlm_attempt_diagnostic(
                 attempt_id=attempt_id,
                 llm_correlation_id=request_correlation_id,
                 provider_outcome="ok",
                 parse_status="parsed",
                 parse_error_code="vlm_invalid_decision_contract",
-                schema_status="invalid",
+                schema_status=schema_status,
                 result_available=False,
                 result_error_code="vlm_invalid_decision_contract",
                 finish_reason=finish_reason,
@@ -1416,6 +1592,9 @@ class LLMVisualTrackingAgent:
                 evidence_reference_validation_performed=decision_has_evidence_references,
                 timing_markers=timing_markers,
                 request_metadata=request_metadata,
+                decision_action=raw_decision_action,
+                decision_evidence_references=raw_decision_evidence_references,
+                evidence_reference_context=decision_reference_context,
             )
             return VisualTrackingAgentResult(
                 available=False,
@@ -1541,6 +1720,9 @@ class LLMVisualTrackingAgent:
             evidence_reference_validation_performed=decision_has_evidence_references,
             timing_markers=timing_markers,
             request_metadata=request_metadata,
+            decision_action=raw_decision_action,
+            decision_evidence_references=raw_decision_evidence_references,
+            evidence_reference_context=decision_reference_context,
         )
 
         return VisualTrackingAgentResult(
@@ -2609,9 +2791,25 @@ def _validate_decision_evidence_references_against_context(
     frame_reference: str | None,
     detections: list[DetectionCandidate] | None,
 ) -> list[str]:
+    errors, _ = _validate_decision_evidence_references_against_context_with_details(
+        decision_payload,
+        follow_up_context=follow_up_context,
+        frame_reference=frame_reference,
+        detections=detections,
+    )
+    return errors
+
+
+def _validate_decision_evidence_references_against_context_with_details(
+    decision_payload: dict[str, Any],
+    *,
+    follow_up_context: dict[str, Any] | None,
+    frame_reference: str | None,
+    detections: list[DetectionCandidate] | None,
+) -> tuple[list[str], dict[str, Any] | None]:
     evidence_references = decision_payload.get("evidence_references")
     if not isinstance(evidence_references, dict):
-        return []
+        return [], None
 
     trusted_references = (
         follow_up_context.get("evidence_references")
@@ -2660,19 +2858,35 @@ def _validate_decision_evidence_references_against_context(
             _collect_removed(mcp_result.get("removed_evidence_references"))
 
     errors: list[str] = []
+    rejected_fields: set[str] = set()
+    provided_values: dict[str, str] = {}
     for key in ("frame_reference", "detection_reference", "tracking_message_id"):
         provided_value = _nonempty_str(evidence_references.get(key))
         if provided_value is None:
             continue
+        provided_values[key] = provided_value
 
         if provided_value in removed_reference_values:
             errors.append("decision_evidence_reference_removed")
+            rejected_fields.add(key)
 
         candidates = allowed_values.get(key, set())
         if candidates and provided_value not in candidates:
             errors.append("decision_evidence_reference_unknown")
+            rejected_fields.add(key)
 
-    return sorted(set(errors))
+    context: dict[str, Any] = {
+        "provided": provided_values,
+        "allowed": {
+            key: sorted(values)
+            for key, values in allowed_values.items()
+            if isinstance(values, set) and values
+        },
+        "removed": sorted(removed_reference_values),
+        "rejected_fields": sorted(rejected_fields),
+    }
+
+    return sorted(set(errors)), context
 
 
 def _is_actionable_proposal(item: Any) -> bool:

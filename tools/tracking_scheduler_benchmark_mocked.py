@@ -560,7 +560,13 @@ def _run_single_spec_bounded(
     result_path = case_dir / "_bounded_result.json"
     progress_path = case_dir / "_bounded_progress.json"
 
-    ctx = mp.get_context("fork")
+    main_module = sys.modules.get("__main__")
+    main_file = getattr(main_module, "__file__", None)
+    start_method = "spawn"
+    if not isinstance(main_file, str) or main_file.strip() in {"", "<stdin>"}:
+        start_method = "fork"
+
+    ctx = mp.get_context(start_method)
     process = ctx.Process(
         target=_run_single_spec_child,
         kwargs={
@@ -1191,7 +1197,15 @@ async def _run_single_spec(
             "final_action": (final_decision.get("action") if isinstance(final_decision, dict) else None),
         }
 
-    admitted_unique = len(final_dispositions)
+    admitted_keys = {
+        str(item.get("key"))
+        for item in completions.call_events
+        if isinstance(item, dict)
+        and item.get("event") == "start"
+        and item.get("mode") == "initial"
+        and isinstance(item.get("key"), str)
+    }
+    admitted_unique = len(admitted_keys)
     valid_completed = 0
     for value in final_dispositions.values():
         if value.get("terminal") and value.get("final_action") in {"inconclusive", "propose_identity_association"}:
@@ -1399,13 +1413,31 @@ def _evaluate_acceptance(
         loop_regression = float(row.get("synthetic_camera_loop_mean_ms") or 0.0) - baseline_loop_ms
         timeout_ratio = float(row.get("provider_timeouts", 0.0)) / float(max(1, int(row.get("provider_request_count", 0))))
 
+        def _finite_number(value: Any) -> float | None:
+            if not isinstance(value, (int, float)):
+                return None
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                return None
+            return numeric
+
+        result_age_p95 = _finite_number(row.get("result_age_at_application_p95_seconds"))
+        ipc_discovery_mean = _finite_number(row.get("ipc_discovery_latency_mean_seconds"))
+        ipc_execution_mean = _finite_number(row.get("ipc_execution_latency_mean_seconds"))
+
         passes = {
             "valid_completion_rate": valid_rate_gain >= criteria.min_valid_completion_rate_gain_vs_baseline,
             "valid_throughput": throughput_gain >= criteria.min_valid_throughput_gain_vs_baseline,
-            "result_freshness": float(row.get("result_age_at_application_p95_seconds") or 0.0) <= criteria.max_result_age_p95_seconds,
+            "result_freshness": (
+                result_age_p95 is not None and result_age_p95 <= criteria.max_result_age_p95_seconds
+            ),
             "camera_loop": loop_regression <= criteria.max_synthetic_loop_mean_ms_regression,
-            "ipc_discovery": float(row.get("ipc_discovery_latency_mean_seconds") or 0.0) <= criteria.max_ipc_discovery_mean_seconds,
-            "ipc_execution": float(row.get("ipc_execution_latency_mean_seconds") or 0.0) <= criteria.max_ipc_execution_mean_seconds,
+            "ipc_discovery": (
+                ipc_discovery_mean is not None and ipc_discovery_mean <= criteria.max_ipc_discovery_mean_seconds
+            ),
+            "ipc_execution": (
+                ipc_execution_mean is not None and ipc_execution_mean <= criteria.max_ipc_execution_mean_seconds
+            ),
             "timeouts": timeout_ratio <= criteria.max_timeout_ratio,
             "duplicate_terminal": int(row.get("duplicate_terminal_dispositions", 0)) <= criteria.max_duplicate_terminal_dispositions,
         }

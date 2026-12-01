@@ -264,6 +264,51 @@ class TestTrackingDecisionContract(unittest.TestCase):
         self.assertFalse(result.available)
         self.assertIn("decision_track_history_track_id_required", result.uncertainty_flags)
 
+    def test_rejects_evidence_request_action_without_tool_request(self) -> None:
+        decision = {
+            "action": "request_additional_tracking_evidence",
+            "investigation_id": "inv-1",
+        }
+        result = _invoke(_build_response(decision=decision, proposals=[]))
+        self.assertFalse(result.available)
+        self.assertEqual(result.error, "vlm_invalid_decision_contract")
+        self.assertIn("decision_tool_request_required", result.uncertainty_flags)
+
+    def test_rejects_evidence_request_action_with_incompatible_tool_request(self) -> None:
+        decision = {
+            "action": "request_additional_tracking_evidence",
+            "investigation_id": "inv-1",
+            "tool_requests": [
+                {
+                    "request_id": "req-1",
+                    "tool_name": "get_identity_snapshot",
+                    "arguments": {"app_identity_id": "app-1"},
+                }
+            ],
+        }
+        result = _invoke(_build_response(decision=decision, proposals=[]))
+        self.assertFalse(result.available)
+        self.assertEqual(result.error, "vlm_invalid_decision_contract")
+        self.assertIn("decision_tool_action_mismatch", result.uncertainty_flags)
+
+    def test_accepts_valid_evidence_request_action_with_permitted_tool_and_arguments(self) -> None:
+        decision = {
+            "action": "request_additional_tracking_evidence",
+            "investigation_id": "inv-1",
+            "tool_requests": [
+                {
+                    "request_id": "req-1",
+                    "tool_name": "get_track_evidence_history",
+                    "arguments": {"track_id": "track-1", "max_messages": 5},
+                }
+            ],
+        }
+        result = _invoke(_build_response(decision=decision, proposals=[]))
+        self.assertTrue(result.available)
+        self.assertIsInstance(result.decision, dict)
+        assert isinstance(result.decision, dict)
+        self.assertEqual(result.decision.get("action"), "request_additional_tracking_evidence")
+
     def test_rejects_missing_request_id(self) -> None:
         decision = {
             "action": "request_identity_snapshot",

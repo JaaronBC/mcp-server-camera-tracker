@@ -1,0 +1,2368 @@
+{
+  "generated_at": 1796119557.948162,
+  "run_dir": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/experiments/phase3_adaptive_manual_20261130_2118",
+  "phase_notes": [
+    "Stopped after initial two attempts because at least one failed required validation checks."
+  ],
+  "stop_reason": "initial_candidate_attempt_failed",
+  "compatibility": {
+    "existing_client_openai_compatible": true,
+    "baseline_model_identifier": "qwen-3.8-27b",
+    "candidate_model_identifier": "gpt-4.1-nano",
+    "baseline_endpoint_configured": true,
+    "baseline_auth_configured": true,
+    "candidate_endpoint_configured": true,
+    "candidate_auth_configured": true,
+    "image_input_format": "image_url",
+    "structured_output_path": "strict JSON parsed by existing parser/validators",
+    "autonomous_tool_call_contract": "existing decision/tool_request validators",
+    "completion_token_param": "max_tokens",
+    "timeout_behavior": "asyncio.wait_for provider timeout -> vlm_timeout",
+    "cancellation_behavior": "local future cancellation on runtime shutdown; no explicit provider-cancel API call",
+    "runtime_deadline_precedence": {
+      "dashboard_env_default_seconds": 1.0,
+      "method_fallback_seconds": 2.0,
+      "effective_production_seconds_for_this_run": 1.0,
+      "env_override_present": false
+    },
+    "candidate_response_format_mode": "json_schema_strict",
+    "strict_schema_semantic_notes": [
+      "Original experimental schema allowed arbitrary keys in proposals and decision via additionalProperties=true.",
+      "Strict provider-compatible schema requires additionalProperties=false on all objects and explicit required lists.",
+      "To preserve optional semantics, optional fields are encoded as required nullable unions (type includes null).",
+      "This is an experimental strict representation and is intentionally narrower than the open-ended original schema."
+    ],
+    "strict_schema_structural_validation": {
+      "is_valid": true,
+      "errors": [],
+      "warnings": []
+    },
+    "requires_tracking_architecture_change": false,
+    "minimal_change_if_needed": "No code change required for experiment: pass explicit AsyncOpenAI client per model. For long-term provider switching, optional minimal env indirection for model-specific endpoint/key names."
+  },
+  "local_compatibility_checks": {
+    "strict_schema_validation": {
+      "is_valid": true,
+      "errors": [],
+      "warnings": []
+    },
+    "valid_payload_diagnostics": {
+      "missing_required_fields": [],
+      "incorrect_field_types": [],
+      "unexpected_fields": []
+    },
+    "missing_required_field_checks": {
+      "missing_proposals": {
+        "missing_required_fields": [
+          {
+            "path": "proposals"
+          }
+        ],
+        "incorrect_field_types": [],
+        "unexpected_fields": []
+      },
+      "missing_uncertainty_flags": {
+        "missing_required_fields": [
+          {
+            "path": "uncertainty_flags"
+          }
+        ],
+        "incorrect_field_types": [],
+        "unexpected_fields": []
+      },
+      "missing_supporting_evidence": {
+        "missing_required_fields": [
+          {
+            "path": "supporting_evidence"
+          }
+        ],
+        "incorrect_field_types": [],
+        "unexpected_fields": []
+      },
+      "missing_decision": {
+        "missing_required_fields": [
+          {
+            "path": "decision"
+          }
+        ],
+        "incorrect_field_types": [],
+        "unexpected_fields": []
+      }
+    },
+    "incorrect_type_check": {
+      "missing_required_fields": [],
+      "incorrect_field_types": [
+        {
+          "path": "proposals",
+          "expected": [
+            "array"
+          ],
+          "actual": "string"
+        }
+      ],
+      "unexpected_fields": []
+    },
+    "nullable_optional_fields_check": {
+      "missing_required_fields": [],
+      "incorrect_field_types": [],
+      "unexpected_fields": []
+    },
+    "evidence_reference_validation": {
+      "valid_case_errors": [],
+      "invalid_case_errors": [
+        "decision_evidence_reference_removed",
+        "decision_evidence_reference_unknown"
+      ]
+    },
+    "diagnostic_capture_checks": {
+      "refusal": {
+        "raw_assistant_response_text": "{\"proposals\":[],\"uncertainty_flags\":[],\"supporting_evidence\":[],\"decision\":null}",
+        "raw_assistant_response_text_available": true,
+        "provider_finish_reason": "stop",
+        "model_refusal": "policy refusal",
+        "json_parse_error": null,
+        "provider_http_error": null,
+        "provider_http_status": null,
+        "provider_error_code": null
+      },
+      "provider_error": {
+        "raw_assistant_response_text": null,
+        "raw_assistant_response_text_available": false,
+        "provider_finish_reason": null,
+        "model_refusal": null,
+        "json_parse_error": null,
+        "provider_http_error": {
+          "exception_class": "_FakeProviderError",
+          "http_status": 400,
+          "provider_error_code": "invalid_request_error",
+          "message": "400 bad request for strict schema",
+          "body_excerpt": "{\"error\": {\"code\": \"invalid_request_error\", \"message\": \"Invalid response_format\"}}"
+        },
+        "provider_http_status": 400,
+        "provider_error_code": "invalid_request_error"
+      },
+      "json_parse": {
+        "valid_parse_ok": true,
+        "invalid_parse_error": "Expecting value: line 1 column 15 (char 14)"
+      }
+    },
+    "qwen_handling_guard": {
+      "baseline_model": "qwen-3.8-27b",
+      "baseline_schema_unchanged": {
+        "type": "object",
+        "properties": {
+          "proposals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "uncertainty_flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "supporting_evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "decision": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "proposals",
+          "uncertainty_flags",
+          "supporting_evidence"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "all_passed": true
+  },
+  "budget_counter_verification": {
+    "expected_remaining_total": 12,
+    "actual_remaining_total": 12,
+    "expected_remaining_tracking": 4,
+    "actual_remaining_tracking": 4,
+    "expected_nano_attempts_used_of_12": 8,
+    "actual_nano_attempts_observed": 8,
+    "historical_candidate_cost": {
+      "model_attempts": 8,
+      "known_cost_attempts": 6,
+      "known_cost_total_usd": 0.0017311,
+      "unknown_cost_attempts": 2
+    },
+    "budget_event_reconciliation": {
+      "budget_event_rows": 39,
+      "tracking_event_unique_attempt_ids": 20,
+      "tracking_event_missing_attempt_id_rows": 0,
+      "candidate_unique_attempt_ids_from_budget_events": 8,
+      "candidate_known_cost_attempts": 6,
+      "candidate_known_cost_total_usd": 0.0017311000000000002,
+      "candidate_unknown_cost_attempts": 2,
+      "budget_event_attempts_without_diag_model_mapping": 0,
+      "unmapped_budget_attempt_ids_sample": [],
+      "reconciliation_basis": "unique_attempt_ids_from_budget_events_with_diag_model_mapping"
+    }
+  },
+  "budget": {
+    "before": {
+      "remaining_total": 12,
+      "remaining_per_role": {
+        "tracking_vlm": 4,
+        "observation_text": 16,
+        "reasoning_text": 16,
+        "observation_visual": 0
+      },
+      "limits": {
+        "total_limit": 48,
+        "per_role_limits": {
+          "tracking_vlm": 24,
+          "observation_text": 24,
+          "reasoning_text": 24,
+          "observation_visual": 0
+        }
+      },
+      "totals": {
+        "attempted": 36,
+        "per_role_attempted": {
+          "tracking_vlm": 20,
+          "observation_text": 8,
+          "reasoning_text": 8,
+          "observation_visual": 0
+        }
+      }
+    },
+    "after": {
+      "remaining_total": 10,
+      "remaining_per_role": {
+        "tracking_vlm": 2,
+        "observation_text": 16,
+        "reasoning_text": 16,
+        "observation_visual": 0
+      },
+      "limits": {
+        "total_limit": 48,
+        "per_role_limits": {
+          "tracking_vlm": 24,
+          "observation_text": 24,
+          "reasoning_text": 24,
+          "observation_visual": 0
+        }
+      },
+      "totals": {
+        "attempted": 38,
+        "per_role_attempted": {
+          "tracking_vlm": 22,
+          "observation_text": 8,
+          "reasoning_text": 8,
+          "observation_visual": 0
+        }
+      }
+    },
+    "tracking_role_remaining_after": 2
+  },
+  "experiment_configuration": {
+    "baseline_model": "qwen-3.8-27b",
+    "candidate_model": "gpt-4.1-nano",
+    "diagnostic_timeout_seconds": 10.0,
+    "output_token_cap": 768,
+    "initial_planned_attempts": 2,
+    "max_total_attempts": 6,
+    "max_additional_candidate_attempts": 4,
+    "max_paid_cost_usd": 0.1,
+    "fixtures": [
+      "default",
+      "mutated_short_history"
+    ],
+    "retries_disabled": true,
+    "production_deadline_unchanged": true
+  },
+  "attempt_rows": [
+    {
+      "timestamp": 1796119554.097524,
+      "provider": "Azure Foundry",
+      "model": "gpt-4.1-nano",
+      "fixture": "default",
+      "effective_request_configuration": {
+        "timeout_seconds": 10.0,
+        "max_output_tokens": 768,
+        "response_format": {
+          "type": "json_schema",
+          "json_schema": {
+            "name": "tracking_contract_response",
+            "strict": true,
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "proposals": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "detection_id": {
+                        "type": "string"
+                      },
+                      "proposed_track_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "association_confidence": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "occlusion_likelihood": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "id_switch_risk": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "depth_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "position_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "uncertainties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "supporting_evidence": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "detection_reference": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "proposed_app_identity_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "rejected_app_identity_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_evidence_refs": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_snapshot_generation": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_snapshot_version": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_resolution_status": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "detection_id",
+                      "proposed_track_id",
+                      "association_confidence",
+                      "occlusion_likelihood",
+                      "id_switch_risk",
+                      "depth_conflict_flag",
+                      "position_conflict_flag",
+                      "uncertainties",
+                      "supporting_evidence",
+                      "detection_reference",
+                      "proposed_app_identity_id",
+                      "rejected_app_identity_ids",
+                      "identity_evidence_refs",
+                      "identity_snapshot_generation",
+                      "identity_snapshot_version",
+                      "identity_resolution_status"
+                    ]
+                  }
+                },
+                "uncertainty_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "supporting_evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "decision": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "request_identity_snapshot",
+                        "request_additional_tracking_evidence",
+                        "propose_identity_association",
+                        "inconclusive"
+                      ]
+                    },
+                    "investigation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "correlation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "uncertainty": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "evidence_references": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "frame_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "detection_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tracking_message_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "frame_reference",
+                        "detection_reference",
+                        "tracking_message_id"
+                      ]
+                    },
+                    "provenance": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "source": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "strategy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "confidence_note": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "strategy",
+                        "confidence_note"
+                      ]
+                    },
+                    "snapshot_constraints": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "min_source_generation": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "min_source_version": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "min_source_generation",
+                        "min_source_version"
+                      ]
+                    },
+                    "tool_requests": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "request_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "tool_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "arguments": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "app_identity_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "detection_reference": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "include_history": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "max_history_entries": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_candidates": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_generation": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_version": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "stale_after_seconds": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "track_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "max_messages": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_history_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_scan_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "now_timestamp": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "investigation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "correlation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "app_identity_id",
+                              "detection_reference",
+                              "include_history",
+                              "max_history_entries",
+                              "max_candidates",
+                              "min_source_generation",
+                              "min_source_version",
+                              "stale_after_seconds",
+                              "track_id",
+                              "max_messages",
+                              "max_history_records",
+                              "max_scan_records",
+                              "now_timestamp",
+                              "investigation_id",
+                              "correlation_id"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "request_id",
+                          "tool_name",
+                          "arguments"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "investigation_id",
+                    "correlation_id",
+                    "reason",
+                    "uncertainty",
+                    "evidence_references",
+                    "provenance",
+                    "snapshot_constraints",
+                    "tool_requests"
+                  ]
+                }
+              },
+              "required": [
+                "proposals",
+                "uncertainty_flags",
+                "supporting_evidence",
+                "decision"
+              ]
+            }
+          }
+        },
+        "response_format_effective": {
+          "type": "json_schema",
+          "json_schema": {
+            "name": "tracking_contract_response",
+            "strict": true,
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "proposals": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "detection_id": {
+                        "type": "string"
+                      },
+                      "proposed_track_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "association_confidence": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "occlusion_likelihood": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "id_switch_risk": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "depth_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "position_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "uncertainties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "supporting_evidence": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "detection_reference": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "proposed_app_identity_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "rejected_app_identity_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_evidence_refs": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_snapshot_generation": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_snapshot_version": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_resolution_status": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "detection_id",
+                      "proposed_track_id",
+                      "association_confidence",
+                      "occlusion_likelihood",
+                      "id_switch_risk",
+                      "depth_conflict_flag",
+                      "position_conflict_flag",
+                      "uncertainties",
+                      "supporting_evidence",
+                      "detection_reference",
+                      "proposed_app_identity_id",
+                      "rejected_app_identity_ids",
+                      "identity_evidence_refs",
+                      "identity_snapshot_generation",
+                      "identity_snapshot_version",
+                      "identity_resolution_status"
+                    ]
+                  }
+                },
+                "uncertainty_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "supporting_evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "decision": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "request_identity_snapshot",
+                        "request_additional_tracking_evidence",
+                        "propose_identity_association",
+                        "inconclusive"
+                      ]
+                    },
+                    "investigation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "correlation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "uncertainty": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "evidence_references": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "frame_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "detection_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tracking_message_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "frame_reference",
+                        "detection_reference",
+                        "tracking_message_id"
+                      ]
+                    },
+                    "provenance": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "source": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "strategy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "confidence_note": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "strategy",
+                        "confidence_note"
+                      ]
+                    },
+                    "snapshot_constraints": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "min_source_generation": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "min_source_version": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "min_source_generation",
+                        "min_source_version"
+                      ]
+                    },
+                    "tool_requests": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "request_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "tool_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "arguments": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "app_identity_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "detection_reference": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "include_history": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "max_history_entries": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_candidates": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_generation": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_version": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "stale_after_seconds": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "track_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "max_messages": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_history_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_scan_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "now_timestamp": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "investigation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "correlation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "app_identity_id",
+                              "detection_reference",
+                              "include_history",
+                              "max_history_entries",
+                              "max_candidates",
+                              "min_source_generation",
+                              "min_source_version",
+                              "stale_after_seconds",
+                              "track_id",
+                              "max_messages",
+                              "max_history_records",
+                              "max_scan_records",
+                              "now_timestamp",
+                              "investigation_id",
+                              "correlation_id"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "request_id",
+                          "tool_name",
+                          "arguments"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "investigation_id",
+                    "correlation_id",
+                    "reason",
+                    "uncertainty",
+                    "evidence_references",
+                    "provenance",
+                    "snapshot_constraints",
+                    "tool_requests"
+                  ]
+                }
+              },
+              "required": [
+                "proposals",
+                "uncertainty_flags",
+                "supporting_evidence",
+                "decision"
+              ]
+            }
+          }
+        },
+        "event_reasons": [
+          "diagnostic_latency_probe",
+          "fixed_representative_input"
+        ],
+        "follow_up_context_present": false,
+        "follow_up_history_len": 0
+      },
+      "llm_correlation_id": "tracking-llm-ce3e9b903e6848fe998acb7250a389f3",
+      "attempt_id": "attempt-feccdc69bf8649de800f735350d89607",
+      "total_wall_clock_latency_ms": 4377.777,
+      "provider_inference_latency_ms": 4375.514,
+      "time_to_first_token_ms": null,
+      "input_tokens": 2173,
+      "output_tokens": 96,
+      "total_tokens": 2269,
+      "response_completion_status": true,
+      "json_parsing_success": true,
+      "schema_validation": true,
+      "schema_status": "complete",
+      "decision_action_validity": true,
+      "decision_proposal_consistency_validity": true,
+      "evidence_reference_validation_success": true,
+      "evidence_reference_validation_errors": [],
+      "functional_fixture_correctness": true,
+      "functional_fixture_failure_reasons": [],
+      "timeout": false,
+      "truncation": false,
+      "retry_count": 0,
+      "actual_fallback_execution": null,
+      "decision_action": "inconclusive",
+      "autonomous_tool_call_count": 0,
+      "autonomous_tool_call_contract_valid": null,
+      "proposals_count": 0,
+      "error_code": null,
+      "uncertainty_flags": [
+        "insufficient_evidence",
+        "schema_complete_response"
+      ],
+      "estimated_cost_usd": 0.00025570000000000004,
+      "reported_cost_usd": null,
+      "raw_diagnostic_excerpt": {
+        "provider_outcome": "ok",
+        "result_error_code": null,
+        "finish_reason": "stop"
+      },
+      "experimental_diagnostics": {
+        "raw_assistant_response_text": "{\"proposals\":[],\"uncertainty_flags\":[\"insufficient_evidence\"],\"supporting_evidence\":[\"limited_history\"],\"decision\":{\"action\":\"inconclusive\",\"investigation_id\":\"inv-1\",\"correlation_id\":null,\"reason\":\"evidence too sparse for confident association.\",\"uncertainty\":[\"lack_of_temporal_overlap\",\"minimal_motion_data\"],\"evidence_references\":null,\"provenance\":null,\"snapshot_constraints\":null,\"tool_requests\":null}}",
+        "raw_assistant_response_text_available": true,
+        "provider_finish_reason": "stop",
+        "model_refusal": null,
+        "json_parse_error": null,
+        "schema_field_diagnostics": {
+          "missing_required_fields": [],
+          "incorrect_field_types": [],
+          "unexpected_fields": []
+        },
+        "provider_http_status": null,
+        "provider_error_code": null,
+        "provider_http_error": null,
+        "validation_performed": {
+          "schema": true,
+          "evidence": true,
+          "functional": true
+        },
+        "effective_tracking_prompt": {
+          "source": "agents.tracking.agent_tracking.load_tracking_agent_skill",
+          "length_chars": 2102,
+          "skill_title_occurrences": 1,
+          "skill_included_exactly_once": true,
+          "skill_enabled_flags": {
+            "TRACKING_SKILL_ENABLED": "0",
+            "TRACKING_RESPONSE_CONTRACT_SKILL_ENABLED": "1"
+          },
+          "candidate_skill_paths": [
+            "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/agents/tracking/skill/response_contract.md",
+            "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/skills/object-identity-tracking/runtime.md"
+          ],
+          "contract_checks": {
+            "inconclusive_actionable_conflict_rule_present": true,
+            "canonical_allowed_actions_present": true,
+            "evidence_reference_constraints_present": true
+          },
+          "sanitized_prompt_excerpt": "You are a visual tracking agent for continuity-preserving identity association. Given structured detections and optional frame evidence, return conservative, evidence-grounded association proposals with calibrated uncertainty and explicit conflict flags. Never invent measurements or unsupported identities, and always return strict JSON only.\n\nAdditional behavioral skill guidance is provided below. If there is any conflict, follow the existing JSON-only and response-schema requirements above.\n\n# Tracking Response-Contract Skill\n\nReturn JSON only with keys: `proposals`, `uncertainty_flags`, `supporting_evidence`, optional `decision`.\n\nIf `decision` exists, `decision.action` must be one of:\n`request_identity_snapshot`, `request_additional_tracking_evidence`, `propose_identity_association`, `inconclusive`.\n\nRequired consistency:\n1. If action is `request_identity_snapshot`, `request_additional_tracking_evidence`, or `inconclusive`, do not emit actionable proposals.\n   - Actionable = non-empty `proposed_track_id` or `proposed_app_identity_id`.\n   - This directly avoids the observed failure (`inconclusive` + actionable `proposed_track_id`).\n2. Request actions require `decision.investigation_id` and exactly one `tool_requests` item.\n3. Tool mapping is strict:\n   - `request_identity_snapshot` -> `get_identity_snapshot`\n   - `request_additional_tracking_evidence` -> `get_track_evidence_history`\n4. `inconclusive` requires non-empty `decision.reason`.\n5. If `decision.evidence_references` is present, only trusted non-empty strings are allowed (`frame_reference`, `detection_reference`, `tracking_message_id`). Never invent references.\n\nValid minimal:\n`{\"proposals\":[],\"uncertainty_flags\":[\"insufficient_evidence\"],\"supporting_evidence\":[\"limited_history\"],\"decision\":{\"action\":\"inconclusive\",\"investigation_id\":\"inv-1\",\"reason\":\"insufficient_evidence\"}}`\n\nInvalid minimal:\n- `{\"decision\":{\"action\":null}}` (`decision_action_invalid`)\n- `{\"proposals\":[{\"proposed_track_id\":\"track-1\"}],\"de...[truncated 102 chars]"
+        },
+        "diagnostics_unavailable": {
+          "provider_http_error_body": true,
+          "raw_response_text": false
+        }
+      },
+      "deadline_overlay": {
+        "repository_default_1s": {
+          "raw_completion_meets": false,
+          "schema_valid_meets": false,
+          "functional_valid_meets": false
+        },
+        "method_fallback_2s": {
+          "raw_completion_meets": false,
+          "schema_valid_meets": false,
+          "functional_valid_meets": false
+        },
+        "effective_production_deadline": {
+          "seconds": 1.0,
+          "raw_completion_meets": false,
+          "schema_valid_meets": false,
+          "functional_valid_meets": false
+        }
+      }
+    },
+    {
+      "timestamp": 1796119557.946944,
+      "provider": "Azure Foundry",
+      "model": "gpt-4.1-nano",
+      "fixture": "mutated_short_history",
+      "effective_request_configuration": {
+        "timeout_seconds": 10.0,
+        "max_output_tokens": 768,
+        "response_format": {
+          "type": "json_schema",
+          "json_schema": {
+            "name": "tracking_contract_response",
+            "strict": true,
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "proposals": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "detection_id": {
+                        "type": "string"
+                      },
+                      "proposed_track_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "association_confidence": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "occlusion_likelihood": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "id_switch_risk": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "depth_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "position_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "uncertainties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "supporting_evidence": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "detection_reference": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "proposed_app_identity_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "rejected_app_identity_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_evidence_refs": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_snapshot_generation": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_snapshot_version": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_resolution_status": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "detection_id",
+                      "proposed_track_id",
+                      "association_confidence",
+                      "occlusion_likelihood",
+                      "id_switch_risk",
+                      "depth_conflict_flag",
+                      "position_conflict_flag",
+                      "uncertainties",
+                      "supporting_evidence",
+                      "detection_reference",
+                      "proposed_app_identity_id",
+                      "rejected_app_identity_ids",
+                      "identity_evidence_refs",
+                      "identity_snapshot_generation",
+                      "identity_snapshot_version",
+                      "identity_resolution_status"
+                    ]
+                  }
+                },
+                "uncertainty_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "supporting_evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "decision": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "request_identity_snapshot",
+                        "request_additional_tracking_evidence",
+                        "propose_identity_association",
+                        "inconclusive"
+                      ]
+                    },
+                    "investigation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "correlation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "uncertainty": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "evidence_references": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "frame_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "detection_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tracking_message_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "frame_reference",
+                        "detection_reference",
+                        "tracking_message_id"
+                      ]
+                    },
+                    "provenance": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "source": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "strategy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "confidence_note": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "strategy",
+                        "confidence_note"
+                      ]
+                    },
+                    "snapshot_constraints": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "min_source_generation": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "min_source_version": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "min_source_generation",
+                        "min_source_version"
+                      ]
+                    },
+                    "tool_requests": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "request_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "tool_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "arguments": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "app_identity_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "detection_reference": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "include_history": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "max_history_entries": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_candidates": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_generation": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_version": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "stale_after_seconds": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "track_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "max_messages": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_history_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_scan_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "now_timestamp": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "investigation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "correlation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "app_identity_id",
+                              "detection_reference",
+                              "include_history",
+                              "max_history_entries",
+                              "max_candidates",
+                              "min_source_generation",
+                              "min_source_version",
+                              "stale_after_seconds",
+                              "track_id",
+                              "max_messages",
+                              "max_history_records",
+                              "max_scan_records",
+                              "now_timestamp",
+                              "investigation_id",
+                              "correlation_id"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "request_id",
+                          "tool_name",
+                          "arguments"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "investigation_id",
+                    "correlation_id",
+                    "reason",
+                    "uncertainty",
+                    "evidence_references",
+                    "provenance",
+                    "snapshot_constraints",
+                    "tool_requests"
+                  ]
+                }
+              },
+              "required": [
+                "proposals",
+                "uncertainty_flags",
+                "supporting_evidence",
+                "decision"
+              ]
+            }
+          }
+        },
+        "response_format_effective": {
+          "type": "json_schema",
+          "json_schema": {
+            "name": "tracking_contract_response",
+            "strict": true,
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "proposals": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "detection_id": {
+                        "type": "string"
+                      },
+                      "proposed_track_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "association_confidence": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "occlusion_likelihood": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "id_switch_risk": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "depth_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "position_conflict_flag": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "uncertainties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "supporting_evidence": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "detection_reference": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "proposed_app_identity_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "rejected_app_identity_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_evidence_refs": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "identity_snapshot_generation": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_snapshot_version": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "identity_resolution_status": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "detection_id",
+                      "proposed_track_id",
+                      "association_confidence",
+                      "occlusion_likelihood",
+                      "id_switch_risk",
+                      "depth_conflict_flag",
+                      "position_conflict_flag",
+                      "uncertainties",
+                      "supporting_evidence",
+                      "detection_reference",
+                      "proposed_app_identity_id",
+                      "rejected_app_identity_ids",
+                      "identity_evidence_refs",
+                      "identity_snapshot_generation",
+                      "identity_snapshot_version",
+                      "identity_resolution_status"
+                    ]
+                  }
+                },
+                "uncertainty_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "supporting_evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "decision": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "request_identity_snapshot",
+                        "request_additional_tracking_evidence",
+                        "propose_identity_association",
+                        "inconclusive"
+                      ]
+                    },
+                    "investigation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "correlation_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "uncertainty": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "evidence_references": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "frame_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "detection_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tracking_message_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "frame_reference",
+                        "detection_reference",
+                        "tracking_message_id"
+                      ]
+                    },
+                    "provenance": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "source": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "strategy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "confidence_note": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "strategy",
+                        "confidence_note"
+                      ]
+                    },
+                    "snapshot_constraints": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "min_source_generation": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "min_source_version": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "min_source_generation",
+                        "min_source_version"
+                      ]
+                    },
+                    "tool_requests": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "request_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "tool_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "arguments": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "app_identity_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "detection_reference": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "include_history": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "max_history_entries": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_candidates": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_generation": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "min_source_version": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "stale_after_seconds": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "track_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "max_messages": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_history_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "max_scan_records": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "now_timestamp": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "investigation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "correlation_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "app_identity_id",
+                              "detection_reference",
+                              "include_history",
+                              "max_history_entries",
+                              "max_candidates",
+                              "min_source_generation",
+                              "min_source_version",
+                              "stale_after_seconds",
+                              "track_id",
+                              "max_messages",
+                              "max_history_records",
+                              "max_scan_records",
+                              "now_timestamp",
+                              "investigation_id",
+                              "correlation_id"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "request_id",
+                          "tool_name",
+                          "arguments"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "investigation_id",
+                    "correlation_id",
+                    "reason",
+                    "uncertainty",
+                    "evidence_references",
+                    "provenance",
+                    "snapshot_constraints",
+                    "tool_requests"
+                  ]
+                }
+              },
+              "required": [
+                "proposals",
+                "uncertainty_flags",
+                "supporting_evidence",
+                "decision"
+              ]
+            }
+          }
+        },
+        "event_reasons": [
+          "diagnostic_latency_probe",
+          "fixed_representative_input"
+        ],
+        "follow_up_context_present": true,
+        "follow_up_history_len": 1
+      },
+      "llm_correlation_id": "tracking-llm-684cb080476d433296ee351c61cb7c54",
+      "attempt_id": "attempt-e819676acfdd4bad83038df14ae3daa4",
+      "total_wall_clock_latency_ms": 3845.171,
+      "provider_inference_latency_ms": 3841.428,
+      "time_to_first_token_ms": null,
+      "input_tokens": 2304,
+      "output_tokens": 567,
+      "total_tokens": 2871,
+      "response_completion_status": false,
+      "json_parsing_success": true,
+      "schema_validation": false,
+      "schema_status": "invalid",
+      "decision_action_validity": true,
+      "decision_proposal_consistency_validity": true,
+      "evidence_reference_validation_success": true,
+      "evidence_reference_validation_errors": [],
+      "functional_fixture_correctness": false,
+      "functional_fixture_failure_reasons": [
+        "incomplete_response",
+        "schema_invalid"
+      ],
+      "timeout": false,
+      "truncation": false,
+      "retry_count": 0,
+      "actual_fallback_execution": null,
+      "decision_action": null,
+      "autonomous_tool_call_count": 0,
+      "autonomous_tool_call_contract_valid": null,
+      "proposals_count": 0,
+      "error_code": "vlm_invalid_decision_contract",
+      "uncertainty_flags": [
+        "vlm_invalid_decision_contract",
+        "decision_tool_requests_not_allowed_for_action",
+        "decision_track_history_track_id_required",
+        "decision_track_history_unknown_arguments"
+      ],
+      "estimated_cost_usd": 0.00045720000000000005,
+      "reported_cost_usd": null,
+      "raw_diagnostic_excerpt": {
+        "provider_outcome": "ok",
+        "result_error_code": "vlm_invalid_decision_contract",
+        "finish_reason": "stop"
+      },
+      "experimental_diagnostics": {
+        "raw_assistant_response_text": "{\"proposals\":[{\"detection_id\":\"diag-det-1\",\"proposed_track_id\":\"track-123\",\"association_confidence\":0.75,\"occlusion_likelihood\":0.2,\"id_switch_risk\":0.1,\"depth_conflict_flag\":false,\"position_conflict_flag\":false,\"uncertainties\":[\"motion_consistent\",\"ground_position_stable\"],\"supporting_evidence\":[\"motion_history_coherence\"],\"detection_reference\":null,\"proposed_app_identity_id\":null,\"rejected_app_identity_ids\":[],\"identity_evidence_refs\":[\"frame://fixture/mutated-short-history\"],\"identity_snapshot_generation\":null,\"identity_snapshot_version\":null,\"identity_resolution_status\":\"ambiguous_evidence\"},{\"detection_id\":\"diag-det-2\",\"proposed_track_id\":\"track-124\",\"association_confidence\":0.78,\"occlusion_likelihood\":0.15,\"id_switch_risk\":0.05,\"depth_conflict_flag\":false,\"position_conflict_flag\":false,\"uncertainties\":[\"motion_consistent\",\"ground_position_stable\"],\"supporting_evidence\":[\"motion_history_coherence\"],\"detection_reference\":null,\"proposed_app_identity_id\":null,\"rejected_app_identity_ids\":[],\"identity_evidence_refs\":[\"frame://fixture/mutated-short-history\"],\"identity_snapshot_generation\":null,\"identity_snapshot_version\":null,\"identity_resolution_status\":\"ambiguous_evidence\"}],\"uncertainty_flags\":[\"insufficient_evidence\"],\"supporting_evidence\":[\"limited_history\"],\"decision\":{\"action\":\"inconclusive\",\"investigation_id\":\"inv-fixture-mutated-short-history\",\"correlation_id\":\"req-fixture-mutated-short-history\",\"reason\":\"lack of definitive identity evidence for concrete association.\",\"uncertainty\":[\"evidence_ambiguous\"],\"evidence_references\":{\"frame_reference\":\"frame://fixture/mutated-short-history\",\"detection_reference\":\"null\",\"tracking_message_id\":\"trkmsg-fixture-mutated-short-history\"},\"provenance\":{\"source\":\"sensor_tracking\",\"strategy\":\"evidence_coherence\",\"confidence_note\":\"uncertain evidence presence.\"},\"snapshot_constraints\":{\"min_source_generation\":null,\"min_source_version\":null},\"tool_requests\":[{\"request_id\":\"req-fixture-mutated-short-history\",\"tool_name\":\"get_track_evidence_history\",\"arguments\":{\"app_identity_id\":null,\"detection_reference\":null,\"include_history\":true,\"max_history_entries\":10,\"max_candidates\":5,\"min_source_generation\":null,\"min_source_version\":null,\"stale_after_seconds\":300,\"track_id\":null,\"max_messages\":10,\"max_history_records\":10,\"max_scan_records\":10,\"now_timestamp\":1697049600,\"investigation_id\":\"inv-fixture-mutated-short-history\",\"correlation_id\":\"req-fixture-mutated-short-history\"}}]}}",
+        "raw_assistant_response_text_available": true,
+        "provider_finish_reason": "stop",
+        "model_refusal": null,
+        "json_parse_error": null,
+        "schema_field_diagnostics": {
+          "missing_required_fields": [],
+          "incorrect_field_types": [],
+          "unexpected_fields": []
+        },
+        "provider_http_status": null,
+        "provider_error_code": null,
+        "provider_http_error": null,
+        "validation_performed": {
+          "schema": true,
+          "evidence": true,
+          "functional": true
+        },
+        "effective_tracking_prompt": {
+          "source": "agents.tracking.agent_tracking.load_tracking_agent_skill",
+          "length_chars": 2102,
+          "skill_title_occurrences": 1,
+          "skill_included_exactly_once": true,
+          "skill_enabled_flags": {
+            "TRACKING_SKILL_ENABLED": "0",
+            "TRACKING_RESPONSE_CONTRACT_SKILL_ENABLED": "1"
+          },
+          "candidate_skill_paths": [
+            "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/agents/tracking/skill/response_contract.md",
+            "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/skills/object-identity-tracking/runtime.md"
+          ],
+          "contract_checks": {
+            "inconclusive_actionable_conflict_rule_present": true,
+            "canonical_allowed_actions_present": true,
+            "evidence_reference_constraints_present": true
+          },
+          "sanitized_prompt_excerpt": "You are a visual tracking agent for continuity-preserving identity association. Given structured detections and optional frame evidence, return conservative, evidence-grounded association proposals with calibrated uncertainty and explicit conflict flags. Never invent measurements or unsupported identities, and always return strict JSON only.\n\nAdditional behavioral skill guidance is provided below. If there is any conflict, follow the existing JSON-only and response-schema requirements above.\n\n# Tracking Response-Contract Skill\n\nReturn JSON only with keys: `proposals`, `uncertainty_flags`, `supporting_evidence`, optional `decision`.\n\nIf `decision` exists, `decision.action` must be one of:\n`request_identity_snapshot`, `request_additional_tracking_evidence`, `propose_identity_association`, `inconclusive`.\n\nRequired consistency:\n1. If action is `request_identity_snapshot`, `request_additional_tracking_evidence`, or `inconclusive`, do not emit actionable proposals.\n   - Actionable = non-empty `proposed_track_id` or `proposed_app_identity_id`.\n   - This directly avoids the observed failure (`inconclusive` + actionable `proposed_track_id`).\n2. Request actions require `decision.investigation_id` and exactly one `tool_requests` item.\n3. Tool mapping is strict:\n   - `request_identity_snapshot` -> `get_identity_snapshot`\n   - `request_additional_tracking_evidence` -> `get_track_evidence_history`\n4. `inconclusive` requires non-empty `decision.reason`.\n5. If `decision.evidence_references` is present, only trusted non-empty strings are allowed (`frame_reference`, `detection_reference`, `tracking_message_id`). Never invent references.\n\nValid minimal:\n`{\"proposals\":[],\"uncertainty_flags\":[\"insufficient_evidence\"],\"supporting_evidence\":[\"limited_history\"],\"decision\":{\"action\":\"inconclusive\",\"investigation_id\":\"inv-1\",\"reason\":\"insufficient_evidence\"}}`\n\nInvalid minimal:\n- `{\"decision\":{\"action\":null}}` (`decision_action_invalid`)\n- `{\"proposals\":[{\"proposed_track_id\":\"track-1\"}],\"de...[truncated 102 chars]"
+        },
+        "diagnostics_unavailable": {
+          "provider_http_error_body": true,
+          "raw_response_text": false
+        }
+      },
+      "deadline_overlay": {
+        "repository_default_1s": {
+          "raw_completion_meets": false,
+          "schema_valid_meets": false,
+          "functional_valid_meets": false
+        },
+        "method_fallback_2s": {
+          "raw_completion_meets": false,
+          "schema_valid_meets": false,
+          "functional_valid_meets": false
+        },
+        "effective_production_deadline": {
+          "seconds": 1.0,
+          "raw_completion_meets": false,
+          "schema_valid_meets": false,
+          "functional_valid_meets": false
+        }
+      }
+    }
+  ],
+  "summary_by_model": {
+    "gpt-4.1-nano": {
+      "attempts": 2,
+      "complete": 1,
+      "schema_valid": 1,
+      "functional_correct": 1,
+      "evidence_ref_valid": 2,
+      "success_durations_ms": [
+        4377.777
+      ],
+      "input_tokens_sum": 4477,
+      "output_tokens_sum": 663,
+      "total_estimated_cost_usd": 0.0007129,
+      "estimated_cost_known_attempts": 2,
+      "success_mean_ms": 4377.777,
+      "success_median_ms": 4377.777
+    }
+  },
+  "cost_and_runtime_analysis": {
+    "candidate_attempts": 2,
+    "candidate_functional_successes": 1,
+    "average_cost_per_attempt_usd": 0.00035645,
+    "average_cost_per_successful_request_usd": 0.00025570000000000004,
+    "total_experiment_cost_usd": 0.0007129,
+    "estimated_requests_available_with_50usd": 140272.12792818065,
+    "interval_runtime_estimates": {
+      "1": {
+        "estimated_hourly_cost_usd": 1.28322,
+        "estimated_hours_with_50usd": 38.964479980050186,
+        "estimated_days_with_4h_per_day": 9.741119995012546
+      },
+      "2": {
+        "estimated_hourly_cost_usd": 0.64161,
+        "estimated_hours_with_50usd": 77.92895996010037,
+        "estimated_days_with_4h_per_day": 19.482239990025093
+      },
+      "3": {
+        "estimated_hourly_cost_usd": 0.42774,
+        "estimated_hours_with_50usd": 116.89343994015056,
+        "estimated_days_with_4h_per_day": 29.22335998503764
+      },
+      "5": {
+        "estimated_hourly_cost_usd": 0.25664400000000004,
+        "estimated_hours_with_50usd": 194.8223999002509,
+        "estimated_days_with_4h_per_day": 48.705599975062725
+      },
+      "10": {
+        "estimated_hourly_cost_usd": 0.12832200000000002,
+        "estimated_hours_with_50usd": 389.6447998005018,
+        "estimated_days_with_4h_per_day": 97.41119995012545
+      },
+      "30": {
+        "estimated_hourly_cost_usd": 0.042774,
+        "estimated_hours_with_50usd": 1168.9343994015055,
+        "estimated_days_with_4h_per_day": 292.2335998503764
+      }
+    }
+  },
+  "evidence_validation_rollup": {
+    "passed": 2,
+    "failed": 0,
+    "not_performed": 0
+  },
+  "latency_improvement_percent_candidate_vs_baseline_mean_success": null,
+  "verdicts": {
+    "provider_compatibility": "PASS",
+    "visual_input_compatibility": "PASS",
+    "response_reliability": "PASS",
+    "functional_correctness": "PASS",
+    "evidence_reference_correctness": "PASS",
+    "deadline_compliance": "FAIL",
+    "cost_efficiency": "PASS",
+    "readiness_for_integrated_application_testing": "PASS"
+  },
+  "recommendation": "perform_narrow_follow_up_experiment"
+}
