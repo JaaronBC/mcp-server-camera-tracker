@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(slots=True)
@@ -26,6 +27,7 @@ class RadarTrackSnapshot:
     quality_flags: list[str]
     confidence: float | None
     relative_depth: float | None = None
+    model_depth: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -45,6 +47,7 @@ class RadarTrackSnapshot:
             },
             "ground_coordinate_unit": self.ground_coordinate_unit,
             "relative_depth": self.relative_depth,
+            "model_depth": self.model_depth,
             "position_kind": self.position_kind,
             "quality_flags": self.quality_flags,
             "confidence": self.confidence,

@@ -61,6 +61,37 @@ class SequenceVisualTrackingAgent:
         return value
 
 
+class ConcurrentProbeVisualTrackingAgent:
+    def __init__(self, *, delay_seconds: float = 0.05, model: str = "qwen-3.8-27b") -> None:
+        self._delay_seconds = delay_seconds
+        self.model = model
+        self.call_count = 0
+        self.active_calls = 0
+        self.max_active_calls = 0
+
+    async def propose_associations(
+        self,
+        frame_reference: str | None,
+        detections: list[DetectionCandidate],
+        event_reasons: list[str] | None = None,
+        request_timeout_seconds: float = 2.0,
+    ) -> VisualTrackingAgentResult:
+        self.call_count += 1
+        self.active_calls += 1
+        self.max_active_calls = max(self.max_active_calls, self.active_calls)
+        try:
+            await asyncio.sleep(self._delay_seconds)
+            return VisualTrackingAgentResult(
+                available=True,
+                proposals=[],
+                uncertainty_flags=[],
+                supporting_evidence=[],
+                latency_ms=self._delay_seconds * 1000.0,
+            )
+        finally:
+            self.active_calls = max(0, self.active_calls - 1)
+
+
 class _SlowCompletions:
     async def create(self, **kwargs):
         await asyncio.sleep(0.05)
@@ -189,27 +220,34 @@ def _wait_for_observation(runtime: AsyncVisualTrackingRuntime, timeout_seconds: 
 
 class TestVisualTrackingRuntime(unittest.TestCase):
     def test_tracking_skill_disabled_by_default_uses_hardcoded_prompt(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            skill_path = temp_path / "skills" / "object-identity-tracking" / "runtime.md"
+            skill_path = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
             skill_path.parent.mkdir(parents=True, exist_ok=True)
             skill_path.write_text("SKILL_PROMPT_MARKER", encoding="utf-8")
 
-            with patch.object(tracking_module, "DEFAULT_TRACKING_SKILL_PATH", skill_path), patch.dict(
-                os.environ, {"TRACKING_SKILL_ENABLED": "0"}, clear=False
+            with patch.object(tracking_module, "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH", skill_path), patch.dict(
+                os.environ,
+                {
+                    "TRACKING_SKILL_ENABLED": "0",
+                    "TRACKING_RESPONSE_CONTRACT_SKILL_ENABLED": "0",
+                },
+                clear=False,
             ):
                 loaded = tracking_module.load_tracking_agent_skill()
 
         self.assertEqual(loaded, tracking_module.TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK)
 
     def test_tracking_skill_enabled_appends_skill_text(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            skill_path = temp_path / "skills" / "object-identity-tracking" / "runtime.md"
+            skill_path = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
             skill_path.parent.mkdir(parents=True, exist_ok=True)
             skill_path.write_text("SKILL_PROMPT_MARKER", encoding="utf-8")
 
-            with patch.object(tracking_module, "DEFAULT_TRACKING_SKILL_PATH", skill_path), patch.dict(
+            with patch.object(tracking_module, "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH", skill_path), patch.dict(
                 os.environ, {"TRACKING_SKILL_ENABLED": "1"}, clear=False
             ):
                 loaded = tracking_module.load_tracking_agent_skill()
@@ -218,13 +256,14 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         self.assertIn("SKILL_PROMPT_MARKER", loaded)
 
     def test_tracking_skill_enabled_does_not_duplicate_base_prompt_when_skill_matches_base(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            skill_path = temp_path / "skills" / "object-identity-tracking" / "runtime.md"
+            skill_path = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
             skill_path.parent.mkdir(parents=True, exist_ok=True)
             skill_path.write_text(tracking_module.TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK, encoding="utf-8")
 
-            with patch.object(tracking_module, "DEFAULT_TRACKING_SKILL_PATH", skill_path), patch.dict(
+            with patch.object(tracking_module, "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH", skill_path), patch.dict(
                 os.environ, {"TRACKING_SKILL_ENABLED": "1"}, clear=False
             ):
                 loaded = tracking_module.load_tracking_agent_skill()
@@ -232,6 +271,7 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         self.assertEqual(loaded, tracking_module.TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK)
 
     def test_tracking_skill_override_path_is_resolved_from_project_root(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with patch.dict(
             os.environ,
             {
@@ -245,11 +285,13 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         self.assertEqual(resolved, expected)
 
     def test_tracking_skill_default_path_resolution(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with patch.dict(os.environ, {}, clear=True):
             resolved = tracking_module._resolve_tracking_skill_path()
-        self.assertEqual(resolved, tracking_module.DEFAULT_TRACKING_SKILL_PATH)
+        self.assertEqual(resolved, tracking_module.DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH)
 
     def test_tracking_skill_invalid_file_falls_back_to_hardcoded_prompt(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             invalid_skill_path = temp_path / "invalid-skill.md"
@@ -264,14 +306,67 @@ class TestVisualTrackingRuntime(unittest.TestCase):
 
         self.assertEqual(loaded, tracking_module.TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK)
 
-    def test_tracking_skill_explicit_system_prompt_override_takes_precedence(self) -> None:
+    def test_tracking_skill_uses_legacy_fallback_when_agent_local_missing(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            skill_path = temp_path / "skills" / "object-identity-tracking" / "runtime.md"
+            missing_agent_local = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
+            legacy_path = temp_path / "skills" / "object-identity-tracking" / "runtime.md"
+            legacy_path.parent.mkdir(parents=True, exist_ok=True)
+            legacy_path.write_text("LEGACY_SKILL_MARKER", encoding="utf-8")
+
+            with patch.object(
+                tracking_module,
+                "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH",
+                missing_agent_local,
+            ), patch.object(
+                tracking_module,
+                "DEFAULT_TRACKING_SKILL_PATH",
+                legacy_path,
+            ), patch.dict(os.environ, {"TRACKING_SKILL_ENABLED": "1"}, clear=False):
+                loaded = tracking_module.load_tracking_agent_skill()
+
+        self.assertIn("LEGACY_SKILL_MARKER", loaded)
+
+    def test_tracking_skill_loader_caches_file_reads(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            skill_path = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
+            skill_path.parent.mkdir(parents=True, exist_ok=True)
+            skill_path.write_text("CACHED_SKILL_MARKER", encoding="utf-8")
+
+            call_count = {"value": 0}
+
+            def _counted_read(path: Path):
+                call_count["value"] += 1
+                return "CACHED_SKILL_MARKER", None
+
+            with patch.object(
+                tracking_module,
+                "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH",
+                skill_path,
+            ), patch.object(
+                tracking_module,
+                "_read_text_prompt_file_with_reason",
+                side_effect=_counted_read,
+            ), patch.dict(os.environ, {"TRACKING_SKILL_ENABLED": "1"}, clear=False):
+                first = tracking_module.load_tracking_agent_skill()
+                second = tracking_module.load_tracking_agent_skill()
+
+        self.assertEqual(call_count["value"], 1)
+        self.assertEqual(first, second)
+        self.assertEqual(first.count("CACHED_SKILL_MARKER"), 1)
+
+    def test_tracking_skill_explicit_system_prompt_override_takes_precedence(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            skill_path = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
             skill_path.parent.mkdir(parents=True, exist_ok=True)
             skill_path.write_text("SKILL_PROMPT_MARKER", encoding="utf-8")
 
-            with patch.object(tracking_module, "DEFAULT_TRACKING_SKILL_PATH", skill_path), patch.dict(
+            with patch.object(tracking_module, "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH", skill_path), patch.dict(
                 os.environ, {"TRACKING_SKILL_ENABLED": "1"}, clear=False
             ):
                 agent = LLMVisualTrackingAgent(client=_SlowClient(), system_prompt="OVERRIDE_TRACKING_PROMPT")
@@ -279,13 +374,14 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         self.assertEqual(agent._system_prompt, "OVERRIDE_TRACKING_PROMPT")
 
     def test_tracking_skill_schema_instruction_authority_is_retained_when_enabled(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            skill_path = temp_path / "skills" / "object-identity-tracking" / "runtime.md"
+            skill_path = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
             skill_path.parent.mkdir(parents=True, exist_ok=True)
             skill_path.write_text("SKILL_PROMPT_MARKER", encoding="utf-8")
 
-            with patch.object(tracking_module, "DEFAULT_TRACKING_SKILL_PATH", skill_path), patch.dict(
+            with patch.object(tracking_module, "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH", skill_path), patch.dict(
                 os.environ, {"TRACKING_SKILL_ENABLED": "1"}, clear=False
             ):
                 loaded = tracking_module.load_tracking_agent_skill()
@@ -296,17 +392,18 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         )
 
     def test_tracking_skill_does_not_change_provider_invocation_count(self) -> None:
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         completions = _CapturingCompletions()
         client = _CapturingClient(completions)
         detection = make_detection()
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            skill_path = temp_path / "skills" / "object-identity-tracking" / "runtime.md"
+            skill_path = temp_path / "agents" / "tracking" / "skill" / "response_contract.md"
             skill_path.parent.mkdir(parents=True, exist_ok=True)
             skill_path.write_text("SKILL_PROMPT_MARKER", encoding="utf-8")
 
-            with patch.object(tracking_module, "DEFAULT_TRACKING_SKILL_PATH", skill_path), patch.dict(
+            with patch.object(tracking_module, "DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH", skill_path), patch.dict(
                 os.environ,
                 {
                     "TRACKING_SKILL_ENABLED": "1",
@@ -741,6 +838,91 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         )
         self.assertFalse(started_second)
         runtime.shutdown()
+
+    def test_bounded_concurrency_allows_multiple_in_flight_when_enabled(self) -> None:
+        agent = ConcurrentProbeVisualTrackingAgent(delay_seconds=0.08)
+        runtime = AsyncVisualTrackingRuntime(
+            AgentCoordinator(),
+            agent,
+            min_invoke_interval_seconds=0.0,
+            max_active_requests=2,
+        )
+        detection = make_detection()
+
+        started_first = runtime.submit_if_needed(
+            now=time.time(),
+            frame_reference=None,
+            detections=[detection],
+            event_reasons=["possible_id_switch"],
+        )
+        started_second = runtime.submit_if_needed(
+            now=time.time(),
+            frame_reference=None,
+            detections=[detection],
+            event_reasons=["possible_id_switch"],
+        )
+        started_third = runtime.submit_if_needed(
+            now=time.time(),
+            frame_reference=None,
+            detections=[detection],
+            event_reasons=["possible_id_switch"],
+        )
+
+        self.assertTrue(started_first)
+        self.assertTrue(started_second)
+        self.assertFalse(started_third)
+
+        deadline = time.time() + 1.0
+        observations = []
+        while time.time() < deadline and len(observations) < 2:
+            observation = runtime.poll_latest_observation()
+            if observation is not None:
+                observations.append(observation)
+            time.sleep(0.01)
+
+        runtime.shutdown()
+        self.assertEqual(len(observations), 2)
+        self.assertGreaterEqual(agent.max_active_calls, 2)
+
+    def test_multiple_completed_futures_are_consumed_exactly_once(self) -> None:
+        agent = ConcurrentProbeVisualTrackingAgent(delay_seconds=0.03)
+        runtime = AsyncVisualTrackingRuntime(
+            AgentCoordinator(),
+            agent,
+            min_invoke_interval_seconds=0.0,
+            max_active_requests=2,
+        )
+        detection = make_detection()
+
+        self.assertTrue(
+            runtime.submit_if_needed(
+                now=time.time(),
+                frame_reference=None,
+                detections=[detection],
+                event_reasons=["possible_id_switch"],
+            )
+        )
+        self.assertTrue(
+            runtime.submit_if_needed(
+                now=time.time(),
+                frame_reference=None,
+                detections=[detection],
+                event_reasons=["possible_id_switch"],
+            )
+        )
+
+        time.sleep(0.08)
+        drained_ids: list[str] = []
+        while True:
+            observation = runtime.poll_latest_observation()
+            if observation is None:
+                break
+            drained_ids.append(str(getattr(observation, "observation_id", "")))
+
+        runtime.shutdown()
+        self.assertEqual(len(drained_ids), 2)
+        self.assertEqual(len(set(drained_ids)), 2)
+        self.assertIsNone(runtime.poll_latest_observation())
 
     def test_tracking_continues_when_vlm_unavailable(self) -> None:
         # Performs test tracking continues when vlm unavailable logic.

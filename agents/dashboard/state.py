@@ -93,6 +93,33 @@ class SharedDashboardState:
         self.tracking_decision_investigations: dict[str, dict[str, Any]] = {}
         self.tracking_decision_consumed_result_keys: set[str] = set()
         self.tracking_decision_followup_result_keys: set[str] = set()
+        self.tracking_scheduler_enabled: bool = False
+        self.tracking_scheduler_max_concurrent_investigations: int = 1
+        self.tracking_scheduler_queue_capacity: int = 64
+        self.tracking_scheduler_queue_ttl_seconds: float = 8.0
+        self.tracking_scheduler_max_nonterminal_investigations: int = 256
+        self.tracking_scheduler_max_follow_up_pending: int = 128
+        self.tracking_scheduler_queue: list[dict[str, Any]] = []
+        self.tracking_scheduler_active: dict[str, dict[str, Any]] = {}
+        self.tracking_scheduler_last_seq: int = 0
+        self.tracking_scheduler_follow_up_streak: int = 0
+        self.tracking_scheduler_follow_up_max_streak: int = 2
+        self.tracking_scheduler_accounting: dict[str, int] = {
+            "queued": 0,
+            "dispatched": 0,
+            "completed": 0,
+            "inconclusive": 0,
+            "rejected": 0,
+            "coalesced": 0,
+            "expired": 0,
+            "dropped_overflow": 0,
+            "superseded": 0,
+            "rejected_conflict": 0,
+            "rejected_late": 0,
+            "rejected_snapshot_mismatch": 0,
+            "cancelled": 0,
+        }
+        self.tracking_scheduler_last_summary: dict[str, Any] | None = None
 
         self.selected_track_id: str | None = None
         self.show_tracking_debug_details = False

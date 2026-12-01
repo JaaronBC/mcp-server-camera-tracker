@@ -165,7 +165,7 @@ def _resolve_tracking_decision_ipc_artifact_paths() -> tuple[Path, Path, Path, P
     return requests_path, results_path, request_index_path, result_index_path
 
 
-def _resolve_tracking_decision_ipc_max_requests_per_cycle(default: int = 8) -> int:
+def _resolve_tracking_decision_ipc_max_requests_per_cycle(default: int = 32) -> int:
     raw = os.getenv("PHASE2D_TRACKING_DECISION_IPC_MAX_REQUESTS_PER_CYCLE", str(default)).strip()
     try:
         parsed = int(float(raw))
@@ -183,6 +183,17 @@ def _resolve_tracking_decision_ipc_tool_timeout_seconds(default: float = 1.5) ->
     if not math.isfinite(parsed) or parsed <= 0:
         parsed = default
     return max(0.1, min(30.0, parsed))
+
+
+def _resolve_tracking_decision_ipc_interval_seconds(default: float = 0.50) -> float:
+    raw = os.getenv("PHASE2D_TRACKING_DECISION_IPC_INTERVAL_SECONDS", str(default)).strip()
+    try:
+        parsed = float(raw)
+    except ValueError:
+        parsed = default
+    if not math.isfinite(parsed) or parsed <= 0:
+        parsed = default
+    return max(0.01, min(10.0, parsed))
 
 
 def _nonempty_str(value: Any) -> str | None:
@@ -720,8 +731,9 @@ async def monitor_movement(
         "PHASE2D_TRACKING_DECISION_IPC_ENABLED",
         False,
     )
-    tracking_decision_ipc_max_requests_per_cycle = _resolve_tracking_decision_ipc_max_requests_per_cycle(8)
+    tracking_decision_ipc_max_requests_per_cycle = _resolve_tracking_decision_ipc_max_requests_per_cycle(32)
     tracking_decision_ipc_tool_timeout_seconds = _resolve_tracking_decision_ipc_tool_timeout_seconds(1.5)
+    tracking_decision_ipc_interval_seconds = _resolve_tracking_decision_ipc_interval_seconds(0.50)
     if enable_visual_verification_queue:
         verification_manager = VerificationQueueManager(
             evidence_root_dir=PROJECT_ROOT / "captures" / "tracking_evidence",
@@ -821,6 +833,12 @@ async def monitor_movement(
         if "decision_ipc_fixture_cycle_fn" in inspect.signature(monitor_impl).parameters:
             monitor_kwargs["decision_ipc_fixture_cycle_fn"] = (
                 run_tracking_decision_ipc_mcp_cycle
+                if tracking_decision_ipc_enabled
+                else None
+            )
+        if "decision_ipc_interval_seconds" in inspect.signature(monitor_impl).parameters:
+            monitor_kwargs["decision_ipc_interval_seconds"] = (
+                tracking_decision_ipc_interval_seconds
                 if tracking_decision_ipc_enabled
                 else None
             )

@@ -12,7 +12,7 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
+from threading import Lock, current_thread
 from typing import Any, Protocol
 
 from dotenv import load_dotenv
@@ -40,12 +40,15 @@ from .tools.capabilities import (
     TRACKING_TOOL_GET_TRACK_EVIDENCE_HISTORY,
 )
 
-TRACKING_VLM_MODEL = "qwen-3.8-27b"
+TRACKING_VLM_MODEL = llm_call.resolve_model("TRACKING_AGENT_MODEL", "qwen-3.8-27b")
 DEFAULT_OPENAI_BASE_URL = "https://128.171.10.83:9443/v1"
 DEFAULT_TRACKING_AGENT_MAX_OUTPUT_TOKENS = 384
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRACKING_VLM_DIAGNOSTICS_PATH = (
     PROJECT_ROOT / "captures" / "diagnostics" / "tracking_vlm_attempt_diagnostics.jsonl"
+)
+DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH = (
+    PROJECT_ROOT / "agents" / "tracking" / "skill" / "response_contract.md"
 )
 DEFAULT_TRACKING_SKILL_PATH = PROJECT_ROOT / "skills" / "object-identity-tracking" / "runtime.md"
 TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK = (
@@ -57,6 +60,8 @@ TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK = (
 DEFAULT_TRACKING_IDENTITY_EVIDENCE_MAX_CANDIDATES = 8
 DEFAULT_TRACKING_IDENTITY_EVIDENCE_MAX_IDENTITY_POOL = 16
 DEFAULT_TRACKING_IDENTITY_EVIDENCE_STALE_SECONDS = 3.0
+_TRACKING_SKILL_PROMPT_CACHE: dict[tuple[str, ...], str] = {}
+_TRACKING_SKILL_DIAGNOSTIC_CACHE: set[tuple[str, str, str | None]] = set()
 
 _PROVIDER_ERROR_CODE_ALLOWED_PATTERN = re.compile(r"[^a-z0-9._:-]+")
 
@@ -331,7 +336,27 @@ def _resolve_tracking_skill_path() -> Path:
         if not candidate.is_absolute():
             return (PROJECT_ROOT / candidate).resolve()
         return candidate.resolve()
-    return DEFAULT_TRACKING_SKILL_PATH
+    return DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH
+
+
+def _resolve_tracking_skill_candidate_paths() -> list[Path]:
+    configured_path = os.getenv("TRACKING_SKILL_PATH")
+    if isinstance(configured_path, str) and configured_path.strip():
+        return [_resolve_tracking_skill_path()]
+
+    candidates = [
+        DEFAULT_TRACKING_RESPONSE_CONTRACT_SKILL_PATH,
+        DEFAULT_TRACKING_SKILL_PATH,
+    ]
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(candidate)
+    return deduped
 
 
 def _load_text_prompt_file(path: Path) -> str | None:
@@ -350,25 +375,97 @@ def _load_text_prompt_file(path: Path) -> str | None:
     return normalized
 
 
+def _read_text_prompt_file_with_reason(path: Path) -> tuple[str | None, str | None]:
+    try:
+        if not path.is_file():
+            return None, "missing"
+        loaded = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None, "invalid_encoding"
+    except OSError:
+        return None, "read_error"
+
+    if not isinstance(loaded, str):
+        return None, "invalid_content"
+
+    normalized = loaded.strip()
+    if not normalized:
+        return None, "empty"
+
+    return normalized, None
+
+
+def _emit_tracking_skill_prompt_diagnostic(*, status: str, path: Path | None, detail: str | None = None) -> None:
+    path_str = str(path) if isinstance(path, Path) else None
+    dedupe_key = (status, detail or "", path_str)
+    if dedupe_key in _TRACKING_SKILL_DIAGNOSTIC_CACHE:
+        return
+    _TRACKING_SKILL_DIAGNOSTIC_CACHE.add(dedupe_key)
+
+    latency_instrumentation.emit_event(
+        "prompt_skill_resolution",
+        stage="tracking_skill_prompt_resolution",
+        duration_ms=0.0,
+        role="tracking_agent",
+        status=status,
+        skill_path=path_str,
+        detail=detail,
+    )
+
+
+def _tracking_skill_enabled() -> bool:
+    return _env_flag_enabled("TRACKING_SKILL_ENABLED") or _env_flag_enabled(
+        "TRACKING_RESPONSE_CONTRACT_SKILL_ENABLED"
+    )
+
+
+def _reset_tracking_skill_prompt_cache_for_tests() -> None:
+    _TRACKING_SKILL_PROMPT_CACHE.clear()
+    _TRACKING_SKILL_DIAGNOSTIC_CACHE.clear()
+
+
 def load_tracking_agent_skill() -> str:
     # Loads tracking agent skill data from storage for downstream processing.
     base_prompt = TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK
-    if not _env_flag_enabled("TRACKING_SKILL_ENABLED"):
+    if not _tracking_skill_enabled():
+        _emit_tracking_skill_prompt_diagnostic(status="disabled", path=None)
         return base_prompt
 
-    skill_text = _load_text_prompt_file(_resolve_tracking_skill_path())
-    if not isinstance(skill_text, str):
-        return base_prompt
+    candidate_paths = _resolve_tracking_skill_candidate_paths()
+    cache_key = tuple(str(path) for path in candidate_paths)
+    cached_prompt = _TRACKING_SKILL_PROMPT_CACHE.get(cache_key)
+    if isinstance(cached_prompt, str):
+        _emit_tracking_skill_prompt_diagnostic(status="cache_hit", path=None)
+        return cached_prompt
 
-    if skill_text == base_prompt or skill_text in base_prompt:
-        return base_prompt
+    for skill_path in candidate_paths:
+        skill_text, reason = _read_text_prompt_file_with_reason(skill_path)
+        if not isinstance(skill_text, str):
+            _emit_tracking_skill_prompt_diagnostic(
+                status="skill_unavailable",
+                path=skill_path,
+                detail=reason,
+            )
+            continue
 
-    return (
-        f"{base_prompt}\n\n"
-        "Additional behavioral skill guidance is provided below. "
-        "If there is any conflict, follow the existing JSON-only and response-schema requirements above.\n\n"
-        f"{skill_text}"
-    )
+        if skill_text == base_prompt or skill_text in base_prompt:
+            _TRACKING_SKILL_PROMPT_CACHE[cache_key] = base_prompt
+            _emit_tracking_skill_prompt_diagnostic(status="skill_loaded", path=skill_path, detail="already_in_base")
+            return base_prompt
+
+        assembled_prompt = (
+            f"{base_prompt}\n\n"
+            "Additional behavioral skill guidance is provided below. "
+            "If there is any conflict, follow the existing JSON-only and response-schema requirements above.\n\n"
+            f"{skill_text}"
+        )
+        _TRACKING_SKILL_PROMPT_CACHE[cache_key] = assembled_prompt
+        _emit_tracking_skill_prompt_diagnostic(status="skill_loaded", path=skill_path)
+        return assembled_prompt
+
+    _emit_tracking_skill_prompt_diagnostic(status="fallback_to_base", path=None)
+    _TRACKING_SKILL_PROMPT_CACHE[cache_key] = base_prompt
+    return base_prompt
 
 
 def _resolve_tracking_max_output_tokens() -> int | None:
@@ -626,11 +723,55 @@ def _emit_tracking_vlm_attempt_diagnostic(
     runtime_exception_category: str | None = None,
     timing_markers: dict[str, Any] | None = None,
     request_metadata: dict[str, Any] | None = None,
+    provider_attempt_count: int | None = 1,
+    retry_count: int | None = 0,
+    fallback_executed: bool | None = None,
+    evidence_reference_validation_errors: list[str] | None = None,
+    evidence_reference_validation_performed: bool | None = None,
+    functional_fixture_validation_success: bool | None = None,
 ) -> None:
     identity_metrics = _collect_identity_diagnostic_details(
         raw_proposals=raw_proposals,
         normalized_proposals=normalized_proposals,
     )
+    parse_success: bool | None
+    if parse_status == "parsed":
+        parse_success = True
+    elif parse_status in {"parse_failed", "not_attempted"}:
+        parse_success = False
+    else:
+        parse_success = None
+
+    schema_validation_success: bool | None
+    if schema_status == "complete":
+        schema_validation_success = True
+    elif schema_status in {"invalid", "incomplete"}:
+        schema_validation_success = False
+    else:
+        schema_validation_success = None
+
+    if evidence_reference_validation_performed is None:
+        evidence_reference_validation_performed = (
+            isinstance(evidence_reference_validation_errors, list)
+            and len(evidence_reference_validation_errors) > 0
+        )
+
+    evidence_reference_validation_success: bool | None
+    if evidence_reference_validation_performed:
+        evidence_reference_validation_success = not bool(evidence_reference_validation_errors)
+    else:
+        evidence_reference_validation_success = None
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    if isinstance(usage, dict):
+        prompt_tokens = usage.get("prompt_tokens")
+        completion_tokens = usage.get("completion_tokens")
+        if isinstance(prompt_tokens, int):
+            input_tokens = prompt_tokens
+        if isinstance(completion_tokens, int):
+            output_tokens = completion_tokens
+
     payload: dict[str, object] = {
         "schema_version": "1.0",
         "event_type": "tracking_vlm_attempt_completed",
@@ -660,6 +801,26 @@ def _emit_tracking_vlm_attempt_diagnostic(
         "rejection_reasons": identity_metrics["rejection_reasons"],
         "timing_markers": _sanitize_timing_markers(timing_markers),
         "request_metadata": _sanitize_request_metadata(request_metadata),
+        "provider_attempt_count": provider_attempt_count,
+        "retry_count": retry_count,
+        "fallback_executed": fallback_executed,
+        "response_completion": bool(result_available),
+        "json_parsing_success": parse_success,
+        "schema_validation": schema_validation_success,
+        "evidence_reference_validation": {
+            "performed": evidence_reference_validation_performed,
+            "valid": evidence_reference_validation_success,
+            "errors": (
+                sorted(set(_sanitize_validation_error_codes(evidence_reference_validation_errors) or []))
+                if isinstance(evidence_reference_validation_errors, list)
+                else None
+            ),
+        },
+        "functional_fixture_validation": functional_fixture_validation_success,
+        "provider_timeout": (result_error_code == "vlm_timeout"),
+        "total_execution_duration_ms": latency_ms,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
     }
     try:
         _append_tracking_vlm_attempt_diagnostic_record(payload)
@@ -727,6 +888,7 @@ class LLMVisualTrackingAgent:
         api_key: str | None = None,
         client: AsyncOpenAI | None = None,
         system_prompt: str | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> None:
         # Implements init behavior for this module.
         load_dotenv()
@@ -739,6 +901,7 @@ class LLMVisualTrackingAgent:
             if isinstance(system_prompt, str) and system_prompt.strip()
             else load_tracking_agent_skill()
         )
+        self._response_format = dict(response_format) if isinstance(response_format, dict) else None
 
     async def propose_associations(
         self,
@@ -803,6 +966,7 @@ class LLMVisualTrackingAgent:
                         "Return exactly one compact JSON object with top-level keys: proposals, uncertainty_flags, supporting_evidence. "
                         "You may optionally include a top-level decision object with action, investigation_id, optional correlation_id, "
                         "optional uncertainty/evidence_references/provenance/snapshot_constraints, and optional tool_requests. "
+                        "If evidence_references is present, it must be an object with optional string fields frame_reference, detection_reference, and tracking_message_id. "
                         "Allowed decision actions are: request_identity_snapshot, request_additional_tracking_evidence, "
                         "propose_identity_association, inconclusive. "
                         "Use request_identity_snapshot when identity continuity is plausible but current identity snapshot/candidate context is insufficient. "
@@ -832,6 +996,7 @@ class LLMVisualTrackingAgent:
                             "If you include explicit tool_name/tool/tool_request, it must exactly match action mapping or the decision is rejected. "
                             "Tool mapping is strict: request_identity_snapshot -> get_identity_snapshot; request_additional_tracking_evidence -> get_track_evidence_history. "
                             "If including provenance, it must be a flat object with non-empty string keys and scalar values only (string, number, boolean, or null); do not use nested objects or arrays. "
+                            "If including evidence_references, it must be an object with optional string fields frame_reference, detection_reference, and tracking_message_id. "
                             "evidence_bounds must be an object when present. Supported identity-snapshot bounds: include_history, max_history_entries, max_candidates, min_source_generation, min_source_version, stale_after_seconds. "
                             "Supported track-evidence bounds: max_messages, max_history_records, max_scan_records, now_timestamp. "
                             "For initial decisions, prioritize one evidence request or inconclusive. "
@@ -939,6 +1104,8 @@ class LLMVisualTrackingAgent:
             }
             if max_output_tokens is not None:
                 request_kwargs["max_tokens"] = max_output_tokens
+            if isinstance(self._response_format, dict):
+                request_kwargs["response_format"] = dict(self._response_format)
             timing_markers["provider_request_started_at"] = time.time()
             response = await asyncio.wait_for(
                 self._client.chat.completions.create(**request_kwargs),
@@ -1188,6 +1355,22 @@ class LLMVisualTrackingAgent:
         uncertainty_flags = parsed.get("uncertainty_flags")
         supporting_evidence = parsed.get("supporting_evidence")
         decision_payload, decision_errors = _validate_tracking_decision_payload(parsed.get("decision"))
+        decision_reference_errors: list[str] = []
+        if isinstance(decision_payload, dict):
+            decision_reference_errors = _validate_decision_evidence_references_against_context(
+                decision_payload,
+                follow_up_context=follow_up_context,
+                frame_reference=frame_reference,
+                detections=detections,
+            )
+            if decision_reference_errors:
+                decision_payload = None
+                decision_errors = sorted(set([*decision_errors, *decision_reference_errors]))
+
+        decision_has_evidence_references = (
+            isinstance(parsed.get("decision"), dict)
+            and "evidence_references" in parsed.get("decision")
+        )
 
         schema_complete = (
             isinstance(raw_proposals, list)
@@ -1202,6 +1385,18 @@ class LLMVisualTrackingAgent:
             supporting_evidence = []
 
         if decision_errors:
+            decision_evidence_errors = [
+                code
+                for code in decision_errors
+                if code in {
+                    "decision_evidence_references_invalid",
+                    "decision_frame_reference_invalid",
+                    "decision_detection_reference_invalid",
+                    "decision_tracking_message_id_invalid",
+                    "decision_evidence_reference_unknown",
+                    "decision_evidence_reference_removed",
+                }
+            ]
             _emit_tracking_vlm_attempt_diagnostic(
                 attempt_id=attempt_id,
                 llm_correlation_id=request_correlation_id,
@@ -1217,6 +1412,8 @@ class LLMVisualTrackingAgent:
                 raw_proposals=raw_proposals,
                 normalized_proposals=None,
                 decision_validation_error_codes=decision_errors,
+                evidence_reference_validation_errors=decision_evidence_errors,
+                evidence_reference_validation_performed=decision_has_evidence_references,
                 timing_markers=timing_markers,
                 request_metadata=request_metadata,
             )
@@ -1340,6 +1537,8 @@ class LLMVisualTrackingAgent:
             usage=usage_payload,
             raw_proposals=raw_proposals,
             normalized_proposals=normalized_proposals,
+            evidence_reference_validation_errors=[],
+            evidence_reference_validation_performed=decision_has_evidence_references,
             timing_markers=timing_markers,
             request_metadata=request_metadata,
         )
@@ -1380,32 +1579,38 @@ class AsyncVisualTrackingRuntime:
         coordinator: AgentCoordinator,
         agent: VisualTrackingAgentProtocol,
         min_invoke_interval_seconds: float = 0.5,
+        max_active_requests: int = 1,
     ) -> None:
         # Implements init behavior for this module.
         self._coordinator = coordinator
         self._agent = agent
         self._min_invoke_interval_seconds = min_invoke_interval_seconds
+        self._max_active_requests = max(1, int(max_active_requests))
         self._lock = Lock()
-        self._executor = ThreadPoolExecutor(max_workers=1)
-        self._pending_future: Future | None = None
+        self._executor = ThreadPoolExecutor(max_workers=self._max_active_requests)
+        self._active_futures: dict[str, Future] = {}
         self._last_started_at = 0.0
         self._completed_observations: deque = deque()
-        self._worker_loop: asyncio.AbstractEventLoop | None = None
+        self._worker_loops_by_thread: dict[int, asyncio.AbstractEventLoop] = {}
         self._shutdown_started = False
 
-    def _consume_completed_future_locked(self) -> None:
-        pending_future = self._pending_future
-        if pending_future is None or not pending_future.done():
-            return
+    def _consume_completed_futures_locked(self) -> None:
+        completed_keys: list[str] = []
+        for future_key, pending_future in self._active_futures.items():
+            if pending_future.done():
+                completed_keys.append(future_key)
 
-        self._pending_future = None
-        try:
-            observation = pending_future.result()
-        except Exception:
-            observation = None
+        for future_key in completed_keys:
+            pending_future = self._active_futures.pop(future_key, None)
+            if pending_future is None:
+                continue
+            try:
+                observation = pending_future.result()
+            except Exception:
+                observation = None
 
-        if observation is not None:
-            self._completed_observations.append(observation)
+            if observation is not None:
+                self._completed_observations.append(observation)
 
     def submit_if_needed(
         self,
@@ -1414,21 +1619,23 @@ class AsyncVisualTrackingRuntime:
         detections: list[DetectionCandidate],
         event_reasons: list[str] | None = None,
         follow_up_context: dict[str, Any] | None = None,
+        submission_metadata: dict[str, Any] | None = None,
         request_timeout_seconds: float = 2.0,
     ) -> bool:
         # Implements submit if needed behavior for this module.
         with self._lock:
             if self._shutdown_started:
                 return False
-            self._consume_completed_future_locked()
-            if self._pending_future is not None and not self._pending_future.done():
+            self._consume_completed_futures_locked()
+            if len(self._active_futures) >= self._max_active_requests:
                 return False
             has_priority_event_reasons = self._has_priority_event_reasons(event_reasons)
             if (now - self._last_started_at) < self._min_invoke_interval_seconds and not has_priority_event_reasons:
                 return False
             self._last_started_at = now
             observation_id = latency_instrumentation.new_correlation_id("tracking-observation")
-            self._pending_future = self._executor.submit(
+            future_key = f"{observation_id}:{time.time()}"
+            pending_future = self._executor.submit(
                 self._run_once,
                 now,
                 observation_id,
@@ -1436,9 +1643,11 @@ class AsyncVisualTrackingRuntime:
                 detections,
                 event_reasons or [],
                 (dict(follow_up_context) if isinstance(follow_up_context, dict) else None),
+                (dict(submission_metadata) if isinstance(submission_metadata, dict) else None),
                 request_timeout_seconds,
                 float(now),
             )
+            self._active_futures[future_key] = pending_future
             return True
 
     @staticmethod
@@ -1460,7 +1669,7 @@ class AsyncVisualTrackingRuntime:
     def poll_latest_observation(self):
         # Implements poll latest observation behavior for this module.
         with self._lock:
-            self._consume_completed_future_locked()
+            self._consume_completed_futures_locked()
             if not self._completed_observations:
                 return None
             return self._completed_observations.popleft()
@@ -1468,19 +1677,27 @@ class AsyncVisualTrackingRuntime:
     def is_busy(self) -> bool:
         # Implements is busy behavior for this module.
         with self._lock:
-            return self._pending_future is not None and not self._pending_future.done()
+            self._consume_completed_futures_locked()
+            return bool(self._active_futures)
+
+    def active_request_count(self) -> int:
+        with self._lock:
+            self._consume_completed_futures_locked()
+            return len(self._active_futures)
 
     def shutdown(self) -> None:
         # Implements shutdown behavior for this module.
         cleanup_future: Future | None = None
+        futures_to_cancel: list[Future] = []
         with self._lock:
             if self._shutdown_started:
                 return
             self._shutdown_started = True
-            pending_future = self._pending_future
-            self._pending_future = None
-            if pending_future is not None and not pending_future.done():
-                pending_future.cancel()
+            futures_to_cancel = list(self._active_futures.values())
+            self._active_futures = {}
+            for pending_future in futures_to_cancel:
+                if not pending_future.done():
+                    pending_future.cancel()
             cleanup_future = self._executor.submit(self._shutdown_worker_resources)
 
         if cleanup_future is not None:
@@ -1490,6 +1707,7 @@ class AsyncVisualTrackingRuntime:
                 pass
 
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._close_worker_loops()
 
     def _run_once(
         self,
@@ -1499,6 +1717,7 @@ class AsyncVisualTrackingRuntime:
         detections: list[DetectionCandidate],
         event_reasons: list[str],
         follow_up_context: dict[str, Any] | None,
+        submission_metadata: dict[str, Any] | None,
         request_timeout_seconds: float,
         runtime_candidate_submitted_at: float | None,
     ):
@@ -1543,6 +1762,16 @@ class AsyncVisualTrackingRuntime:
                 uncertainties.append(f"followup_result_key:{result_key}")
             if result_status is not None:
                 uncertainties.append(f"followup_result_status:{result_status}")
+        if isinstance(submission_metadata, dict):
+            runtime_investigation_id = _nonempty_str(submission_metadata.get("runtime_investigation_id"))
+            evidence_snapshot_version = _nonempty_str(submission_metadata.get("evidence_snapshot_version"))
+            investigation_group_key = _nonempty_str(submission_metadata.get("investigation_group_key"))
+            if runtime_investigation_id is not None:
+                uncertainties.append(f"runtime_investigation_id:{runtime_investigation_id}")
+            if evidence_snapshot_version is not None:
+                uncertainties.append(f"evidence_snapshot_version:{evidence_snapshot_version}")
+            if investigation_group_key is not None:
+                uncertainties.append(f"investigation_group_key:{investigation_group_key}")
 
         observation = self._coordinator.build_tracking_agent_observation(
             detections=detections,
@@ -1582,12 +1811,15 @@ class AsyncVisualTrackingRuntime:
         return observation
 
     def _get_or_create_worker_loop(self) -> asyncio.AbstractEventLoop:
-        loop = self._worker_loop
+        thread_id = current_thread().ident
+        if thread_id is None:
+            thread_id = id(current_thread())
+        loop = self._worker_loops_by_thread.get(thread_id)
         if loop is not None and not loop.is_closed():
             return loop
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        self._worker_loop = loop
+        self._worker_loops_by_thread[thread_id] = loop
         return loop
 
     def _run_agent_call_on_worker_loop(self, call_kwargs: dict[str, Any]) -> VisualTrackingAgentResult:
@@ -1595,29 +1827,54 @@ class AsyncVisualTrackingRuntime:
         return loop.run_until_complete(self._agent.propose_associations(**call_kwargs))
 
     def _shutdown_worker_resources(self) -> None:
-        loop = self._worker_loop
-        if loop is None or loop.is_closed():
+        close_method = getattr(self._agent, "aclose", None)
+        if close_method is None or not callable(close_method):
             return
 
-        async def _close_agent_resources() -> None:
-            close_method = getattr(self._agent, "aclose", None)
-            if close_method is None or not callable(close_method):
-                return
-            close_result = close_method()
-            if inspect.isawaitable(close_result):
-                await close_result
+        candidate_loop = None
+        for loop in self._worker_loops_by_thread.values():
+            if loop is not None and not loop.is_closed():
+                candidate_loop = loop
+                break
 
+        loop = candidate_loop if candidate_loop is not None else asyncio.new_event_loop()
+        created_fallback_loop = candidate_loop is None
         try:
-            loop.run_until_complete(_close_agent_resources())
-        except Exception:
-            pass
-        finally:
+            if created_fallback_loop:
+                asyncio.set_event_loop(loop)
+
+            async def _close_agent_resources() -> None:
+                close_result = close_method()
+                if inspect.isawaitable(close_result):
+                    await close_result
+
+            try:
+                loop.run_until_complete(_close_agent_resources())
+            except Exception:
+                pass
             try:
                 loop.run_until_complete(loop.shutdown_asyncgens())
             except Exception:
                 pass
-            loop.close()
-            self._worker_loop = None
+        finally:
+            if created_fallback_loop:
+                loop.close()
+                asyncio.set_event_loop(None)
+
+    def _close_worker_loops(self) -> None:
+        loops = list(self._worker_loops_by_thread.values())
+        self._worker_loops_by_thread = {}
+        for loop in loops:
+            if loop.is_closed():
+                continue
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:
+                pass
+            try:
+                loop.close()
+            except Exception:
+                pass
 
 
 def encode_frame_as_data_url(frame) -> str:
@@ -2343,6 +2600,79 @@ def _validate_tracking_decision_payload(payload: Any) -> tuple[dict[str, Any] | 
         return None, sorted(set(errors))
 
     return payload, []
+
+
+def _validate_decision_evidence_references_against_context(
+    decision_payload: dict[str, Any],
+    *,
+    follow_up_context: dict[str, Any] | None,
+    frame_reference: str | None,
+    detections: list[DetectionCandidate] | None,
+) -> list[str]:
+    evidence_references = decision_payload.get("evidence_references")
+    if not isinstance(evidence_references, dict):
+        return []
+
+    trusted_references = (
+        follow_up_context.get("evidence_references")
+        if isinstance(follow_up_context, dict)
+        else None
+    )
+    if not isinstance(trusted_references, dict):
+        trusted_references = {}
+
+    allowed_values: dict[str, set[str]] = {
+        "frame_reference": set(),
+        "detection_reference": set(),
+        "tracking_message_id": set(),
+    }
+
+    direct_frame_reference = _nonempty_str(frame_reference)
+    if direct_frame_reference is not None:
+        allowed_values["frame_reference"].add(direct_frame_reference)
+
+    for key in ("frame_reference", "detection_reference", "tracking_message_id"):
+        trusted_value = _nonempty_str(trusted_references.get(key))
+        if trusted_value is not None:
+            allowed_values[key].add(trusted_value)
+
+    if isinstance(detections, list):
+        for detection in detections:
+            if not isinstance(detection, DetectionCandidate):
+                continue
+            detection_reference = _nonempty_str(getattr(detection, "detection_reference", None))
+            if detection_reference is not None:
+                allowed_values["detection_reference"].add(detection_reference)
+
+    removed_reference_values: set[str] = set()
+
+    def _collect_removed(values: Any) -> None:
+        if isinstance(values, list):
+            for item in values:
+                normalized = _nonempty_str(item)
+                if normalized is not None:
+                    removed_reference_values.add(normalized)
+
+    if isinstance(follow_up_context, dict):
+        _collect_removed(follow_up_context.get("removed_evidence_references"))
+        mcp_result = follow_up_context.get("mcp_result")
+        if isinstance(mcp_result, dict):
+            _collect_removed(mcp_result.get("removed_evidence_references"))
+
+    errors: list[str] = []
+    for key in ("frame_reference", "detection_reference", "tracking_message_id"):
+        provided_value = _nonempty_str(evidence_references.get(key))
+        if provided_value is None:
+            continue
+
+        if provided_value in removed_reference_values:
+            errors.append("decision_evidence_reference_removed")
+
+        candidates = allowed_values.get(key, set())
+        if candidates and provided_value not in candidates:
+            errors.append("decision_evidence_reference_unknown")
+
+    return sorted(set(errors))
 
 
 def _is_actionable_proposal(item: Any) -> bool:

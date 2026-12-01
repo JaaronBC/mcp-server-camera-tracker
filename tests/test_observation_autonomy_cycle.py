@@ -754,6 +754,47 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         self.assertEqual(decision.get("action"), "assess_now")
         self.assertIsNone(normalized.get("observation_decision_validation_error"))
 
+    def test_validate_rejects_null_decision_action(self) -> None:
+        fallback_summary = {
+            "track_id": "track-1",
+            "created_at": 1000.0,
+            "sample_count": 5,
+            "velocity_x": 1.25,
+            "velocity_z": 0.5,
+            "speed": 1.35,
+            "confidence": 0.9,
+            "supporting_observation_ids": ["obs-1"],
+            "uncertainties": [],
+            "needs_more_observations": False,
+        }
+        payload = {
+            "summary": "Invalid decision action payload.",
+            "measured_facts": [],
+            "interpretations": [],
+            "hypotheses": [],
+            "supporting_observation_ids": ["obs-1"],
+            "conflicting_evidence": [],
+            "uncertainties": [],
+            "needs_more_observations": False,
+            "decision": {
+                "action": None,
+                "reason": "insufficient_evidence",
+                "uncertainty": [],
+                "tool_requests": [],
+            },
+        }
+
+        normalized = agent_observation.validate_observation_llm_payload(
+            payload,
+            fallback_summary=fallback_summary,
+            valid_observation_ids={"obs-1"},
+        )
+        self.assertEqual(
+            normalized.get("observation_decision_validation_error"),
+            "decision_action_invalid",
+        )
+        self.assertNotIn("observation_decision", normalized)
+
     def test_validate_rejects_invalid_explicit_tool_request(self) -> None:
         fallback_summary = {
             "track_id": "track-1",

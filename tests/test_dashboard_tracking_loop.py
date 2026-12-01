@@ -377,7 +377,7 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
         self.assertEqual(fake_result.plot_calls[0].get("labels"), False)
         drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
         self.assertTrue(
-            any(text.startswith(f"person {app_identity_id}") for text in drawn_texts)
+            any(text.startswith("person BT: 12 | P: ") for text in drawn_texts)
         )
         self.assertTrue(any(text.endswith("0.90") for text in drawn_texts))
         self.assertEqual(fake_annotator.box_label_calls, [])
@@ -429,15 +429,19 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
 
         self.assertEqual(fake_result.plot_calls[0].get("labels"), False)
         drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
-        self.assertIn("person id:12 0.90", drawn_texts)
+        self.assertIn("person BT: 12 | P: ? 0.90", drawn_texts)
         self.assertEqual(fake_annotator.box_label_calls, [])
 
     def test_disabled_mode_preserves_legacy_result_plot_behavior(self) -> None:
         state = SharedDashboardState()
         state.tracking_stable_identity_visualization_enabled = False
         fake_result = _FakePlotResult()
+        fake_annotator = _FakeAnnotator()
 
-        with patch.object(tracking_loop, "publish_tracking_frame_message", return_value={}):
+        with (
+            patch.object(tracking_loop, "publish_tracking_frame_message", return_value={}),
+            patch.object(tracking_loop, "Annotator", return_value=fake_annotator),
+        ):
             tracking_loop._publish_tracking_outputs(
                 state=state,
                 result=fake_result,
@@ -460,6 +464,7 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
             )
 
         self.assertEqual(fake_result.plot_calls[0], {})
+        self.assertEqual(fake_annotator.text_calls, [])
 
     def test_stable_overlay_formats_provisional_confirmed_and_fallback_labels(self) -> None:
         frame = np.zeros((120, 160, 3), dtype=np.uint8)
@@ -509,9 +514,9 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
             )
 
         drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
-        self.assertIn("person app-1 (P) 0.90", drawn_texts)
-        self.assertIn("person app-2 0.90", drawn_texts)
-        self.assertIn("person id:3 0.90", drawn_texts)
+        self.assertIn("person BT: 1 | P: app-1 0.90", drawn_texts)
+        self.assertIn("person BT: 2 | P: app-2 0.90", drawn_texts)
+        self.assertIn("person BT: 3 | P: ? 0.90", drawn_texts)
         self.assertEqual(fake_annotator.box_label_calls, [])
 
     def test_stable_overlay_omits_confidence_when_missing(self) -> None:
@@ -542,8 +547,37 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
             )
 
         drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
-        self.assertIn("person app-1", drawn_texts)
-        self.assertNotIn("person app-1 0.90", drawn_texts)
+        self.assertIn("person BT: 1 | P: app-1", drawn_texts)
+        self.assertNotIn("person BT: 1 | P: app-1 0.90", drawn_texts)
+
+    def test_stable_overlay_returns_without_drawing_when_disabled(self) -> None:
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        fake_annotator = _FakeAnnotator()
+
+        with patch.object(tracking_loop, "Annotator", return_value=fake_annotator):
+            tracking_loop._apply_stable_identity_webcam_overlays(
+                frame=frame,
+                tracking_candidates=[
+                    _candidate(
+                        detection_id="det-1",
+                        yolo_track_id="1",
+                        timestamp=520.0,
+                        detection_reference="fdet-1",
+                    )
+                ],
+                stable_identity_visualization_enabled=False,
+                display_identity_by_track={
+                    "1": {
+                        "display_label": "app-1",
+                        "app_identity_id": "app-1",
+                        "status": "visible",
+                        "provisional": False,
+                    }
+                },
+                result_names={0: "person"},
+            )
+
+        self.assertEqual(fake_annotator.text_calls, [])
 
 
 class TestDashboardTrackingLoopInitialization(unittest.TestCase):

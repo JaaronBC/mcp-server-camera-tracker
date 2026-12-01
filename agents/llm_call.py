@@ -9,6 +9,7 @@ from openai import AsyncOpenAI
 
 
 def resolve_model(env_name: str, default_model: str) -> str:
+    load_dotenv()
     value = os.getenv(env_name)
     if isinstance(value, str) and value.strip():
         return value.strip()

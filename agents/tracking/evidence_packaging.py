@@ -64,6 +64,7 @@ class TrackingEvidencePackager:
         timestamp: float,
         frame_evidence: FrameEvidenceRecord | None,
         update_payload: dict[str, Any] | None,
+        source_frame_reference: str | None = None,
     ) -> PackagedEvidenceResult:
         self._message_counter += 1
 
@@ -103,6 +104,9 @@ class TrackingEvidencePackager:
                 uncertainty.append("frame_evidence_pending_or_unavailable")
         else:
             uncertainty.append("frame_evidence_unavailable")
+            if isinstance(source_frame_reference, str) and source_frame_reference.strip():
+                frame_reference = source_frame_reference.strip()
+                source_refs.append(frame_reference)
 
         pixel_bbox = getattr(detection, "pixel_bbox", None)
         pixel_center = PixelPosition(
@@ -161,6 +165,11 @@ class TrackingEvidencePackager:
             relative_depth=(
                 float(getattr(detection, "relative_depth"))
                 if isinstance(getattr(detection, "relative_depth", None), (int, float))
+                else None
+            ),
+            model_depth=(
+                dict(getattr(detection, "model_depth"))
+                if isinstance(getattr(detection, "model_depth", None), dict)
                 else None
             ),
             ground_position=ground_point,

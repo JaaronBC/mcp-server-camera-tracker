@@ -13,10 +13,12 @@ from unittest.mock import patch
 import main
 from agents.contracts import BoundingBox, DetectionCandidate
 from agents.dashboard.state import SharedDashboardState
+from agents.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
 from agents.dashboard import tracking_loop as dashboard_tracking_loop
 from agents.dashboard.tracking_loop import _build_prediction_detection_advisories
 from agents.observation.tools import track_evidence_history as observation_track_evidence_history_tools
 from agents.orchestration.runtime import flow as runtime_flow
+from agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
 from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
 from agents.tracking.identity_registry import PersistentIdentityRegistry
 
@@ -92,6 +94,7 @@ def _build_minimal_track_evidence_store(root: Path) -> Path:
             "frame_path": str(frame_path),
             "width": 32,
             "height": 24,
+            "process_nonce": "proc-ipc-1",
         },
     )
 
@@ -110,6 +113,8 @@ def _build_minimal_track_evidence_store(root: Path) -> Path:
             "detection_id": "det-1",
             "frame_reference": frame_reference,
             "pixel_bbox": {"x1": 10.0, "y1": 20.0, "x2": 30.0, "y2": 40.0},
+            "process_nonce": "proc-ipc-1",
+            "tracking_detection_reference": "fdet-1000500-0-det-1-track-1",
         },
     )
 
@@ -206,6 +211,60 @@ def _seed_temporarily_lost_identity() -> tuple[PersistentIdentityRegistry, str]:
     assert isinstance(app_identity_id, str)
     registry.process_detections(now=1000.1, detections=[])
     return registry, app_identity_id
+
+
+def _verification_result_for_reassociation(
+    *,
+    request_id: str,
+    investigation_id: str,
+    track_id: str,
+    evidence_message_id: str,
+    observation_id: str,
+    verification_timestamp: float,
+    evidence_detection_reference: str,
+    frame_reference: str,
+    proposed_app_identity_id: str,
+    identity_snapshot_generation: int,
+    identity_snapshot_version: int,
+    verification_status: str,
+    identity_consistency: str,
+) -> dict:
+    return {
+        "request_id": request_id,
+        "source": "reasoning_cycle",
+        "track_id": track_id,
+        "evidence_message_id": evidence_message_id,
+        "status": "completed",
+        "validation_outcome": "accepted",
+        "current_applicability": "current",
+        "stale_for_current_decisions": False,
+        "coordinator_valid": True,
+        "investigation_id": investigation_id,
+        "details": {
+            "investigation_id": investigation_id,
+            "verification_observation_id": observation_id,
+            "verification_referenced_message_id": evidence_message_id,
+            "verification_timestamp": verification_timestamp,
+            "verification_status": verification_status,
+            "identity_consistency": identity_consistency,
+            "visual_content_inspected": True,
+            "source_evidence_refs": [frame_reference],
+            "identity_claim_id": f"idclaim-{request_id}",
+            "identity_claim_status": "usable",
+            "referenced_detection_reference": evidence_detection_reference,
+            "referenced_proposed_app_identity_id": proposed_app_identity_id,
+            "referenced_identity_snapshot_generation": identity_snapshot_generation,
+            "referenced_identity_snapshot_version": identity_snapshot_version,
+            "identity_claim_evidence_refs": [
+                f"identity_snapshot:gen:{identity_snapshot_generation}:ver:{identity_snapshot_version}"
+            ],
+            "identity_claim_provenance": {
+                "source_agent": "visual_tracking",
+                "source_contract": "VisualAssociationUpdate",
+                "mutation_authorized": False,
+            },
+        },
+    }
 
 
 class _TrackEvidenceToolSession:
@@ -306,6 +365,171 @@ class TestTrackingDecisionIpcWriterOwnership(unittest.TestCase):
 
 
 class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCase):
+    async def _run_observation_assessment_follow_up_handoff(
+        self,
+        *,
+        investigation_id: str,
+        request_id: str,
+        assessment_payload: dict,
+    ) -> tuple[dict, PersistentIdentityRegistry, str]:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = _build_minimal_track_evidence_store(root)
+            advisory_store_path = root / "latest_tracking_prediction_detection_advisories.json"
+
+            registry, app_identity_id = _seed_temporarily_lost_identity()
+            snapshot = registry.snapshot()
+            state = SharedDashboardState()
+            state.tracking_identity_registry_enabled = True
+            state.tracking_identity_registry = registry
+            state.calibration_status = "loaded"
+            state.latest_tracking_prediction_evidence_by_identity = {
+                app_identity_id: {
+                    "app_identity_id": app_identity_id,
+                    "source_yolo_track_id": "track-src",
+                    "estimate_id": "est-1",
+                    "source_generated_at": 1000.2,
+                    "source_identity_registry_generation": int(snapshot["generation"]),
+                    "source_identity_registry_version": int(snapshot["version"]),
+                    "source_estimated_at": 1000.2,
+                    "source_verification_timestamp": 1000.2,
+                    "predicted_for_timestamp": 1000.4,
+                    "expires_at": 1001.2,
+                    "coordinate_system": "calibrated_ground_plane",
+                    "ground_coordinate_mode": "calibrated_metric",
+                    "coordinate_unit": "meters",
+                    "estimated_pixel_position": {"x": 100.0, "y": 80.0},
+                    "estimated_ground_position": {"x": 2.0, "z": 3.0, "unit": "meters"},
+                    "uncertainty": ["brief_occlusion"],
+                    "classification": "occlusion_candidate",
+                    "source_tracking_message_ids": ["msg-1"],
+                    "source_verification_observation_id": "obs-1",
+                    "source_verification_message_id": "verify-1",
+                    "validation": {"valid": True},
+                    "source_feedback_expires_at": 1001.2,
+                    "promoted_at": 1000.2,
+                }
+            }
+
+            with patch(
+                "agents.dashboard.tracking_loop.LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH",
+                advisory_store_path,
+            ):
+                _build_prediction_detection_advisories(
+                    state=state,
+                    now=1000.4,
+                    tracking_candidates=[
+                        _candidate(
+                            detection_id="reappear",
+                            yolo_track_id="track-1",
+                            timestamp=1000.4,
+                            ground_x=2.1,
+                            ground_z=3.1,
+                        )
+                    ],
+                )
+
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _TrackEvidenceToolSession(
+                evidence_root=evidence_root,
+                advisory_store_path=advisory_store_path,
+            )
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(
+                    investigation_id=investigation_id,
+                    request_id=request_id,
+                    arguments={
+                        "track_id": "track-1",
+                        "now_timestamp": 1000.5,
+                    },
+                ),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            initial_polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.15)
+            self.assertEqual(initial_polled["result_count"], 1)
+
+            lookup = dashboard_transport.lookup_results_for_request(
+                investigation_id=investigation_id,
+                request_id=request_id,
+                tool_name="get_track_evidence_history",
+                now_timestamp=now + 0.2,
+            )
+            self.assertEqual(lookup["result_count"], 1)
+            lookup_payload = lookup["results"][0]["result_payload"]
+
+            publish_assessment = dashboard_transport.dashboard_register_observation_follow_up_assessment(
+                investigation_id=investigation_id,
+                request_id=request_id,
+                tool_name="get_track_evidence_history",
+                idempotency_key=f"{investigation_id}:{request_id}:get_track_evidence_history",
+                track_id="track-1",
+                assessment=assessment_payload,
+                now_timestamp=now + 0.3,
+            )
+            self.assertTrue(publish_assessment["published"])
+
+            tracking_state = SharedDashboardState()
+            tracking_state.tracking_decision_ipc_enabled = True
+            tracking_state.tracking_decision_ipc_transport = _transport(root, role="dashboard")
+            tracking_state.tracking_decision_investigations[investigation_id] = {
+                "investigation_id": investigation_id,
+                "request_id": request_id,
+                "tool_name": "get_track_evidence_history",
+                "correlation_id": f"corr-{investigation_id}",
+                "initial_decision": {
+                    "action": "request_additional_tracking_evidence",
+                    "investigation_id": investigation_id,
+                },
+                "evidence_references": {
+                    "tracking_message_id": "msg-1",
+                    "frame_reference": "evidence://frame/frame-abc",
+                },
+                "tool_calls": 1,
+                "iterations": 1,
+                "terminal": False,
+                "follow_up_submitted": False,
+                "follow_up_completed": False,
+                "result_status": "ok",
+                "result_payload": dict(lookup_payload),
+                "result_key": f"{investigation_id}:{request_id}:get_track_evidence_history",
+                "updated_at": now + 0.35,
+            }
+
+            captured_follow_up_contexts: list[dict] = []
+
+            def _capture_submit(**kwargs):
+                follow_up = kwargs.get("follow_up_context")
+                if isinstance(follow_up, dict):
+                    captured_follow_up_contexts.append(dict(follow_up))
+                return True
+
+            with patch.object(
+                dashboard_tracking_loop,
+                "submit_tracking_runtime_candidates",
+                side_effect=_capture_submit,
+            ):
+                dashboard_tracking_loop._consume_tracking_decision_results_if_enabled(
+                    state=tracking_state,
+                    tracking_runtime=SimpleNamespace(),
+                    frame=SimpleNamespace(shape=(10, 10, 3)),
+                    tracking_candidates=[],
+                    now=now + 0.4,
+                )
+
+            self.assertEqual(len(captured_follow_up_contexts), 1)
+            return captured_follow_up_contexts[0], registry, app_identity_id
+
     async def test_enforces_one_mcp_call_per_investigation_per_cycle(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -803,6 +1027,15 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
             self.assertIsInstance(follow_up_mcp_result, dict)
             assert isinstance(follow_up_mcp_result, dict)
 
+            messages = follow_up_mcp_result.get("messages")
+            self.assertIsInstance(messages, list)
+            assert isinstance(messages, list)
+            self.assertGreaterEqual(len(messages), 1)
+            first_message = messages[0]
+            self.assertIsInstance(first_message, dict)
+            assert isinstance(first_message, dict)
+            self.assertIn("model_depth", first_message)
+
             follow_up_advisory = follow_up_mcp_result.get("prediction_detection_advisory_evidence")
             self.assertIsInstance(follow_up_advisory, dict)
             assert isinstance(follow_up_advisory, dict)
@@ -832,8 +1065,425 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
             assert identity_record is not None
             self.assertEqual(identity_record.status, "temporarily_lost")
 
+    async def test_observation_supported_assessment_is_forwarded_for_tracking_follow_up_without_identity_mutation(self) -> None:
+        follow_up_context, registry, app_identity_id = await self._run_observation_assessment_follow_up_handoff(
+            investigation_id="inv-assessment-supported",
+            request_id="req-assessment-supported",
+            assessment_payload={
+                "available": True,
+                "state": "observation_follow_up_completed",
+                "track_id": "track-1",
+                "summary": "continuity supported and identity association is likely",
+                "supporting_observation_ids": ["obs-1", "obs-supported"],
+                "conflicting_evidence": [],
+                "uncertainties": ["brief_occlusion"],
+                "needs_more_observations": False,
+                "decision": {
+                    "action": "propose_identity_association",
+                    "reason": "observation_supports_continuity",
+                },
+                "provenance": {
+                    "source": "observation_follow_up_llm",
+                    "identity_verification_authorized": False,
+                    "identity_mutation_authorized": False,
+                },
+            },
+        )
+
+        self.assertEqual(follow_up_context.get("investigation_id"), "inv-assessment-supported")
+        self.assertEqual(follow_up_context.get("request_id"), "req-assessment-supported")
+        self.assertEqual(
+            follow_up_context.get("idempotency_key"),
+            "inv-assessment-supported:req-assessment-supported:get_track_evidence_history:observation_follow_up_assessment",
+        )
+
+        mcp_result = follow_up_context.get("mcp_result")
+        self.assertIsInstance(mcp_result, dict)
+        assert isinstance(mcp_result, dict)
+        assessment = mcp_result.get("observation_llm_follow_up_assessment")
+        self.assertIsInstance(assessment, dict)
+        assert isinstance(assessment, dict)
+        self.assertEqual(assessment.get("decision", {}).get("action"), "propose_identity_association")
+        self.assertEqual(assessment.get("needs_more_observations"), False)
+        self.assertFalse(mcp_result.get("mutation_authorized", True))
+
+        self.assertIsNone(registry.get_identity_for_yolo_track("track-1"))
+        identity_record = registry.get_record(app_identity_id)
+        self.assertIsNotNone(identity_record)
+        assert identity_record is not None
+        self.assertEqual(identity_record.status, "temporarily_lost")
+
+    async def test_observation_conflicting_assessment_is_forwarded_as_inconclusive_with_non_authoritative_provenance(self) -> None:
+        follow_up_context, registry, app_identity_id = await self._run_observation_assessment_follow_up_handoff(
+            investigation_id="inv-assessment-conflicting",
+            request_id="req-assessment-conflicting",
+            assessment_payload={
+                "available": True,
+                "state": "observation_follow_up_completed",
+                "track_id": "track-1",
+                "summary": "identity continuity is ambiguous due to conflicting cues",
+                "supporting_observation_ids": ["obs-1", "obs-conflicting"],
+                "conflicting_evidence": ["motion_direction_mismatch"],
+                "uncertainties": ["identity_ambiguity", "occlusion_overlap"],
+                "needs_more_observations": True,
+                "decision": {
+                    "action": "inconclusive",
+                    "reason": "conflicting_identity_evidence",
+                },
+                "provenance": {
+                    "source": "observation_follow_up_llm",
+                    "identity_verification_authorized": False,
+                    "identity_mutation_authorized": False,
+                },
+            },
+        )
+
+        mcp_result = follow_up_context.get("mcp_result")
+        self.assertIsInstance(mcp_result, dict)
+        assert isinstance(mcp_result, dict)
+        assessment = mcp_result.get("observation_llm_follow_up_assessment")
+        self.assertIsInstance(assessment, dict)
+        assert isinstance(assessment, dict)
+        self.assertEqual(assessment.get("decision", {}).get("action"), "inconclusive")
+        self.assertIn("motion_direction_mismatch", assessment.get("conflicting_evidence", []))
+        self.assertTrue(assessment.get("needs_more_observations"))
+        self.assertFalse(mcp_result.get("mutation_authorized", True))
+
+        self.assertIsNone(registry.get_identity_for_yolo_track("track-1"))
+        identity_record = registry.get_record(app_identity_id)
+        self.assertIsNotNone(identity_record)
+        assert identity_record is not None
+        self.assertEqual(identity_record.status, "temporarily_lost")
+
+    async def test_observation_insufficient_assessment_is_forwarded_with_additional_evidence_request_signal(self) -> None:
+        follow_up_context, registry, app_identity_id = await self._run_observation_assessment_follow_up_handoff(
+            investigation_id="inv-assessment-insufficient",
+            request_id="req-assessment-insufficient",
+            assessment_payload={
+                "available": True,
+                "state": "observation_follow_up_completed",
+                "track_id": "track-1",
+                "summary": "not enough observation evidence yet",
+                "supporting_observation_ids": ["obs-1"],
+                "conflicting_evidence": [],
+                "uncertainties": ["insufficient_history", "low_visibility"],
+                "needs_more_observations": True,
+                "decision": {
+                    "action": "request_additional_tracking_evidence",
+                    "reason": "insufficient_observation_evidence",
+                },
+                "provenance": {
+                    "source": "observation_follow_up_llm",
+                    "identity_verification_authorized": False,
+                    "identity_mutation_authorized": False,
+                },
+            },
+        )
+
+        mcp_result = follow_up_context.get("mcp_result")
+        self.assertIsInstance(mcp_result, dict)
+        assert isinstance(mcp_result, dict)
+        assessment = mcp_result.get("observation_llm_follow_up_assessment")
+        self.assertIsInstance(assessment, dict)
+        assert isinstance(assessment, dict)
+        self.assertEqual(assessment.get("decision", {}).get("action"), "request_additional_tracking_evidence")
+        self.assertEqual(assessment.get("decision", {}).get("reason"), "insufficient_observation_evidence")
+        self.assertIn("insufficient_history", assessment.get("uncertainties", []))
+        self.assertTrue(assessment.get("needs_more_observations"))
+        self.assertFalse(mcp_result.get("mutation_authorized", True))
+
+        self.assertIsNone(registry.get_identity_for_yolo_track("track-1"))
+        identity_record = registry.get_record(app_identity_id)
+        self.assertIsNotNone(identity_record)
+        assert identity_record is not None
+        self.assertEqual(identity_record.status, "temporarily_lost")
+
+    async def test_follow_up_assessment_drives_guarded_reassociation_apply_and_reject_paths(self) -> None:
+        follow_up_context, registry, source_identity_id = await self._run_observation_assessment_follow_up_handoff(
+            investigation_id="inv-assessment-reassociation",
+            request_id="req-assessment-reassociation",
+            assessment_payload={
+                "available": True,
+                "state": "observation_follow_up_completed",
+                "track_id": "track-1",
+                "summary": "continuity supported and association is likely",
+                "supporting_observation_ids": ["obs-1", "obs-reassoc"],
+                "conflicting_evidence": [],
+                "uncertainties": ["brief_occlusion"],
+                "needs_more_observations": False,
+                "decision": {
+                    "action": "propose_identity_association",
+                    "reason": "observation_supports_continuity",
+                },
+                "provenance": {
+                    "source": "observation_follow_up_llm",
+                    "identity_verification_authorized": False,
+                    "identity_mutation_authorized": False,
+                },
+            },
+        )
+
+        mcp_result = follow_up_context.get("mcp_result")
+        self.assertIsInstance(mcp_result, dict)
+        assert isinstance(mcp_result, dict)
+        follow_up_assessment = mcp_result.get("observation_llm_follow_up_assessment")
+        self.assertIsInstance(follow_up_assessment, dict)
+        assert isinstance(follow_up_assessment, dict)
+        self.assertEqual(follow_up_assessment.get("decision", {}).get("action"), "propose_identity_association")
+        self.assertFalse(mcp_result.get("mutation_authorized", True))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = _build_minimal_track_evidence_store(root)
+            intents_path = root / "tracking_identity_reassociation_intents.json"
+            ack_path = root / "tracking_identity_reassociation_ack_ledger.json"
+
+            registry.process_detections(
+                now=1000.45,
+                detections=[
+                    _candidate(
+                        detection_id="det-track-1-provisional",
+                        yolo_track_id="track-1",
+                        timestamp=1000.45,
+                        ground_x=2.1,
+                        ground_z=3.1,
+                    )
+                ],
+            )
+            provisional_owner_id = registry.get_identity_for_yolo_track("track-1")
+            self.assertIsNotNone(provisional_owner_id)
+            assert provisional_owner_id is not None
+            self.assertNotEqual(provisional_owner_id, source_identity_id)
+
+            snapshot = registry.snapshot()
+            first_result = _verification_result_for_reassociation(
+                request_id="req-reassoc-apply",
+                investigation_id="inv-assessment-reassociation",
+                track_id="track-1",
+                evidence_message_id="msg-1",
+                observation_id="obs-verify-apply",
+                verification_timestamp=1000.5,
+                evidence_detection_reference="evidence://detection/detref-abc",
+                frame_reference="evidence://frame/frame-abc",
+                proposed_app_identity_id=source_identity_id,
+                identity_snapshot_generation=int(snapshot["generation"]),
+                identity_snapshot_version=int(snapshot["version"]),
+                verification_status="supported",
+                identity_consistency="consistent",
+            )
+
+            publisher = IdentityReassociationIntentPublisher(
+                artifact_path=intents_path,
+                ack_ledger_path=ack_path,
+                evidence_root_dir=evidence_root,
+            )
+            publish_apply_summary = publisher.publish_from_results([first_result], now_timestamp=1000.55)
+            self.assertEqual(publish_apply_summary["accepted"], 1)
+
+            consumer = IdentityReassociationIntentConsumer(
+                intents_path=intents_path,
+                ack_ledger_path=ack_path,
+                evidence_root_dir=evidence_root,
+                enabled=True,
+            )
+            current_candidate = _candidate(
+                detection_id="det-track-1-live",
+                yolo_track_id="track-1",
+                timestamp=1000.6,
+                ground_x=2.1,
+                ground_z=3.1,
+            )
+            current_candidate.detection_reference = "fdet-1000500-0-det-1-track-1"
+
+            consume_apply_summary = consumer.poll_and_apply(
+                registry=registry,
+                tracking_candidates=[current_candidate],
+                now_timestamp=1000.6,
+            )
+            self.assertFalse(consume_apply_summary.get("skipped", False), consume_apply_summary)
+            self.assertEqual(consume_apply_summary["processed"], 1)
+            self.assertEqual(consume_apply_summary["applied"], 1)
+            self.assertEqual(consume_apply_summary["rejected"], 0)
+            self.assertEqual(registry.get_identity_for_yolo_track("track-1"), source_identity_id)
+
+            snapshot_reject = registry.snapshot()
+            second_result = _verification_result_for_reassociation(
+                request_id="req-reassoc-reject",
+                investigation_id="inv-assessment-reassociation-reject",
+                track_id="track-1",
+                evidence_message_id="msg-1",
+                observation_id="obs-verify-reject",
+                verification_timestamp=1000.78,
+                evidence_detection_reference="evidence://detection/detref-abc",
+                frame_reference="evidence://frame/frame-abc",
+                proposed_app_identity_id=source_identity_id,
+                identity_snapshot_generation=int(snapshot_reject["generation"]),
+                identity_snapshot_version=int(snapshot_reject["version"]),
+                verification_status="supported",
+                identity_consistency="inconsistent",
+            )
+
+            publish_reject_summary = publisher.publish_from_results([second_result], now_timestamp=1000.79)
+            self.assertEqual(publish_reject_summary["accepted"], 0)
+            self.assertEqual(publish_reject_summary["rejected"], 1)
+
+            current_candidate.detection_reference = "fdet-1000500-0-det-1-track-1"
+            consume_reject_summary = consumer.poll_and_apply(
+                registry=registry,
+                tracking_candidates=[current_candidate],
+                now_timestamp=1000.9,
+            )
+            self.assertFalse(consume_reject_summary.get("skipped", False), consume_reject_summary)
+            self.assertEqual(consume_reject_summary["processed"], 0)
+            self.assertEqual(consume_reject_summary["applied"], 0)
+            self.assertEqual(consume_reject_summary["rejected"], 0)
+
+            self.assertEqual(registry.get_identity_for_yolo_track("track-1"), source_identity_id)
+
 
 class TestDecisionIpcNonBlockingLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_monitor_movement_runs_ipc_scheduler_independent_of_tracking_interval(self) -> None:
+        tracking_calls = 0
+        decision_calls = 0
+
+        async def run_tracking_cycle(_session, _address) -> None:
+            nonlocal tracking_calls
+            tracking_calls += 1
+            await asyncio.sleep(0.35)
+            raise KeyboardInterrupt()
+
+        async def run_agent_ops_pipeline_fn(*_args, **_kwargs) -> dict:
+            return {
+                "agent_ops_enabled": False,
+                "agent_ops_summary_enabled": False,
+                "depth_summary_enabled": False,
+                "completed_cycle_increment": 0,
+            }
+
+        async def decision_cycle() -> dict[str, int]:
+            nonlocal decision_calls
+            decision_calls += 1
+            await asyncio.sleep(0.01)
+            return {"published_count": 0}
+
+        with self.assertRaises(KeyboardInterrupt):
+            await runtime_flow.monitor_movement(
+                session=SimpleNamespace(),
+                tracking_address=("127.0.0.1", 5005),
+                analysis_interval_seconds=0.5,
+                enable_agent_ops_heartbeat=False,
+                agent_ops_interval_seconds=999.0,
+                agent_ops_max_tracks=2,
+                agent_ops_summary_every_cycles=10,
+                agent_ops_summary_window_size=10,
+                handoff_degraded_warn_rate=0.1,
+                handoff_degraded_critical_rate=0.3,
+                depth_coverage_summary_enabled=False,
+                depth_coverage_summary_every_cycles=10,
+                depth_coverage_sample_limit=10,
+                run_tracking_cycle_fn=run_tracking_cycle,
+                run_agent_ops_pipeline_fn=run_agent_ops_pipeline_fn,
+                emit=lambda _message: None,
+                decision_ipc_fixture_cycle_fn=decision_cycle,
+                decision_ipc_interval_seconds=0.05,
+            )
+
+        self.assertEqual(tracking_calls, 1)
+        self.assertGreaterEqual(decision_calls, 3)
+
+    async def test_monitor_movement_starts_decision_cycle_before_slow_tracking_call(self) -> None:
+        tracking_calls = 0
+        decision_started = asyncio.Event()
+
+        async def run_tracking_cycle(_session, _address) -> None:
+            nonlocal tracking_calls
+            tracking_calls += 1
+            await asyncio.sleep(0.05)
+            raise KeyboardInterrupt()
+
+        async def run_agent_ops_pipeline_fn(*_args, **_kwargs) -> dict:
+            return {
+                "agent_ops_enabled": False,
+                "agent_ops_summary_enabled": False,
+                "depth_summary_enabled": False,
+                "completed_cycle_increment": 0,
+            }
+
+        async def decision_cycle() -> dict[str, int]:
+            decision_started.set()
+            await asyncio.sleep(0.01)
+            return {"published_count": 0}
+
+        with self.assertRaises(KeyboardInterrupt):
+            await runtime_flow.monitor_movement(
+                session=SimpleNamespace(),
+                tracking_address=("127.0.0.1", 5005),
+                analysis_interval_seconds=0.0,
+                enable_agent_ops_heartbeat=False,
+                agent_ops_interval_seconds=999.0,
+                agent_ops_max_tracks=2,
+                agent_ops_summary_every_cycles=10,
+                agent_ops_summary_window_size=10,
+                handoff_degraded_warn_rate=0.1,
+                handoff_degraded_critical_rate=0.3,
+                depth_coverage_summary_enabled=False,
+                depth_coverage_summary_every_cycles=10,
+                depth_coverage_sample_limit=10,
+                run_tracking_cycle_fn=run_tracking_cycle,
+                run_agent_ops_pipeline_fn=run_agent_ops_pipeline_fn,
+                emit=lambda _message: None,
+                decision_ipc_fixture_cycle_fn=decision_cycle,
+            )
+
+        self.assertEqual(tracking_calls, 1)
+        self.assertTrue(decision_started.is_set())
+
+    async def test_monitor_movement_cancels_running_decision_cycle_on_shutdown(self) -> None:
+        cancellation_observed = asyncio.Event()
+
+        async def run_tracking_cycle(_session, _address) -> None:
+            await asyncio.sleep(0)
+            raise KeyboardInterrupt()
+
+        async def run_agent_ops_pipeline_fn(*_args, **_kwargs) -> dict:
+            return {
+                "agent_ops_enabled": False,
+                "agent_ops_summary_enabled": False,
+                "depth_summary_enabled": False,
+                "completed_cycle_increment": 0,
+            }
+
+        async def blocking_decision_cycle() -> dict[str, int]:
+            try:
+                await asyncio.sleep(60.0)
+            except asyncio.CancelledError:
+                cancellation_observed.set()
+                raise
+            return {"published_count": 0}
+
+        with self.assertRaises(KeyboardInterrupt):
+            await runtime_flow.monitor_movement(
+                session=SimpleNamespace(),
+                tracking_address=("127.0.0.1", 5005),
+                analysis_interval_seconds=0.0,
+                enable_agent_ops_heartbeat=False,
+                agent_ops_interval_seconds=999.0,
+                agent_ops_max_tracks=2,
+                agent_ops_summary_every_cycles=10,
+                agent_ops_summary_window_size=10,
+                handoff_degraded_warn_rate=0.1,
+                handoff_degraded_critical_rate=0.3,
+                depth_coverage_summary_enabled=False,
+                depth_coverage_summary_every_cycles=10,
+                depth_coverage_sample_limit=10,
+                run_tracking_cycle_fn=run_tracking_cycle,
+                run_agent_ops_pipeline_fn=run_agent_ops_pipeline_fn,
+                emit=lambda _message: None,
+                decision_ipc_fixture_cycle_fn=blocking_decision_cycle,
+            )
+
+        self.assertTrue(cancellation_observed.is_set())
+
     async def test_monitor_movement_does_not_block_on_slow_decision_cycle(self) -> None:
         tracking_calls = 0
 
@@ -880,6 +1530,28 @@ class TestDecisionIpcNonBlockingLoop(unittest.IsolatedAsyncioTestCase):
 
         self.assertGreaterEqual(tracking_calls, 3)
         self.assertLess(elapsed, 0.2)
+
+
+class TestDecisionIpcDisabledBehavior(unittest.TestCase):
+    def test_submit_request_is_skipped_when_ipc_disabled(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_decision_ipc_enabled = False
+        state.tracking_decision_ipc_transport = None
+
+        observation = SimpleNamespace(
+            decision=_decision(investigation_id="inv-disabled-1", request_id="req-disabled-1"),
+            llm_correlation_id="corr-disabled-1",
+            uncertainties=[],
+        )
+
+        dashboard_tracking_loop._submit_tracking_decision_request_if_enabled(
+            state=state,
+            tracking_agent_observation=observation,
+            now=time.time(),
+        )
+
+        self.assertEqual(state.tracking_decision_investigations, {})
+        self.assertIsNone(state.latest_tracking_decision_ipc_summary)
 
 
 if __name__ == "__main__":

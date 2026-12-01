@@ -7,7 +7,12 @@ from unittest.mock import patch
 import numpy as np
 
 from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.tracking_loop import run_live_tracking_loop
+from agents.dashboard.tracking_loop import (
+    _scheduler_dispatch_locked,
+    _scheduler_enqueue_or_coalesce_locked,
+    _scheduler_mark_observation_completed_locked,
+    run_live_tracking_loop,
+)
 
 
 class FakeCapture:
@@ -157,6 +162,224 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
         self.assertTrue(capture.released)
         self.assertEqual(state.detector_status, "error")
         self.assertIn("inference failed", state.input_error or "")
+
+
+class _FakeSchedulerRuntime:
+    def __init__(self) -> None:
+        self.active = 0
+
+    def active_request_count(self) -> int:
+        return int(self.active)
+
+
+class TestTrackingSchedulerHelpers(unittest.TestCase):
+    def test_scheduler_enqueue_coalesces_related_tracks(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+
+        candidate_t1 = SimpleNamespace(yolo_track_id="t1")
+        candidate_t1_t2 = [SimpleNamespace(yolo_track_id="t1"), SimpleNamespace(yolo_track_id="t2")]
+
+        with state.lock:
+            _scheduler_enqueue_or_coalesce_locked(
+                state,
+                now=10.0,
+                frame=np.zeros((8, 8, 3), dtype=np.uint8),
+                tracking_candidates=[candidate_t1],
+                event_reasons=["reason_a"],
+            )
+            _scheduler_enqueue_or_coalesce_locked(
+                state,
+                now=10.1,
+                frame=np.zeros((8, 8, 3), dtype=np.uint8),
+                tracking_candidates=candidate_t1_t2,
+                event_reasons=["reason_b"],
+            )
+
+            self.assertEqual(len(state.tracking_scheduler_queue), 1)
+            self.assertEqual(state.tracking_scheduler_accounting["coalesced"], 1)
+            merged = state.tracking_scheduler_queue[0]
+            self.assertEqual(set(merged.get("track_ids", [])), {"t1", "t2"})
+            self.assertEqual(set(merged.get("event_reasons", [])), {"reason_a", "reason_b"})
+
+    def test_scheduler_dispatch_respects_active_conflicts(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_max_concurrent_investigations = 2
+        state.tracking_scheduler_active = {
+            "active1": {
+                "runtime_investigation_id": "active1",
+                "track_ids": ["t1"],
+                "association_candidate_ids": ["t1"],
+            }
+        }
+        state.tracking_scheduler_queue = [
+            {
+                "runtime_investigation_id": "queued_conflict",
+                "created_at": 10.0,
+                "frame": np.zeros((8, 8, 3), dtype=np.uint8),
+                "detections": [SimpleNamespace(yolo_track_id="t1")],
+                "event_reasons": ["reason_conflict"],
+                "track_ids": ["t1"],
+                "association_candidate_ids": ["t1"],
+                "investigation_group_key": "t1",
+            },
+            {
+                "runtime_investigation_id": "queued_ok",
+                "created_at": 10.0,
+                "frame": np.zeros((8, 8, 3), dtype=np.uint8),
+                "detections": [SimpleNamespace(yolo_track_id="t2")],
+                "event_reasons": ["reason_ok"],
+                "track_ids": ["t2"],
+                "association_candidate_ids": ["t2"],
+                "investigation_group_key": "t2",
+            },
+        ]
+        runtime = _FakeSchedulerRuntime()
+
+        with patch("agents.dashboard.tracking_loop.submit_tracking_runtime_candidates", return_value=True):
+            with state.lock:
+                dispatched = _scheduler_dispatch_locked(
+                    state,
+                    tracking_runtime=runtime,
+                    now=10.2,
+                )
+
+        self.assertEqual(dispatched, 1)
+        self.assertIn("queued_ok", state.tracking_scheduler_active)
+        self.assertEqual(len(state.tracking_scheduler_queue), 1)
+        self.assertEqual(state.tracking_scheduler_queue[0].get("runtime_investigation_id"), "queued_conflict")
+        self.assertEqual(state.tracking_scheduler_accounting["rejected_conflict"], 1)
+
+    def test_scheduler_completion_uses_runtime_investigation_marker(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_active = {
+            "runtime_sched_5": {
+                "runtime_investigation_id": "runtime_sched_5",
+                "track_ids": ["t7"],
+                "association_candidate_ids": ["t7"],
+            }
+        }
+        observation = SimpleNamespace(
+            uncertainties=["runtime_investigation_id:runtime_sched_5", "evidence_snapshot_version:12"]
+        )
+
+        with state.lock:
+            _scheduler_mark_observation_completed_locked(
+                state,
+                observation=observation,
+                now=42.0,
+            )
+
+        self.assertNotIn("runtime_sched_5", state.tracking_scheduler_active)
+        self.assertEqual(state.tracking_scheduler_accounting["completed"], 1)
+
+    def test_scheduler_completion_rejects_snapshot_mismatch(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_active = {
+            "runtime_sched_6": {
+                "runtime_investigation_id": "runtime_sched_6",
+                "track_ids": ["t8"],
+                "association_candidate_ids": ["t8"],
+                "evidence_snapshot_version": "12",
+            }
+        }
+        observation = SimpleNamespace(
+            uncertainties=["runtime_investigation_id:runtime_sched_6", "evidence_snapshot_version:11"]
+        )
+
+        with state.lock:
+            _scheduler_mark_observation_completed_locked(
+                state,
+                observation=observation,
+                now=43.0,
+            )
+
+        self.assertNotIn("runtime_sched_6", state.tracking_scheduler_active)
+        self.assertEqual(state.tracking_scheduler_accounting["rejected_snapshot_mismatch"], 1)
+
+    def test_scheduler_dispatch_prioritizes_normal_after_follow_up_streak_limit(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_max_concurrent_investigations = 1
+        state.tracking_scheduler_follow_up_max_streak = 1
+        state.tracking_scheduler_follow_up_streak = 1
+        state.tracking_scheduler_queue = [
+            {
+                "runtime_investigation_id": "followup_entry",
+                "created_at": 10.0,
+                "updated_at": 10.0,
+                "frame": np.zeros((8, 8, 3), dtype=np.uint8),
+                "detections": [SimpleNamespace(yolo_track_id="t1")],
+                "event_reasons": ["tracking_decision_follow_up"],
+                "track_ids": ["t1"],
+                "association_candidate_ids": ["t1"],
+                "investigation_group_key": "t1",
+                "is_follow_up": True,
+            },
+            {
+                "runtime_investigation_id": "normal_entry",
+                "created_at": 10.1,
+                "updated_at": 10.1,
+                "frame": np.zeros((8, 8, 3), dtype=np.uint8),
+                "detections": [SimpleNamespace(yolo_track_id="t2")],
+                "event_reasons": ["periodic_visual_continuity_check"],
+                "track_ids": ["t2"],
+                "association_candidate_ids": ["t2"],
+                "investigation_group_key": "t2",
+                "is_follow_up": False,
+            },
+        ]
+        runtime = _FakeSchedulerRuntime()
+
+        with patch("agents.dashboard.tracking_loop.submit_tracking_runtime_candidates", return_value=True):
+            with state.lock:
+                dispatched = _scheduler_dispatch_locked(
+                    state,
+                    tracking_runtime=runtime,
+                    now=10.2,
+                )
+
+        self.assertEqual(dispatched, 1)
+        self.assertIn("normal_entry", state.tracking_scheduler_active)
+        self.assertEqual(state.tracking_scheduler_follow_up_streak, 0)
+        self.assertEqual(len(state.tracking_scheduler_queue), 1)
+        self.assertEqual(state.tracking_scheduler_queue[0].get("runtime_investigation_id"), "followup_entry")
+
+    def test_scheduler_follow_up_enqueue_supersedes_same_investigation(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+
+        with state.lock:
+            _scheduler_enqueue_or_coalesce_locked(
+                state,
+                now=20.0,
+                frame=np.zeros((8, 8, 3), dtype=np.uint8),
+                tracking_candidates=[SimpleNamespace(yolo_track_id="t3")],
+                event_reasons=["tracking_decision_follow_up"],
+                evidence_snapshot_version=5,
+                follow_up_context={"investigation_id": "inv_1", "request_id": "req_1"},
+                prioritize_follow_up=True,
+            )
+            _scheduler_enqueue_or_coalesce_locked(
+                state,
+                now=20.1,
+                frame=np.zeros((8, 8, 3), dtype=np.uint8),
+                tracking_candidates=[SimpleNamespace(yolo_track_id="t4")],
+                event_reasons=["tracking_decision_follow_up_retry"],
+                evidence_snapshot_version=5,
+                follow_up_context={"investigation_id": "inv_1", "request_id": "req_1"},
+                prioritize_follow_up=True,
+            )
+
+        self.assertEqual(len(state.tracking_scheduler_queue), 1)
+        self.assertEqual(state.tracking_scheduler_accounting["superseded"], 1)
+        queued = state.tracking_scheduler_queue[0]
+        self.assertEqual(queued.get("decision_investigation_id"), "inv_1")
+        self.assertEqual(set(queued.get("event_reasons", [])), {"tracking_decision_follow_up", "tracking_decision_follow_up_retry"})
+        self.assertEqual(set(queued.get("track_ids", [])), {"t4"})
 
 
 if __name__ == "__main__":

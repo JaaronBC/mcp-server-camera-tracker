@@ -64,9 +64,15 @@ DEFAULT_OBSERVATION_VISUAL_SYSTEM_PROMPT = (
     "visual_content_inspected."
 )
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OBSERVATION_RESPONSE_CONTRACT_SKILL_PATH = (
+    PROJECT_ROOT / "agents" / "observation" / "skill" / "response_contract.md"
+)
 DEFAULT_OBSERVATION_VISUAL_SKILL_PATH = (
     PROJECT_ROOT / "skills" / "independent-track-verification" / "runtime.md"
 )
+_OBSERVATION_SKILL_FILE_CACHE: dict[str, tuple[str | None, str | None]] = {}
+_OBSERVATION_PROMPT_CACHE: dict[tuple[str, ...], str] = {}
+_OBSERVATION_SKILL_DIAGNOSTIC_CACHE: set[tuple[str, str, str | None, str | None]] = set()
 
 _KNOWN_TEXT_ONLY_MODEL_PREFIXES: tuple[str, ...] = (
     "gpt-oss",
@@ -121,6 +127,26 @@ def _resolve_observation_visual_skill_path() -> Path:
     return DEFAULT_OBSERVATION_VISUAL_SKILL_PATH
 
 
+def _resolve_observation_text_skill_path() -> Path:
+    configured_path = os.getenv("OBSERVATION_TEXT_SKILL_PATH")
+    if isinstance(configured_path, str) and configured_path.strip():
+        candidate = Path(configured_path.strip()).expanduser()
+        if not candidate.is_absolute():
+            return (PROJECT_ROOT / candidate).resolve()
+        return candidate.resolve()
+    return DEFAULT_OBSERVATION_RESPONSE_CONTRACT_SKILL_PATH
+
+
+def _resolve_observation_visual_response_contract_skill_path() -> Path:
+    configured_path = os.getenv("OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_PATH")
+    if isinstance(configured_path, str) and configured_path.strip():
+        candidate = Path(configured_path.strip()).expanduser()
+        if not candidate.is_absolute():
+            return (PROJECT_ROOT / candidate).resolve()
+        return candidate.resolve()
+    return DEFAULT_OBSERVATION_RESPONSE_CONTRACT_SKILL_PATH
+
+
 def _load_observation_visual_skill_text(path: Path) -> str | None:
     try:
         if not path.is_file():
@@ -137,24 +163,230 @@ def _load_observation_visual_skill_text(path: Path) -> str | None:
     return normalized
 
 
+def _load_skill_text_with_reason(path: Path) -> tuple[str | None, str | None]:
+    try:
+        if not path.is_file():
+            return None, "missing"
+        loaded = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None, "invalid_encoding"
+    except OSError:
+        return None, "read_error"
+
+    if not isinstance(loaded, str):
+        return None, "invalid_content"
+
+    normalized = loaded.strip()
+    if not normalized:
+        return None, "empty"
+
+    return normalized, None
+
+
+def _load_skill_text_cached(path: Path) -> tuple[str | None, str | None]:
+    cache_key = str(path)
+    cached = _OBSERVATION_SKILL_FILE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    loaded = _load_skill_text_with_reason(path)
+    _OBSERVATION_SKILL_FILE_CACHE[cache_key] = loaded
+    return loaded
+
+
+def _emit_observation_skill_prompt_diagnostic(
+    *,
+    scope: str,
+    status: str,
+    path: Path | None,
+    detail: str | None = None,
+) -> None:
+    path_str = str(path) if isinstance(path, Path) else None
+    dedupe_key = (scope, status, detail, path_str)
+    if dedupe_key in _OBSERVATION_SKILL_DIAGNOSTIC_CACHE:
+        return
+    _OBSERVATION_SKILL_DIAGNOSTIC_CACHE.add(dedupe_key)
+
+    latency_instrumentation.emit_event(
+        "prompt_skill_resolution",
+        stage="observation_skill_prompt_resolution",
+        duration_ms=0.0,
+        role="observation_agent",
+        status=status,
+        scope=scope,
+        skill_path=path_str,
+        detail=detail,
+    )
+
+
+def _extract_markdown_section(skill_text: str, section_heading: str) -> str | None:
+    lines = skill_text.splitlines()
+    marker = f"## {section_heading}".strip()
+    start_index = -1
+    for index, line in enumerate(lines):
+        if line.strip() == marker:
+            start_index = index + 1
+            break
+
+    if start_index < 0:
+        return None
+
+    section_lines: list[str] = []
+    for line in lines[start_index:]:
+        if line.strip().startswith("## "):
+            break
+        section_lines.append(line)
+
+    normalized = "\n".join(section_lines).strip()
+    return normalized or None
+
+
+def _append_prompt_extension(base_prompt: str, extension: str, *, intro: str) -> str:
+    normalized_extension = extension.strip()
+    if not normalized_extension:
+        return base_prompt
+    if normalized_extension in base_prompt:
+        return base_prompt
+    return f"{base_prompt}\n\n{intro}\n\n{normalized_extension}"
+
+
+def _observation_text_skill_enabled() -> bool:
+    return _env_flag_enabled("OBSERVATION_TEXT_SKILL_ENABLED") or _env_flag_enabled(
+        "OBSERVATION_RESPONSE_CONTRACT_SKILL_ENABLED"
+    )
+
+
+def _observation_visual_response_contract_skill_enabled() -> bool:
+    return _env_flag_enabled("OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_ENABLED")
+
+
+def _reset_observation_skill_prompt_cache_for_tests() -> None:
+    _OBSERVATION_SKILL_FILE_CACHE.clear()
+    _OBSERVATION_PROMPT_CACHE.clear()
+    _OBSERVATION_SKILL_DIAGNOSTIC_CACHE.clear()
+
+
+def _resolve_observation_text_system_prompt(system_prompt: str | None = None) -> str:
+    if isinstance(system_prompt, str) and system_prompt.strip():
+        return system_prompt
+
+    base_prompt = DEFAULT_OBSERVATION_SYSTEM_PROMPT
+    if not _observation_text_skill_enabled():
+        _emit_observation_skill_prompt_diagnostic(scope="text", status="disabled", path=None)
+        return base_prompt
+
+    skill_path = _resolve_observation_text_skill_path()
+    cache_key = ("text", str(skill_path))
+    cached = _OBSERVATION_PROMPT_CACHE.get(cache_key)
+    if isinstance(cached, str):
+        _emit_observation_skill_prompt_diagnostic(scope="text", status="cache_hit", path=skill_path)
+        return cached
+
+    loaded_text, reason = _load_skill_text_cached(skill_path)
+    if not isinstance(loaded_text, str):
+        _emit_observation_skill_prompt_diagnostic(
+            scope="text",
+            status="skill_unavailable",
+            path=skill_path,
+            detail=reason,
+        )
+        _OBSERVATION_PROMPT_CACHE[cache_key] = base_prompt
+        return base_prompt
+
+    skill_section = _extract_markdown_section(loaded_text, "Text Contract") or loaded_text
+    assembled = _append_prompt_extension(
+        base_prompt,
+        skill_section,
+        intro=(
+            "Additional response-contract guidance is provided below. "
+            "If there is any conflict, follow the JSON keys and action/tool constraints above."
+        ),
+    )
+    _OBSERVATION_PROMPT_CACHE[cache_key] = assembled
+    _emit_observation_skill_prompt_diagnostic(scope="text", status="skill_loaded", path=skill_path)
+    return assembled
+
+
 def _resolve_observation_visual_system_prompt(system_prompt: str | None = None) -> str:
     if isinstance(system_prompt, str) and system_prompt.strip():
         return system_prompt
 
     base_prompt = DEFAULT_OBSERVATION_VISUAL_SYSTEM_PROMPT
-    if not _env_flag_enabled("OBSERVATION_VISUAL_SKILL_ENABLED"):
+    visual_skill_enabled = _env_flag_enabled("OBSERVATION_VISUAL_SKILL_ENABLED")
+    response_contract_enabled = _observation_visual_response_contract_skill_enabled()
+    if not visual_skill_enabled and not response_contract_enabled:
+        _emit_observation_skill_prompt_diagnostic(scope="visual", status="disabled", path=None)
         return base_prompt
 
-    skill_text = _load_observation_visual_skill_text(_resolve_observation_visual_skill_path())
-    if not isinstance(skill_text, str):
-        return base_prompt
-
-    return (
-        f"{base_prompt}\n\n"
-        "Additional behavioral skill guidance is provided below. "
-        "If there is any conflict, follow the JSON key and response-format requirements above.\n\n"
-        f"{skill_text}"
+    visual_skill_path = _resolve_observation_visual_skill_path()
+    response_contract_path = _resolve_observation_visual_response_contract_skill_path()
+    cache_key = (
+        "visual",
+        str(visual_skill_enabled),
+        str(response_contract_enabled),
+        str(visual_skill_path),
+        str(response_contract_path),
     )
+    cached = _OBSERVATION_PROMPT_CACHE.get(cache_key)
+    if isinstance(cached, str):
+        _emit_observation_skill_prompt_diagnostic(scope="visual", status="cache_hit", path=None)
+        return cached
+
+    prompt = base_prompt
+    if visual_skill_enabled:
+        visual_skill_text, reason = _load_skill_text_cached(visual_skill_path)
+        if isinstance(visual_skill_text, str):
+            prompt = _append_prompt_extension(
+                prompt,
+                visual_skill_text,
+                intro=(
+                    "Additional behavioral skill guidance is provided below. "
+                    "If there is any conflict, follow the JSON key and response-format requirements above."
+                ),
+            )
+            _emit_observation_skill_prompt_diagnostic(scope="visual", status="skill_loaded", path=visual_skill_path)
+        else:
+            _emit_observation_skill_prompt_diagnostic(
+                scope="visual",
+                status="skill_unavailable",
+                path=visual_skill_path,
+                detail=reason,
+            )
+
+    if response_contract_enabled:
+        contract_text, reason = _load_skill_text_cached(response_contract_path)
+        if isinstance(contract_text, str):
+            visual_contract_section = _extract_markdown_section(contract_text, "Visual Contract")
+            if isinstance(visual_contract_section, str):
+                prompt = _append_prompt_extension(
+                    prompt,
+                    visual_contract_section,
+                    intro=(
+                        "Additional response-contract guidance is provided below. "
+                        "If there is any conflict, follow the visual response keys and constraints above."
+                    ),
+                )
+                _emit_observation_skill_prompt_diagnostic(
+                    scope="visual",
+                    status="response_contract_loaded",
+                    path=response_contract_path,
+                )
+            else:
+                _emit_observation_skill_prompt_diagnostic(
+                    scope="visual",
+                    status="response_contract_missing_visual_section",
+                    path=response_contract_path,
+                )
+        else:
+            _emit_observation_skill_prompt_diagnostic(
+                scope="visual",
+                status="response_contract_unavailable",
+                path=response_contract_path,
+                detail=reason,
+            )
+
+    _OBSERVATION_PROMPT_CACHE[cache_key] = prompt
+    return prompt
 
 
 @dataclass(slots=True)
@@ -187,6 +419,9 @@ def _resolve_model(env_name: str = "OBSERVATION_AGENT_MODEL", default_model: str
 
 
 def _resolve_visual_model() -> str:
+    preferred = llm_call.resolve_model("OBSERVATION_AGENT_VISUAL_MODEL", "")
+    if isinstance(preferred, str) and preferred.strip():
+        return preferred.strip()
     return llm_call.resolve_model("OBSERVATION_VISUAL_AGENT_MODEL", DEFAULT_OBSERVATION_VISUAL_MODEL)
 
 
@@ -851,7 +1086,7 @@ def call_observation_agent_with_retry(
     selected_retry_limit = _resolve_retry_limit() if retry_limit is None else int(retry_limit)
     selected_backoff = _resolve_retry_backoff_seconds() if retry_backoff_seconds is None else float(retry_backoff_seconds)
     classify_error = classify_error_fn or _classify_llm_error
-    selected_prompt = system_prompt or DEFAULT_OBSERVATION_SYSTEM_PROMPT
+    selected_prompt = _resolve_observation_text_system_prompt(system_prompt)
 
     attempts = selected_retry_limit + 1
     last_error: str | None = None

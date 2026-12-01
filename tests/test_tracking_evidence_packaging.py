@@ -49,6 +49,11 @@ class TestTrackingEvidencePackaging(unittest.TestCase):
             position_kind="calibrated_ground_plane",
             motion_history=[],
             detection_reference=detection_reference,
+            model_depth={
+                "value": 2.25,
+                "provenance": "yolo26s-depth",
+                "association_mode": "same_frame",
+            },
         )
 
     def _wait_for_frame_available(self, resolver: TrackingEvidenceResolver, frame_reference: str, timeout_seconds: float = 1.0) -> bool:
@@ -87,6 +92,9 @@ class TestTrackingEvidencePackaging(unittest.TestCase):
             self.assertEqual(result.envelope.pixel_bbox.x1, 100.0)
             self.assertEqual(result.envelope.pixel_center.x, 140.0)
             self.assertEqual(result.envelope.ground_position.unit, "meters")
+            self.assertIsNotNone(result.envelope.model_depth)
+            assert result.envelope.model_depth is not None
+            self.assertEqual(result.envelope.model_depth.get("provenance"), "yolo26s-depth")
             self.assertIsNone(result.envelope.tracking_confidence)
             self.assertEqual(result.envelope.tracking_claims.association_status, "accepted")
             self.assertEqual(result.envelope.tracking_claims.claimed_resolved_track_id, "track-1")

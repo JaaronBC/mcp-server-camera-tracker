@@ -471,6 +471,11 @@ def get_track_evidence_history(
                     else None
                 ),
                 "frame_reference": envelope.frame_reference,
+                "model_depth": (
+                    dict(envelope.model_depth)
+                    if isinstance(envelope.model_depth, dict)
+                    else None
+                ),
                 "source_references": list(envelope.source_evidence_refs),
                 "history_record_count": len(history_records),
                 "bounded_history": history_records,

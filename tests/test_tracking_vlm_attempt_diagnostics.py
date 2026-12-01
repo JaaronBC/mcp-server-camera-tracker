@@ -30,6 +30,20 @@ class _FakeCompletions:
         return SimpleNamespace(choices=[choice], usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
 
 
+class _CaptureCompletions:
+    def __init__(self, *, content: str) -> None:
+        self._content = content
+        self.last_kwargs: dict | None = None
+
+    async def create(self, **kwargs):
+        self.last_kwargs = dict(kwargs)
+        choice = SimpleNamespace(
+            message=SimpleNamespace(content=self._content),
+            finish_reason="stop",
+        )
+        return SimpleNamespace(choices=[choice], usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
+
+
 class _SlowCompletions:
     def __init__(self, *, sleep_seconds: float) -> None:
         self._sleep_seconds = sleep_seconds
@@ -101,6 +115,43 @@ def _read_jsonl_records(path: Path) -> list[dict]:
 
 
 class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
+    def test_response_format_passthrough_is_applied_when_configured(self) -> None:
+        capture = _CaptureCompletions(content='{"proposals":[],"uncertainty_flags":[],"supporting_evidence":[]}')
+        agent = LLMVisualTrackingAgent(
+            client=_FakeClient(capture),
+            response_format={"type": "json_object"},
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            diagnostics_path = Path(temp_dir) / "tracking_vlm_attempt_diagnostics.jsonl"
+            env = {
+                "TRACKING_VLM_ATTEMPT_DIAGNOSTICS_PATH": str(diagnostics_path),
+                "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
+            }
+            with patch.dict(os.environ, env, clear=False), patch(
+                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                return_value=_reservation("attempt-response-format"),
+            ), patch(
+                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                return_value=None,
+            ), patch(
+                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                return_value="tracking-llm-correlation-response-format",
+            ):
+                result = asyncio.run(
+                    agent.propose_associations(
+                        frame_reference=None,
+                        detections=[_make_detection("d1")],
+                        event_reasons=["possible_id_switch"],
+                        request_timeout_seconds=1.0,
+                    )
+                )
+
+        self.assertTrue(result.available)
+        self.assertIsNotNone(capture.last_kwargs)
+        assert isinstance(capture.last_kwargs, dict)
+        self.assertEqual(capture.last_kwargs.get("response_format"), {"type": "json_object"})
+
     def test_compact_minimal_json_with_empty_proposals_parses(self) -> None:
         compact_payload = '{"proposals":[],"uncertainty_flags":["no_supported_identity_association"],"supporting_evidence":[]}'
         agent = LLMVisualTrackingAgent(client=_FakeClient(_FakeCompletions(content=compact_payload)))
@@ -239,6 +290,26 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
             self.assertIsInstance(timing.get("provider_request_started_at"), float)
             self.assertIsInstance(timing.get("provider_response_completed_at"), float)
             self.assertIsNone(timing.get("provider_timeout_at"))
+            self.assertEqual(record.get("provider_attempt_count"), 1)
+            self.assertEqual(record.get("retry_count"), 0)
+            self.assertIsNone(record.get("fallback_executed"))
+            self.assertTrue(record.get("response_completion"))
+            self.assertTrue(record.get("json_parsing_success"))
+            self.assertTrue(record.get("schema_validation"))
+            evidence_validation = record.get("evidence_reference_validation")
+            self.assertIsInstance(evidence_validation, dict)
+            assert isinstance(evidence_validation, dict)
+            self.assertIsNone(evidence_validation.get("valid"))
+            self.assertFalse(record.get("provider_timeout"))
+            self.assertIsInstance(record.get("total_execution_duration_ms"), float)
+            self.assertIn("input_tokens", record)
+            self.assertIn("output_tokens", record)
+            self.assertTrue(
+                record.get("input_tokens") is None or isinstance(record.get("input_tokens"), int)
+            )
+            self.assertTrue(
+                record.get("output_tokens") is None or isinstance(record.get("output_tokens"), int)
+            )
 
     def test_timeout_emits_timing_markers_without_budget_retry_side_effects(self) -> None:
         agent = LLMVisualTrackingAgent(client=_FakeClient(_SlowCompletions(sleep_seconds=0.05)))
@@ -284,6 +355,12 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
             self.assertEqual(record["provider_outcome"], "error")
             self.assertEqual(record["parse_status"], "not_attempted")
             self.assertEqual(record["result_error_code"], "vlm_timeout")
+            self.assertFalse(record.get("response_completion"))
+            self.assertFalse(record.get("json_parsing_success"))
+            self.assertIsNone(record.get("schema_validation"))
+            self.assertTrue(record.get("provider_timeout"))
+            self.assertIsNone(record.get("input_tokens"))
+            self.assertIsNone(record.get("output_tokens"))
 
             timing = record.get("timing_markers")
             self.assertIsInstance(timing, dict)
@@ -555,6 +632,10 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 record["decision_validation_error_codes"],
                 ["decision_track_history_track_id_required"],
             )
+            evidence_validation = record.get("evidence_reference_validation")
+            self.assertIsInstance(evidence_validation, dict)
+            assert isinstance(evidence_validation, dict)
+            self.assertFalse(evidence_validation.get("performed"))
 
     def test_runtime_exception_persists_sanitized_exception_metadata(self) -> None:
         runtime_error = _RuntimeErrorWithTelemetry(

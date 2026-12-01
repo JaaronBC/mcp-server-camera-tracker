@@ -412,6 +412,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         self.assertEqual(result.envelope.identity_consistency, "consistent")
 
     def test_visual_skill_loader_disabled_by_default_uses_default_prompt(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         captured_prompt: dict[str, str] = {}
 
         async def _capture_prompt(**kwargs):
@@ -435,6 +436,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         )
 
     def test_visual_skill_loader_enabled_appends_skill_text(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         captured_prompt: dict[str, str] = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -467,6 +469,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         self.assertIn("Unique skill marker.", selected_prompt)
 
     def test_visual_skill_loader_explicit_prompt_override_takes_precedence(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         captured_prompt: dict[str, str] = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -498,6 +501,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         self.assertEqual(captured_prompt.get("value"), "OVERRIDE_VISUAL_PROMPT")
 
     def test_visual_skill_loader_missing_file_falls_back_to_default_prompt(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         captured_prompt: dict[str, str] = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -530,6 +534,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         )
 
     def test_visual_skill_loader_empty_file_falls_back_to_default_prompt(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         captured_prompt: dict[str, str] = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -563,6 +568,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         )
 
     def test_visual_skill_loader_invalid_file_falls_back_to_default_prompt(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         captured_prompt: dict[str, str] = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -596,6 +602,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         )
 
     def test_visual_skill_loader_retains_default_json_schema_instructions(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         captured_prompt: dict[str, str] = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -629,6 +636,7 @@ class TestObservationVisualVerification(unittest.TestCase):
         self.assertIn("Schema retention marker.", selected_prompt)
 
     def test_visual_skill_loader_does_not_change_provider_invocation_count(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
         call_counter = {"count": 0}
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -671,6 +679,8 @@ class TestObservationVisualVerification(unittest.TestCase):
         self.assertEqual(resolved, expected)
 
     def test_tracking_and_observation_skill_flags_are_independently_enabled(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
+        tracking_module._reset_tracking_skill_prompt_cache_for_tests()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             tracking_skill_path = temp_path / "tracking-runtime.md"
@@ -693,6 +703,112 @@ class TestObservationVisualVerification(unittest.TestCase):
 
         self.assertIn("TRACKING_SKILL_MARKER", tracking_prompt)
         self.assertIn("OBSERVATION_SKILL_MARKER", observation_prompt)
+
+    def test_observation_text_skill_disabled_uses_default_prompt(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
+        captured_prompt: dict[str, str] = {}
+
+        async def _capture_invoke(**kwargs):
+            captured_prompt["value"] = kwargs["system_prompt"]
+            return {"summary": "ok"}
+
+        with patch.dict("os.environ", {"OBSERVATION_TEXT_SKILL_ENABLED": "0"}, clear=False):
+            payload, meta = observation_module.call_observation_agent_with_retry(
+                user_payload={"track_id": "track-1"},
+                invoke_fn=_capture_invoke,
+                model="gpt-oss-120b",
+                retry_limit=0,
+            )
+
+        self.assertIsInstance(payload, dict)
+        self.assertEqual(meta.get("status"), "ok")
+        self.assertEqual(captured_prompt.get("value"), observation_module.DEFAULT_OBSERVATION_SYSTEM_PROMPT)
+
+    def test_observation_text_skill_enabled_appends_text_contract_section(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
+        captured_prompt: dict[str, str] = {}
+
+        async def _capture_invoke(**kwargs):
+            captured_prompt["value"] = kwargs["system_prompt"]
+            return {"summary": "ok"}
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            skill_path = Path(temp_dir) / "observation-response-contract.md"
+            skill_path.write_text(
+                "# Skill\n\n## Text Contract\nTEXT_CONTRACT_MARKER\n\n## Visual Contract\nVISUAL_CONTRACT_MARKER\n",
+                encoding="utf-8",
+            )
+
+            with patch.dict(
+                "os.environ",
+                {
+                    "OBSERVATION_TEXT_SKILL_ENABLED": "1",
+                    "OBSERVATION_TEXT_SKILL_PATH": str(skill_path),
+                },
+                clear=False,
+            ):
+                payload, meta = observation_module.call_observation_agent_with_retry(
+                    user_payload={"track_id": "track-1"},
+                    invoke_fn=_capture_invoke,
+                    model="gpt-oss-120b",
+                    retry_limit=0,
+                )
+
+        self.assertIsInstance(payload, dict)
+        self.assertEqual(meta.get("status"), "ok")
+        selected_prompt = captured_prompt.get("value", "")
+        self.assertIn("TEXT_CONTRACT_MARKER", selected_prompt)
+        self.assertNotIn("VISUAL_CONTRACT_MARKER", selected_prompt)
+
+    def test_observation_visual_response_contract_section_is_visual_only(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            skill_path = Path(temp_dir) / "observation-response-contract.md"
+            skill_path.write_text(
+                "# Skill\n\n## Text Contract\nTEXT_CONTRACT_MARKER\n\n## Visual Contract\nVISUAL_CONTRACT_MARKER\n",
+                encoding="utf-8",
+            )
+
+            with patch.dict(
+                "os.environ",
+                {
+                    "OBSERVATION_VISUAL_SKILL_ENABLED": "0",
+                    "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_ENABLED": "1",
+                    "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_PATH": str(skill_path),
+                },
+                clear=False,
+            ):
+                selected_prompt = observation_module._resolve_observation_visual_system_prompt()
+
+        self.assertIn("VISUAL_CONTRACT_MARKER", selected_prompt)
+        self.assertNotIn("TEXT_CONTRACT_MARKER", selected_prompt)
+
+    def test_observation_text_skill_loader_caches_file_reads(self) -> None:
+        observation_module._reset_observation_skill_prompt_cache_for_tests()
+        call_count = {"value": 0}
+
+        def _counted_load(path: Path):
+            call_count["value"] += 1
+            return "# Skill\n\n## Text Contract\nCACHE_TEXT_MARKER", None
+
+        with patch.object(
+            observation_module,
+            "_load_skill_text_with_reason",
+            side_effect=_counted_load,
+        ), patch.dict(
+            "os.environ",
+            {
+                "OBSERVATION_TEXT_SKILL_ENABLED": "1",
+                "OBSERVATION_TEXT_SKILL_PATH": "/tmp/test-observation-text-skill.md",
+            },
+            clear=False,
+        ):
+            first = observation_module._resolve_observation_text_system_prompt()
+            second = observation_module._resolve_observation_text_system_prompt()
+
+        self.assertEqual(call_count["value"], 1)
+        self.assertEqual(first, second)
+        self.assertEqual(first.count("CACHE_TEXT_MARKER"), 1)
 
     def test_follow_up_issue_visual_content_inspected_non_boolean_is_coerced(self) -> None:
         """Follow-up issue: non-boolean visual_content_inspected is currently coerced by runtime parsing."""

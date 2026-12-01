@@ -34,6 +34,11 @@ def _valid_envelope_payload(*, message_id: str, frame_reference: str, detection_
         "pixel_bbox": {"x1": 10.0, "y1": 20.0, "x2": 30.0, "y2": 40.0},
         "pixel_center": {"x": 20.0, "y": 40.0},
         "relative_depth": 0.3,
+        "model_depth": {
+            "value": 2.4,
+            "provenance": "yolo26s-depth",
+            "association_mode": "same_frame",
+        },
         "ground_position": {"x": 1.0, "z": 2.0, "unit": "meters"},
         "tracking_confidence": None,
         "quality_flags": ["position_kind:calibrated_ground_plane"],
@@ -430,6 +435,7 @@ class TestObservationMcpEvidenceTools(unittest.TestCase):
         self.assertEqual(result["message_count"], 1)
         self.assertLessEqual(result["work"]["scanned_records"], 10)
         self.assertEqual(len(result["messages"][0]["bounded_history"]), 1)
+        self.assertEqual(result["messages"][0]["model_depth"]["provenance"], "yolo26s-depth")
 
     def test_get_track_evidence_history_invalid_and_missing_track(self) -> None:
         invalid = observation_track_evidence_history_tools.get_track_evidence_history("   ")

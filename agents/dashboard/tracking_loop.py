@@ -11,6 +11,7 @@ import cv2
 from ultralytics import YOLO
 from ultralytics.utils.plotting import Annotator, colors
 
+from agents.contracts import BoundingBox, DetectionCandidate
 from agents.dashboard.config import CAPTURES_DIR
 from agents.tracking.calibration import GroundPlaneCalibration, load_ground_plane_calibration
 from agents.coordinator import AgentCoordinator
@@ -24,6 +25,7 @@ from agents.tracking.evidence_packaging import TrackingEvidencePackager
 from agents.tracking.estimate_proposals import TrackingEstimateProposalEngine
 from agents.tracking.evidence_store import TrackingEvidenceStore
 from agents.tracking.frame_transformer import build_tracking_frame_outputs
+from agents.tracking.model_depth_runtime import ModelDepthRuntime
 from agents.tracking.observation_feedback import TrackingObservationFeedbackConsumer
 from agents.tracking.runtime_support import (
     apply_tracking_agent_metric_update_to_state,
@@ -55,6 +57,12 @@ from .config import (
     LATEST_TRACKING_DECISION_REQUEST_INDEX_PATH,
     LATEST_TRACKING_DECISION_RESULT_INDEX_PATH,
     TRACKING_DECISION_IPC_MAX_RESULTS_PER_POLL,
+    TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED,
+    TRACKING_EXPERIMENTAL_MAX_CONCURRENT_INVESTIGATIONS,
+    TRACKING_EXPERIMENTAL_QUEUE_CAPACITY,
+    TRACKING_EXPERIMENTAL_QUEUE_TTL_SECONDS,
+    TRACKING_EXPERIMENTAL_MAX_NONTERMINAL_INVESTIGATIONS,
+    TRACKING_EXPERIMENTAL_MAX_FOLLOW_UP_PENDING,
     MAX_GROUND_X,
     MAX_GROUND_Z,
     TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
@@ -76,6 +84,14 @@ from .config import (
     LATEST_TRACKING_IDENTITY_REASSOCIATION_INTENTS_PATH,
     LATEST_TRACKING_IDENTITY_REASSOCIATION_ACK_LEDGER_PATH,
     TRACKING_STABLE_IDENTITY_VISUALIZATION_ENABLED,
+    TRACKING_MODEL_DEPTH_ENABLED,
+    TRACKING_MODEL_DEPTH_TARGET_HZ,
+    TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS,
+    TRACKING_MODEL_DEPTH_SAMPLE_MARGIN_RATIO,
+    TRACKING_MODEL_DEPTH_MODEL_PATH,
+    TRACKING_MODEL_DEPTH_DEVICE,
+    TRACKING_MODEL_DEPTH_MIN_FINITE_RATIO,
+    TRACKING_MODEL_DEPTH_MIN_POSITIVE_RATIO,
 )
 from .state import SharedDashboardState
 
@@ -84,6 +100,9 @@ FOLLOW_UP_INVESTIGATION_PREFIX = "followup_investigation_id:"
 FOLLOW_UP_REQUEST_PREFIX = "followup_request_id:"
 FOLLOW_UP_RESULT_KEY_PREFIX = "followup_result_key:"
 FOLLOW_UP_RESULT_STATUS_PREFIX = "followup_result_status:"
+RUNTIME_INVESTIGATION_ID_PREFIX = "runtime_investigation_id:"
+EVIDENCE_SNAPSHOT_VERSION_PREFIX = "evidence_snapshot_version:"
+INVESTIGATION_GROUP_KEY_PREFIX = "investigation_group_key:"
 UNSUCCESSFUL_DECISION_RESULT_STATUSES = {
     "timeout",
     "unavailable",
@@ -94,6 +113,26 @@ UNSUCCESSFUL_DECISION_RESULT_STATUSES = {
     "rejected",
 }
 FOLLOW_UP_TIMEOUT_GRACE_SECONDS = max(5.0, float(TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS) * 2.0)
+TRACKING_INVESTIGATION_STATE_QUEUED = "queued"
+TRACKING_INVESTIGATION_STATE_ACTIVE_INFERENCE = "active_inference"
+TRACKING_INVESTIGATION_STATE_AWAITING_EVIDENCE = "awaiting_evidence"
+TRACKING_INVESTIGATION_STATE_FOLLOW_UP_PENDING = "follow_up_pending"
+TRACKING_INVESTIGATION_STATE_COMPLETED = "completed"
+TRACKING_INVESTIGATION_STATE_REJECTED = "rejected"
+TRACKING_INVESTIGATION_STATE_INCONCLUSIVE = "inconclusive"
+TRACKING_INVESTIGATION_STATE_EXPIRED = "expired"
+TRACKING_INVESTIGATION_STATE_SUPERSEDED = "superseded"
+TRACKING_INVESTIGATION_STATE_CANCELLED = "cancelled"
+TRACKING_INVESTIGATION_STATE_DROPPED_QUEUE_CAPACITY = "dropped_queue_capacity"
+TRACKING_INVESTIGATION_TERMINAL_DISPOSITIONS = {
+    TRACKING_INVESTIGATION_STATE_COMPLETED,
+    TRACKING_INVESTIGATION_STATE_REJECTED,
+    TRACKING_INVESTIGATION_STATE_INCONCLUSIVE,
+    TRACKING_INVESTIGATION_STATE_EXPIRED,
+    TRACKING_INVESTIGATION_STATE_SUPERSEDED,
+    TRACKING_INVESTIGATION_STATE_CANCELLED,
+    TRACKING_INVESTIGATION_STATE_DROPPED_QUEUE_CAPACITY,
+}
 
 
 def _nonempty_str(value: Any) -> str | None:
@@ -353,9 +392,7 @@ def _enforce_investigation_follow_up_timeout_locked(
         if result_status is None:
             timeout_reason = "mcp_result_timeout"
 
-        investigation_state["terminal"] = True
-        investigation_state["follow_up_completed"] = True
-        investigation_state["final_decision"] = _build_inconclusive_follow_up_decision(
+        timeout_decision = _build_inconclusive_follow_up_decision(
             investigation_id=_nonempty_str(investigation_id) or str(investigation_id),
             reason=timeout_reason,
             correlation_id=_nonempty_str(investigation_state.get("correlation_id")),
@@ -377,7 +414,13 @@ def _enforce_investigation_follow_up_timeout_locked(
                 else None
             ),
         )
-        investigation_state["updated_at"] = now
+        _transition_investigation_terminal_locked(
+            investigation_state,
+            disposition=TRACKING_INVESTIGATION_STATE_EXPIRED,
+            now=now,
+            final_decision=timeout_decision,
+            reason=timeout_reason,
+        )
 
 
 def _active_nonterminal_investigation_locked(state: SharedDashboardState) -> tuple[str | None, dict[str, Any] | None]:
@@ -391,6 +434,484 @@ def _active_nonterminal_investigation_locked(state: SharedDashboardState) -> tup
         if selected_id is not None:
             return selected_id, investigation_state
     return None, None
+
+
+def _set_investigation_lifecycle_locked(
+    investigation_state: dict[str, Any],
+    *,
+    lifecycle_state: str,
+    now: float,
+    reason: str | None = None,
+) -> None:
+    investigation_state["lifecycle_state"] = lifecycle_state
+    investigation_state["lifecycle_updated_at"] = float(now)
+    if isinstance(reason, str) and reason:
+        investigation_state["lifecycle_reason"] = reason
+
+
+def _transition_investigation_terminal_locked(
+    investigation_state: dict[str, Any],
+    *,
+    disposition: str,
+    now: float,
+    final_decision: dict[str, Any] | None = None,
+    reason: str | None = None,
+) -> bool:
+    if bool(investigation_state.get("terminal", False)):
+        return False
+
+    if disposition not in TRACKING_INVESTIGATION_TERMINAL_DISPOSITIONS:
+        disposition = TRACKING_INVESTIGATION_STATE_REJECTED
+
+    investigation_state["terminal"] = True
+    investigation_state["terminal_disposition"] = disposition
+    investigation_state["follow_up_completed"] = True
+    _set_investigation_lifecycle_locked(
+        investigation_state,
+        lifecycle_state=disposition,
+        now=now,
+        reason=reason,
+    )
+    if isinstance(final_decision, dict):
+        investigation_state["final_decision"] = dict(final_decision)
+    investigation_state["updated_at"] = float(now)
+    return True
+
+
+def _count_nonterminal_investigations_locked(state: SharedDashboardState) -> int:
+    count = 0
+    for investigation_state in state.tracking_decision_investigations.values():
+        if not isinstance(investigation_state, dict):
+            continue
+        if bool(investigation_state.get("terminal", False)):
+            continue
+        count += 1
+    return count
+
+
+def _count_pending_follow_ups_locked(state: SharedDashboardState) -> int:
+    count = 0
+    for investigation_state in state.tracking_decision_investigations.values():
+        if not isinstance(investigation_state, dict):
+            continue
+        if bool(investigation_state.get("terminal", False)):
+            continue
+        if bool(investigation_state.get("follow_up_submit_pending", False)):
+            count += 1
+            continue
+        result_status = _nonempty_str(investigation_state.get("result_status"))
+        if result_status is not None and not bool(investigation_state.get("follow_up_submitted", False)):
+            count += 1
+    return count
+
+
+def _extract_follow_up_owned_track_ids(follow_up_context: dict[str, Any] | None) -> set[str]:
+    track_ids: set[str] = set()
+    if not isinstance(follow_up_context, dict):
+        return track_ids
+
+    initial_decision = follow_up_context.get("initial_decision")
+    if isinstance(initial_decision, dict):
+        tool_requests = initial_decision.get("tool_requests")
+        first_request = tool_requests[0] if isinstance(tool_requests, list) and tool_requests else None
+        if isinstance(first_request, dict):
+            arguments = first_request.get("arguments")
+            if isinstance(arguments, dict):
+                track_id = _nonempty_str(arguments.get("track_id"))
+                if track_id is not None:
+                    track_ids.add(track_id)
+
+    mcp_result = follow_up_context.get("mcp_result")
+    if isinstance(mcp_result, dict):
+        messages = mcp_result.get("messages")
+        if isinstance(messages, list):
+            for item in messages:
+                if not isinstance(item, dict):
+                    continue
+                track_id = _nonempty_str(item.get("track_id"))
+                if track_id is not None:
+                    track_ids.add(track_id)
+
+    return track_ids
+
+
+def _extract_runtime_scheduler_metadata_from_observation(observation: Any) -> dict[str, str | None]:
+    uncertainties = getattr(observation, "uncertainties", None)
+    if not isinstance(uncertainties, list):
+        uncertainties = []
+
+    runtime_investigation_id = None
+    evidence_snapshot_version = None
+    investigation_group_key = None
+
+    for item in uncertainties:
+        if not isinstance(item, str):
+            continue
+        if item.startswith(RUNTIME_INVESTIGATION_ID_PREFIX):
+            runtime_investigation_id = _nonempty_str(item[len(RUNTIME_INVESTIGATION_ID_PREFIX):])
+        elif item.startswith(EVIDENCE_SNAPSHOT_VERSION_PREFIX):
+            evidence_snapshot_version = _nonempty_str(item[len(EVIDENCE_SNAPSHOT_VERSION_PREFIX):])
+        elif item.startswith(INVESTIGATION_GROUP_KEY_PREFIX):
+            investigation_group_key = _nonempty_str(item[len(INVESTIGATION_GROUP_KEY_PREFIX):])
+
+    return {
+        "runtime_investigation_id": runtime_investigation_id,
+        "evidence_snapshot_version": evidence_snapshot_version,
+        "investigation_group_key": investigation_group_key,
+    }
+
+
+def _extract_tracking_candidate_track_ids(tracking_candidates: list[Any]) -> set[str]:
+    track_ids: set[str] = set()
+    for candidate in tracking_candidates:
+        candidate_track_id = _nonempty_str(getattr(candidate, "yolo_track_id", None))
+        if candidate_track_id is not None:
+            track_ids.add(candidate_track_id)
+    return track_ids
+
+
+def _extract_association_candidate_ids_from_observation(observation: Any) -> set[str]:
+    candidate_ids: set[str] = set()
+    updates = getattr(observation, "updates", None)
+    if isinstance(updates, list):
+        for update in updates:
+            resolved_track_id = _nonempty_str(getattr(update, "resolved_track_id", None))
+            if resolved_track_id is not None:
+                candidate_ids.add(resolved_track_id)
+            for value in getattr(update, "uncertainties", []):
+                if isinstance(value, str) and value.startswith("vlm_association_candidate:"):
+                    extracted = _nonempty_str(value.split(":", 1)[1] if ":" in value else None)
+                    if extracted is not None:
+                        candidate_ids.add(extracted)
+    return candidate_ids
+
+
+def _scheduler_entries_compatible(entry_a: dict[str, Any], entry_b: dict[str, Any]) -> bool:
+    track_ids_a = set(entry_a.get("track_ids", []))
+    track_ids_b = set(entry_b.get("track_ids", []))
+    if track_ids_a.intersection(track_ids_b):
+        return False
+    association_ids_a = set(entry_a.get("association_candidate_ids", []))
+    association_ids_b = set(entry_b.get("association_candidate_ids", []))
+    if association_ids_a.intersection(association_ids_b):
+        return False
+    return True
+
+
+def _scheduler_drop_expired_queue_entries_locked(state: SharedDashboardState, now: float) -> None:
+    if not isinstance(state.tracking_scheduler_queue, list):
+        state.tracking_scheduler_queue = []
+    next_queue: list[dict[str, Any]] = []
+    ttl = max(0.1, float(state.tracking_scheduler_queue_ttl_seconds))
+    for entry in state.tracking_scheduler_queue:
+        if not isinstance(entry, dict):
+            continue
+        created_at = entry.get("created_at")
+        if not isinstance(created_at, (int, float)):
+            state.tracking_scheduler_accounting["expired"] += 1
+            continue
+        if (float(now) - float(created_at)) > ttl:
+            state.tracking_scheduler_accounting["expired"] += 1
+            continue
+        next_queue.append(entry)
+    state.tracking_scheduler_queue = next_queue
+
+
+def _scheduler_mark_observation_completed_locked(
+    state: SharedDashboardState,
+    *,
+    observation: Any,
+    now: float,
+) -> None:
+    metadata = _extract_runtime_scheduler_metadata_from_observation(observation)
+    runtime_investigation_id = _nonempty_str(metadata.get("runtime_investigation_id"))
+    matched_entry: dict[str, Any] | None = None
+
+    if runtime_investigation_id is not None:
+        candidate = state.tracking_scheduler_active.get(runtime_investigation_id)
+        if isinstance(candidate, dict):
+            matched_entry = candidate
+    else:
+        decision_payload = getattr(observation, "decision", None)
+        decision_investigation_id = (
+            _nonempty_str(decision_payload.get("investigation_id"))
+            if isinstance(decision_payload, dict)
+            else None
+        )
+        if decision_investigation_id is not None:
+            for entry in state.tracking_scheduler_active.values():
+                if not isinstance(entry, dict):
+                    continue
+                if _nonempty_str(entry.get("decision_investigation_id")) == decision_investigation_id:
+                    matched_entry = entry
+                    runtime_investigation_id = _nonempty_str(entry.get("runtime_investigation_id"))
+                    break
+
+    if not isinstance(matched_entry, dict) or runtime_investigation_id is None:
+        state.tracking_scheduler_accounting["rejected_late"] += 1
+        return
+
+    expected_snapshot_version = _nonempty_str(matched_entry.get("evidence_snapshot_version"))
+    observed_snapshot_version = _nonempty_str(metadata.get("evidence_snapshot_version"))
+    if (
+        expected_snapshot_version is not None
+        and observed_snapshot_version is not None
+        and expected_snapshot_version != observed_snapshot_version
+    ):
+        state.tracking_scheduler_active.pop(runtime_investigation_id, None)
+        state.tracking_scheduler_accounting["rejected_snapshot_mismatch"] += 1
+        state.tracking_scheduler_last_summary = {
+            "event": "rejected_snapshot_mismatch",
+            "runtime_investigation_id": runtime_investigation_id,
+            "expected_snapshot_version": expected_snapshot_version,
+            "observed_snapshot_version": observed_snapshot_version,
+            "completed_at": now,
+        }
+        return
+
+    state.tracking_scheduler_active.pop(runtime_investigation_id, None)
+    uncertainties = list(getattr(observation, "uncertainties", []) or [])
+    has_provider_error = any(isinstance(item, str) and item.startswith("vlm_") for item in uncertainties)
+    decision_payload = getattr(observation, "decision", None)
+    decision_action = (
+        _nonempty_str(decision_payload.get("action"))
+        if isinstance(decision_payload, dict)
+        else None
+    )
+
+    if has_provider_error:
+        state.tracking_scheduler_accounting["rejected"] += 1
+        terminal_state = TRACKING_INVESTIGATION_STATE_REJECTED
+    elif decision_action == "inconclusive":
+        state.tracking_scheduler_accounting["inconclusive"] += 1
+        terminal_state = TRACKING_INVESTIGATION_STATE_INCONCLUSIVE
+    else:
+        state.tracking_scheduler_accounting["completed"] += 1
+        terminal_state = TRACKING_INVESTIGATION_STATE_COMPLETED
+
+    state.tracking_scheduler_last_summary = {
+        "event": terminal_state,
+        "runtime_investigation_id": runtime_investigation_id,
+        "completed_at": now,
+    }
+
+
+def _scheduler_enqueue_or_coalesce_locked(
+    state: SharedDashboardState,
+    *,
+    now: float,
+    frame: Any,
+    tracking_candidates,
+    event_reasons: list[str],
+    evidence_snapshot_version: int | None = None,
+    follow_up_context: dict[str, Any] | None = None,
+    prioritize_follow_up: bool = False,
+) -> None:
+    _scheduler_drop_expired_queue_entries_locked(state, now)
+
+    track_ids = _extract_tracking_candidate_track_ids(tracking_candidates)
+    track_ids.update(_extract_follow_up_owned_track_ids(follow_up_context))
+    association_candidate_ids = set(track_ids)
+    if not track_ids:
+        return
+
+    nonterminal_cap = max(1, int(state.tracking_scheduler_max_nonterminal_investigations))
+    current_nonterminal = len(state.tracking_scheduler_queue) + len(state.tracking_scheduler_active)
+    if current_nonterminal >= nonterminal_cap:
+        state.tracking_scheduler_accounting["dropped_overflow"] += 1
+        state.tracking_scheduler_last_summary = {
+            "event": TRACKING_INVESTIGATION_STATE_DROPPED_QUEUE_CAPACITY,
+            "at": now,
+            "reason": "max_nonterminal_investigations_reached",
+        }
+        return
+
+    state.tracking_scheduler_last_seq += 1
+    follow_up_investigation_id = (
+        _nonempty_str(follow_up_context.get("investigation_id"))
+        if isinstance(follow_up_context, dict)
+        else None
+    )
+    queue_entry: dict[str, Any] = {
+        "seq": int(state.tracking_scheduler_last_seq),
+        "created_at": float(now),
+        "updated_at": float(now),
+        "frame": frame,
+        "detections": list(tracking_candidates),
+        "event_reasons": list(event_reasons),
+        "track_ids": sorted(track_ids),
+        "association_candidate_ids": sorted(association_candidate_ids),
+        "runtime_investigation_id": f"runtime_sched_{int(state.tracking_scheduler_last_seq)}",
+        "investigation_group_key": "|".join(sorted(track_ids)),
+        "evidence_snapshot_version": (
+            str(evidence_snapshot_version)
+            if isinstance(evidence_snapshot_version, int)
+            else None
+        ),
+        "decision_investigation_id": follow_up_investigation_id,
+        "follow_up_context": (dict(follow_up_context) if isinstance(follow_up_context, dict) else None),
+        "is_follow_up": bool(prioritize_follow_up or isinstance(follow_up_context, dict)),
+        "lifecycle_state": TRACKING_INVESTIGATION_STATE_QUEUED,
+    }
+
+    for existing in state.tracking_scheduler_queue:
+        if not isinstance(existing, dict):
+            continue
+        if (
+            follow_up_investigation_id is not None
+            and _nonempty_str(existing.get("decision_investigation_id")) == follow_up_investigation_id
+        ):
+            existing.update(
+                {
+                    "updated_at": float(now),
+                    "frame": frame,
+                    "detections": list(tracking_candidates),
+                    "event_reasons": list(dict.fromkeys([*(existing.get("event_reasons", []) or []), *event_reasons])),
+                    "track_ids": sorted(track_ids),
+                    "association_candidate_ids": sorted(association_candidate_ids),
+                    "investigation_group_key": "|".join(sorted(track_ids)),
+                    "evidence_snapshot_version": (
+                        str(evidence_snapshot_version)
+                        if isinstance(evidence_snapshot_version, int)
+                        else existing.get("evidence_snapshot_version")
+                    ),
+                    "follow_up_context": (dict(follow_up_context) if isinstance(follow_up_context, dict) else existing.get("follow_up_context")),
+                    "is_follow_up": True,
+                }
+            )
+            state.tracking_scheduler_accounting["superseded"] += 1
+            return
+        existing_track_ids = set(existing.get("track_ids", []))
+        existing_association_ids = set(existing.get("association_candidate_ids", []))
+        if existing_track_ids.intersection(track_ids) or existing_association_ids.intersection(association_candidate_ids):
+            merged_track_ids = existing_track_ids.union(track_ids)
+            merged_association_ids = existing_association_ids.union(association_candidate_ids)
+            merged_reasons = list(dict.fromkeys([*(existing.get("event_reasons", []) or []), *event_reasons]))
+            existing.update(
+                {
+                    "updated_at": float(now),
+                    "frame": frame,
+                    "detections": list(tracking_candidates),
+                    "event_reasons": merged_reasons,
+                    "track_ids": sorted(merged_track_ids),
+                    "association_candidate_ids": sorted(merged_association_ids),
+                    "investigation_group_key": "|".join(sorted(merged_track_ids)),
+                    "evidence_snapshot_version": (
+                        str(evidence_snapshot_version)
+                        if isinstance(evidence_snapshot_version, int)
+                        else existing.get("evidence_snapshot_version")
+                    ),
+                }
+            )
+            state.tracking_scheduler_accounting["coalesced"] += 1
+            return
+
+    queue_capacity = max(1, int(state.tracking_scheduler_queue_capacity))
+    while len(state.tracking_scheduler_queue) >= queue_capacity:
+        dropped = state.tracking_scheduler_queue.pop(0)
+        state.tracking_scheduler_accounting["dropped_overflow"] += 1
+        if isinstance(dropped, dict):
+            dropped["lifecycle_state"] = TRACKING_INVESTIGATION_STATE_DROPPED_QUEUE_CAPACITY
+
+    state.tracking_scheduler_queue.append(queue_entry)
+    state.tracking_scheduler_accounting["queued"] += 1
+
+
+def _scheduler_dispatch_locked(
+    state: SharedDashboardState,
+    *,
+    tracking_runtime: AsyncVisualTrackingRuntime,
+    now: float,
+) -> int:
+    _scheduler_drop_expired_queue_entries_locked(state, now)
+    max_concurrent = max(1, min(4, int(state.tracking_scheduler_max_concurrent_investigations)))
+    dispatched_count = 0
+    active_count = int(getattr(tracking_runtime, "active_request_count", lambda: 0)())
+
+    if active_count >= max_concurrent:
+        return 0
+
+    pending_queue = [entry for entry in state.tracking_scheduler_queue if isinstance(entry, dict)]
+    retained_queue: list[dict[str, Any]] = []
+    active_entries = [entry for entry in state.tracking_scheduler_active.values() if isinstance(entry, dict)]
+    follow_up_max_streak = max(1, int(getattr(state, "tracking_scheduler_follow_up_max_streak", 2)))
+
+    while active_count < max_concurrent and pending_queue:
+        compatible_follow_up_indices: list[int] = []
+        compatible_normal_indices: list[int] = []
+
+        for index, entry in enumerate(pending_queue):
+            is_compatible = True
+            for active_entry in active_entries:
+                if not _scheduler_entries_compatible(entry, active_entry):
+                    is_compatible = False
+                    break
+            if not is_compatible:
+                continue
+            if bool(entry.get("is_follow_up", False)):
+                compatible_follow_up_indices.append(index)
+            else:
+                compatible_normal_indices.append(index)
+
+        selected_index: int | None = None
+        if compatible_follow_up_indices and compatible_normal_indices:
+            if int(getattr(state, "tracking_scheduler_follow_up_streak", 0)) >= follow_up_max_streak:
+                selected_index = compatible_normal_indices[0]
+            else:
+                selected_index = compatible_follow_up_indices[0]
+        elif compatible_follow_up_indices:
+            selected_index = compatible_follow_up_indices[0]
+        elif compatible_normal_indices:
+            selected_index = compatible_normal_indices[0]
+
+        if selected_index is None:
+            for entry in pending_queue:
+                retained_queue.append(entry)
+                state.tracking_scheduler_accounting["rejected_conflict"] += 1
+            pending_queue = []
+            break
+
+        entry = pending_queue.pop(selected_index)
+        metadata = {
+            "runtime_investigation_id": entry.get("runtime_investigation_id"),
+            "evidence_snapshot_version": entry.get("evidence_snapshot_version"),
+            "investigation_group_key": entry.get("investigation_group_key"),
+        }
+        follow_up_context = entry.get("follow_up_context") if isinstance(entry.get("follow_up_context"), dict) else None
+        did_submit = submit_tracking_runtime_candidates(
+            runtime=tracking_runtime,
+            now=now,
+            frame=entry.get("frame"),
+            detections=entry.get("detections") or [],
+            event_reasons=entry.get("event_reasons") or ["periodic_visual_continuity_check"],
+            follow_up_context=follow_up_context,
+            submission_metadata=metadata,
+            encode_frame=encode_frame_as_data_url,
+            request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
+        )
+        if not did_submit:
+            retained_queue.append(entry)
+            continue
+
+        runtime_investigation_id = _nonempty_str(entry.get("runtime_investigation_id"))
+        if runtime_investigation_id is not None:
+            active_entry = dict(entry)
+            active_entry["lifecycle_state"] = TRACKING_INVESTIGATION_STATE_ACTIVE_INFERENCE
+            active_entry["dispatched_at"] = float(now)
+            state.tracking_scheduler_active[runtime_investigation_id] = active_entry
+            active_entries.append(active_entry)
+        state.tracking_scheduler_accounting["dispatched"] += 1
+        dispatched_count += 1
+        active_count += 1
+
+        if bool(entry.get("is_follow_up", False)):
+            state.tracking_scheduler_follow_up_streak = int(getattr(state, "tracking_scheduler_follow_up_streak", 0)) + 1
+        else:
+            state.tracking_scheduler_follow_up_streak = 0
+
+    retained_queue.extend(pending_queue)
+    state.tracking_scheduler_queue = retained_queue
+    return dispatched_count
 
 
 def resolve_model_path() -> str:
@@ -457,10 +978,20 @@ def _apply_tracking_agent_runtime_cycle(
 ) -> object | None:
     did_submit = False
     suppress_generic_submit_for_cycle = False
+    scheduler_dispatched = 0
+    with state.lock:
+        scheduler_enabled = bool(state.tracking_scheduler_enabled)
     with state.lock:
         track_trails_snapshot = dict(state.track_trails)
     tracking_agent_observation = tracking_runtime.poll_latest_observation()
     if tracking_agent_observation is not None:
+        if scheduler_enabled:
+            with state.lock:
+                _scheduler_mark_observation_completed_locked(
+                    state,
+                    observation=tracking_agent_observation,
+                    now=now,
+                )
         follow_up_terminalization_blocked = False
         follow_up_meta = _extract_follow_up_metadata_from_observation(tracking_agent_observation)
         follow_up_investigation_id = _nonempty_str(follow_up_meta.get("investigation_id"))
@@ -655,11 +1186,20 @@ def _apply_tracking_agent_runtime_cycle(
                     else:
                         final_decision_payload = validated_terminal_decision
 
-                    investigation_state["terminal"] = True
-                    investigation_state["follow_up_completed"] = True
-                    investigation_state["follow_up_submitted"] = True
-                    investigation_state["final_decision"] = final_decision_payload
-                    investigation_state["updated_at"] = now
+                    disposition = (
+                        TRACKING_INVESTIGATION_STATE_INCONCLUSIVE
+                        if _nonempty_str(final_decision_payload.get("action")) == "inconclusive"
+                        else TRACKING_INVESTIGATION_STATE_COMPLETED
+                    )
+                    transitioned = _transition_investigation_terminal_locked(
+                        investigation_state,
+                        disposition=disposition,
+                        now=now,
+                        final_decision=final_decision_payload,
+                        reason="follow_up_terminal_decision",
+                    )
+                    if transitioned:
+                        investigation_state["follow_up_submitted"] = True
 
         apply_tracking_agent_metric_update_to_state(
             state=state,
@@ -680,32 +1220,129 @@ def _apply_tracking_agent_runtime_cycle(
             now=now,
         )
 
+    if scheduler_enabled:
+        with state.lock:
+            snapshot_version = state.latest_tracking_identity_snapshot_source_version
+            if isinstance(snapshot_version, int):
+                state.tracking_scheduler_last_summary = {
+                    "snapshot_version": snapshot_version,
+                    "updated_at": now,
+                }
+
     if isinstance(pending_follow_up_context, dict):
-        did_submit = submit_tracking_runtime_candidates(
-            runtime=tracking_runtime,
-            now=now,
-            frame=frame,
-            detections=tracking_candidates,
-            event_reasons=["tracking_decision_follow_up"],
-            follow_up_context=pending_follow_up_context,
-            encode_frame=encode_frame_as_data_url,
-            request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
-        )
-        if did_submit and pending_investigation_id is not None:
+        if scheduler_enabled:
             with state.lock:
-                investigation_state = state.tracking_decision_investigations.get(pending_investigation_id)
-                if isinstance(investigation_state, dict):
-                    investigation_state["follow_up_submitted"] = True
-                    investigation_state["follow_up_submit_pending"] = False
-                    investigation_state["iterations"] = int(investigation_state.get("iterations", 1)) + 1
-                    result_key = _nonempty_str(investigation_state.get("result_key"))
-                    if result_key is not None:
-                        state.tracking_decision_followup_result_keys.add(result_key)
-                    investigation_state["updated_at"] = now
-    elif active_investigation_id is not None and isinstance(active_investigation_state, dict):
+                pending_follow_up_count = _count_pending_follow_ups_locked(state)
+                if pending_follow_up_count >= int(state.tracking_scheduler_max_follow_up_pending):
+                    if pending_investigation_id is not None:
+                        active_state = state.tracking_decision_investigations.get(pending_investigation_id)
+                        if isinstance(active_state, dict):
+                            rejected_decision = _build_inconclusive_follow_up_decision(
+                                investigation_id=_nonempty_str(pending_investigation_id) or str(pending_investigation_id),
+                                reason="follow_up_pending_limit_exceeded",
+                                correlation_id=_nonempty_str(active_state.get("correlation_id")),
+                                request_id=_nonempty_str(active_state.get("request_id")),
+                                result_key=_nonempty_str(active_state.get("result_key")),
+                                initial_decision=(
+                                    dict(active_state.get("initial_decision"))
+                                    if isinstance(active_state.get("initial_decision"), dict)
+                                    else None
+                                ),
+                                evidence_references=(
+                                    dict(active_state.get("evidence_references"))
+                                    if isinstance(active_state.get("evidence_references"), dict)
+                                    else None
+                                ),
+                                result_payload=(
+                                    dict(active_state.get("result_payload"))
+                                    if isinstance(active_state.get("result_payload"), dict)
+                                    else None
+                                ),
+                            )
+                            _transition_investigation_terminal_locked(
+                                active_state,
+                                disposition=TRACKING_INVESTIGATION_STATE_REJECTED,
+                                now=now,
+                                final_decision=rejected_decision,
+                                reason="follow_up_pending_limit_exceeded",
+                            )
+                else:
+                    snapshot_version = state.latest_tracking_identity_snapshot_source_version
+                    _scheduler_enqueue_or_coalesce_locked(
+                        state,
+                        now=now,
+                        frame=frame,
+                        tracking_candidates=tracking_candidates,
+                        event_reasons=["tracking_decision_follow_up"],
+                        evidence_snapshot_version=(snapshot_version if isinstance(snapshot_version, int) else None),
+                        follow_up_context=pending_follow_up_context,
+                        prioritize_follow_up=True,
+                    )
+                    scheduler_dispatched += _scheduler_dispatch_locked(
+                        state,
+                        tracking_runtime=tracking_runtime,
+                        now=now,
+                    )
+                    did_submit = scheduler_dispatched > 0
+                    if did_submit and pending_investigation_id is not None:
+                        investigation_state = state.tracking_decision_investigations.get(pending_investigation_id)
+                        if isinstance(investigation_state, dict):
+                            investigation_state["follow_up_submitted"] = True
+                            investigation_state["follow_up_submit_pending"] = False
+                            investigation_state["iterations"] = int(investigation_state.get("iterations", 1)) + 1
+                            result_key = _nonempty_str(investigation_state.get("result_key"))
+                            if result_key is not None:
+                                state.tracking_decision_followup_result_keys.add(result_key)
+                            _set_investigation_lifecycle_locked(
+                                investigation_state,
+                                lifecycle_state=TRACKING_INVESTIGATION_STATE_ACTIVE_INFERENCE,
+                                now=now,
+                                reason="follow_up_dispatched",
+                            )
+                            investigation_state["updated_at"] = now
+        else:
+            did_submit = submit_tracking_runtime_candidates(
+                runtime=tracking_runtime,
+                now=now,
+                frame=frame,
+                detections=tracking_candidates,
+                event_reasons=["tracking_decision_follow_up"],
+                follow_up_context=pending_follow_up_context,
+                encode_frame=encode_frame_as_data_url,
+                request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
+            )
+            if did_submit and pending_investigation_id is not None:
+                with state.lock:
+                    investigation_state = state.tracking_decision_investigations.get(pending_investigation_id)
+                    if isinstance(investigation_state, dict):
+                        investigation_state["follow_up_submitted"] = True
+                        investigation_state["follow_up_submit_pending"] = False
+                        investigation_state["iterations"] = int(investigation_state.get("iterations", 1)) + 1
+                        result_key = _nonempty_str(investigation_state.get("result_key"))
+                        if result_key is not None:
+                            state.tracking_decision_followup_result_keys.add(result_key)
+                        investigation_state["updated_at"] = now
+    elif active_investigation_id is not None and isinstance(active_investigation_state, dict) and not scheduler_enabled:
         did_submit = False
     elif suppress_generic_submit_for_cycle:
         did_submit = False
+    elif scheduler_enabled:
+        with state.lock:
+            snapshot_version = state.latest_tracking_identity_snapshot_source_version
+            _scheduler_enqueue_or_coalesce_locked(
+                state,
+                now=now,
+                frame=frame,
+                tracking_candidates=tracking_candidates,
+                event_reasons=selected_event_reasons,
+                evidence_snapshot_version=(snapshot_version if isinstance(snapshot_version, int) else None),
+            )
+            scheduler_dispatched = _scheduler_dispatch_locked(
+                state,
+                tracking_runtime=tracking_runtime,
+                now=now,
+            )
+        did_submit = scheduler_dispatched > 0
     else:
         did_submit = submit_tracking_runtime_candidates(
             runtime=tracking_runtime,
@@ -718,7 +1355,7 @@ def _apply_tracking_agent_runtime_cycle(
         )
     if did_submit:
         with state.lock:
-            state.tracking_agent_submissions += 1
+            state.tracking_agent_submissions += max(1, scheduler_dispatched)
 
     return tracking_agent_observation
 
@@ -739,15 +1376,15 @@ def _publish_tracking_outputs(
 ) -> None:
     if stable_identity_visualization_enabled:
         annotated = result.plot(labels=False)
+        _apply_stable_identity_webcam_overlays(
+            frame=annotated,
+            tracking_candidates=tracking_candidates,
+            stable_identity_visualization_enabled=stable_identity_visualization_enabled,
+            display_identity_by_track=display_identity_by_track,
+            result_names=getattr(result, "names", None),
+        )
     else:
         annotated = result.plot()
-    _apply_stable_identity_webcam_overlays(
-        frame=annotated,
-        tracking_candidates=tracking_candidates,
-        stable_identity_visualization_enabled=stable_identity_visualization_enabled,
-        display_identity_by_track=display_identity_by_track,
-        result_names=getattr(result, "names", None),
-    )
     commit_live_tracking_frame_state(
         state=state,
         now=now,
@@ -916,16 +1553,11 @@ def _apply_stable_identity_webcam_overlays(
             else None
         )
 
-        display_label: str
+        persistent_id = "?"
         if isinstance(metadata, dict):
-            mapped_label = metadata.get("display_label")
-            display_label = (
-                mapped_label
-                if isinstance(mapped_label, str) and mapped_label
-                else track_id
-            )
-        else:
-            display_label = track_id
+            mapped_identity = metadata.get("app_identity_id")
+            if isinstance(mapped_identity, str) and mapped_identity.strip():
+                persistent_id = mapped_identity
 
         class_name_raw = getattr(candidate, "label", None)
         class_name = class_name_raw.strip() if isinstance(class_name_raw, str) and class_name_raw.strip() else "object"
@@ -938,8 +1570,7 @@ def _apply_stable_identity_webcam_overlays(
             else None
         )
 
-        has_mapped_identity = isinstance(metadata, dict)
-        identity_label = display_label if has_mapped_identity else f"id:{track_id}"
+        identity_label = f"BT: {track_id} | P: {persistent_id}"
 
         label_parts = [class_name, identity_label]
         if isinstance(confidence_text, str):
@@ -1395,6 +2026,113 @@ def _package_tracking_evidence_if_enabled(
                 state.latest_tracking_evidence_message_by_track[packaged.envelope.track_id] = packaged.envelope.message_id
 
 
+def _package_historical_model_depth_evidence_if_enabled(
+    *,
+    state: SharedDashboardState,
+    model_depth_measurement,
+) -> None:
+    evidence_packager = state.tracking_evidence_packager
+    if evidence_packager is None or model_depth_measurement is None:
+        return
+
+    historical_samples = getattr(model_depth_measurement, "historical_depth_samples", None)
+    if not isinstance(historical_samples, list) or not historical_samples:
+        return
+
+    for sample in historical_samples:
+        if not isinstance(sample, dict):
+            continue
+
+        source_track_id = sample.get("source_track_id")
+        source_detection_id = sample.get("source_detection_id")
+        pixel_bbox = sample.get("pixel_bbox")
+        if not isinstance(source_track_id, str) or not source_track_id.strip():
+            continue
+        if not isinstance(source_detection_id, str) or not source_detection_id.strip():
+            continue
+        if not isinstance(sample.get("value"), (int, float)):
+            continue
+        if not isinstance(pixel_bbox, dict):
+            continue
+        if not all(isinstance(pixel_bbox.get(coord), (int, float)) for coord in ("x1", "y1", "x2", "y2")):
+            continue
+
+        x1 = float(pixel_bbox["x1"])
+        y1 = float(pixel_bbox["y1"])
+        x2 = float(pixel_bbox["x2"])
+        y2 = float(pixel_bbox["y2"])
+
+        source_detection_timestamp = sample.get("source_detection_timestamp")
+        historical_timestamp = (
+            float(source_detection_timestamp)
+            if isinstance(source_detection_timestamp, (int, float))
+            else float(getattr(model_depth_measurement, "frame_timestamp", 0.0))
+        )
+
+        model_depth_metadata = {
+            "value": float(sample["value"]),
+            "measurement_scope": "historical_source_observation",
+            "association_mode": "historical_source_observation",
+            "provenance": sample.get("provenance"),
+            "source_track_id": source_track_id,
+            "source_detection_id": source_detection_id,
+            "source_detection_reference": sample.get("source_detection_reference"),
+            "source_app_identity_id": sample.get("source_app_identity_id"),
+            "source_detection_timestamp": source_detection_timestamp,
+            "source_frame_reference": sample.get("source_frame_reference"),
+            "source_frame_timestamp": sample.get("source_frame_timestamp"),
+            "produced_at": sample.get("produced_at"),
+            "inference_latency_ms": sample.get("inference_latency_ms"),
+            "device": sample.get("device"),
+            "finite_ratio": sample.get("finite_ratio"),
+            "positive_ratio": sample.get("positive_ratio"),
+            "quality_flags": sample.get("quality_flags"),
+        }
+
+        candidate = DetectionCandidate(
+            detection_id=str(source_detection_id),
+            timestamp=historical_timestamp,
+            yolo_track_id=str(source_track_id),
+            label="person",
+            detection_confidence=None,
+            pixel_bbox=BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2),
+            pixel_center_x=(x1 + x2) / 2.0,
+            pixel_center_y=y2,
+            relative_depth=None,
+            ground_x=None,
+            ground_z=None,
+            ground_coordinate_unit=None,
+            position_kind="relative_ground_estimate",
+            motion_history=[],
+            app_identity_id=(
+                str(sample.get("source_app_identity_id"))
+                if isinstance(sample.get("source_app_identity_id"), str)
+                else None
+            ),
+            detection_reference=(
+                str(sample.get("source_detection_reference"))
+                if isinstance(sample.get("source_detection_reference"), str)
+                else None
+            ),
+            model_depth=model_depth_metadata,
+        )
+
+        packaged = evidence_packager.package_detection(
+            detection=candidate,
+            timestamp=historical_timestamp,
+            frame_evidence=None,
+            update_payload=None,
+            source_frame_reference=(
+                str(sample.get("source_frame_reference"))
+                if isinstance(sample.get("source_frame_reference"), str)
+                else None
+            ),
+        )
+        if bool(packaged.validation.get("valid", False)):
+            with state.lock:
+                state.latest_tracking_evidence_message_by_track[packaged.envelope.track_id] = packaged.envelope.message_id
+
+
 def _consume_identity_reassociation_if_enabled(
     *,
     state: SharedDashboardState,
@@ -1436,6 +2174,8 @@ def _submit_tracking_decision_request_if_enabled(
     with state.lock:
         transport = state.tracking_decision_ipc_transport
         enabled = bool(state.tracking_decision_ipc_enabled)
+        scheduler_enabled = bool(state.tracking_scheduler_enabled)
+        scheduler_enabled = bool(state.tracking_scheduler_enabled)
 
     if not enabled or transport is None or tracking_agent_observation is None:
         return
@@ -1545,10 +2285,13 @@ def _submit_tracking_decision_request_if_enabled(
             with state.lock:
                 active_state = state.tracking_decision_investigations.get(follow_up_investigation_id)
                 if isinstance(active_state, dict):
-                    active_state["terminal"] = True
-                    active_state["follow_up_completed"] = True
-                    active_state["final_decision"] = fallback_inconclusive
-                    active_state["updated_at"] = now
+                    _transition_investigation_terminal_locked(
+                        active_state,
+                        disposition=TRACKING_INVESTIGATION_STATE_INCONCLUSIVE,
+                        now=now,
+                        final_decision=fallback_inconclusive,
+                        reason="follow_up_invalid_terminal_payload",
+                    )
                     active_state["terminal_follow_up_persisted"] = True
             _persist_terminal_follow_up_decision_event(
                 now=now,
@@ -1569,10 +2312,18 @@ def _submit_tracking_decision_request_if_enabled(
         with state.lock:
             active_state = state.tracking_decision_investigations.get(follow_up_investigation_id)
             if isinstance(active_state, dict):
-                active_state["terminal"] = True
-                active_state["follow_up_completed"] = True
-                active_state["final_decision"] = dict(validated_terminal_decision)
-                active_state["updated_at"] = now
+                disposition = (
+                    TRACKING_INVESTIGATION_STATE_INCONCLUSIVE
+                    if terminal_action == "inconclusive"
+                    else TRACKING_INVESTIGATION_STATE_COMPLETED
+                )
+                _transition_investigation_terminal_locked(
+                    active_state,
+                    disposition=disposition,
+                    now=now,
+                    final_decision=dict(validated_terminal_decision),
+                    reason="terminal_follow_up_persisted",
+                )
                 active_state["terminal_follow_up_persisted"] = True
         _persist_terminal_follow_up_decision_event(
             now=now,
@@ -1589,8 +2340,11 @@ def _submit_tracking_decision_request_if_enabled(
     if not is_follow_up_observation:
         investigation_id = _nonempty_str(decision_payload.get("investigation_id"))
         with state.lock:
+            scheduler_enabled = bool(state.tracking_scheduler_enabled)
             active_investigation_id, _ = _active_nonterminal_investigation_locked(state)
         if (
+            not scheduler_enabled
+            and
             active_investigation_id is not None
             and investigation_id is not None
             and investigation_id != active_investigation_id
@@ -1634,6 +2388,7 @@ def _submit_tracking_decision_request_if_enabled(
             with state.lock:
                 existing = state.tracking_decision_investigations.get(investigation_id)
                 investigation_state = existing if isinstance(existing, dict) else {}
+                snapshot_version = state.latest_tracking_identity_snapshot_source_version
                 investigation_state.update(
                     {
                         "investigation_id": investigation_id,
@@ -1652,8 +2407,19 @@ def _submit_tracking_decision_request_if_enabled(
                         "terminal": False,
                         "follow_up_submitted": False,
                         "follow_up_completed": False,
+                        "evidence_snapshot_version": (
+                            str(snapshot_version)
+                            if isinstance(snapshot_version, int)
+                            else investigation_state.get("evidence_snapshot_version")
+                        ),
                         "updated_at": now,
                     }
+                )
+                _set_investigation_lifecycle_locked(
+                    investigation_state,
+                    lifecycle_state=TRACKING_INVESTIGATION_STATE_AWAITING_EVIDENCE,
+                    now=now,
+                    reason="tool_request_submitted",
                 )
                 state.tracking_decision_investigations[investigation_id] = investigation_state
 
@@ -1676,6 +2442,7 @@ def _consume_tracking_decision_results_if_enabled(
     with state.lock:
         transport = state.tracking_decision_ipc_transport
         enabled = bool(state.tracking_decision_ipc_enabled)
+        scheduler_enabled = bool(state.tracking_scheduler_enabled)
 
     if not enabled or transport is None:
         return
@@ -1719,6 +2486,7 @@ def _consume_tracking_decision_results_if_enabled(
         assessment_follow_up_context: dict[str, Any] | None = None
         assessment_follow_up_already_submitted = False
         assessment_event_recorded = False
+        assessment_snapshot_version: int | None = None
 
         with state.lock:
             if idempotency_key is not None and idempotency_key in state.tracking_decision_consumed_result_keys:
@@ -1766,6 +2534,44 @@ def _consume_tracking_decision_results_if_enabled(
                     else {}
                 )
                 merged_payload.update(dict(result_payload))
+                expected_snapshot_version = _nonempty_str(investigation_state.get("evidence_snapshot_version"))
+                observed_snapshot_version = _nonempty_str(
+                    merged_payload.get("source_version")
+                    or merged_payload.get("snapshot_source_version")
+                )
+                if (
+                    expected_snapshot_version is not None
+                    and observed_snapshot_version is not None
+                    and expected_snapshot_version != observed_snapshot_version
+                ):
+                    rejected_decision = _build_inconclusive_follow_up_decision(
+                        investigation_id=investigation_id,
+                        reason="follow_up_snapshot_mismatch",
+                        correlation_id=_nonempty_str(investigation_state.get("correlation_id")),
+                        request_id=request_id,
+                        result_key=idempotency_key,
+                        initial_decision=(
+                            dict(investigation_state.get("initial_decision"))
+                            if isinstance(investigation_state.get("initial_decision"), dict)
+                            else None
+                        ),
+                        evidence_references=(
+                            dict(investigation_state.get("evidence_references"))
+                            if isinstance(investigation_state.get("evidence_references"), dict)
+                            else None
+                        ),
+                        result_payload=dict(merged_payload),
+                    )
+                    _transition_investigation_terminal_locked(
+                        investigation_state,
+                        disposition=TRACKING_INVESTIGATION_STATE_REJECTED,
+                        now=now,
+                        final_decision=rejected_decision,
+                        reason="follow_up_snapshot_mismatch",
+                    )
+                    failed_count += 1
+                    processed_count += 1
+                    continue
                 investigation_state["result_payload"] = merged_payload
                 if _nonempty_str(investigation_state.get("result_status")) is None:
                     investigation_state["result_status"] = status
@@ -1791,6 +2597,8 @@ def _consume_tracking_decision_results_if_enabled(
                     ),
                     "mcp_result": dict(merged_payload),
                 }
+                if expected_snapshot_version is not None and expected_snapshot_version.isdigit():
+                    assessment_snapshot_version = int(expected_snapshot_version)
                 assessment_event_recorded = True
 
             if not assessment_event_recorded and idempotency_key is not None:
@@ -1824,26 +2632,58 @@ def _consume_tracking_decision_results_if_enabled(
                 processed_count += 1
                 continue
 
-            did_submit = submit_tracking_runtime_candidates(
-                runtime=tracking_runtime,
-                now=now,
-                frame=frame,
-                detections=tracking_candidates,
-                event_reasons=["tracking_decision_follow_up"],
-                follow_up_context=assessment_follow_up_context,
-                encode_frame=encode_frame_as_data_url,
-                request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
-            )
+            if scheduler_enabled:
+                with state.lock:
+                    _scheduler_enqueue_or_coalesce_locked(
+                        state,
+                        now=now,
+                        frame=frame,
+                        tracking_candidates=tracking_candidates,
+                        event_reasons=["tracking_decision_follow_up"],
+                        evidence_snapshot_version=assessment_snapshot_version,
+                        follow_up_context=assessment_follow_up_context,
+                        prioritize_follow_up=True,
+                    )
+                    scheduled_count = _scheduler_dispatch_locked(
+                        state,
+                        tracking_runtime=tracking_runtime,
+                        now=now,
+                    )
+                did_submit = scheduled_count > 0
+            else:
+                did_submit = submit_tracking_runtime_candidates(
+                    runtime=tracking_runtime,
+                    now=now,
+                    frame=frame,
+                    detections=tracking_candidates,
+                    event_reasons=["tracking_decision_follow_up"],
+                    follow_up_context=assessment_follow_up_context,
+                    encode_frame=encode_frame_as_data_url,
+                    request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
+                )
 
             with state.lock:
                 active_state = state.tracking_decision_investigations.get(investigation_id)
                 if isinstance(active_state, dict):
                     if did_submit:
                         active_state["follow_up_submitted"] = True
+                        active_state["follow_up_submit_pending"] = False
                         active_state["iterations"] = int(active_state.get("iterations", 1)) + 1
+                        _set_investigation_lifecycle_locked(
+                            active_state,
+                            lifecycle_state=TRACKING_INVESTIGATION_STATE_ACTIVE_INFERENCE,
+                            now=now,
+                            reason="assessment_follow_up_dispatched",
+                        )
                         active_state["updated_at"] = now
                     else:
                         active_state["follow_up_submit_pending"] = True
+                        _set_investigation_lifecycle_locked(
+                            active_state,
+                            lifecycle_state=TRACKING_INVESTIGATION_STATE_FOLLOW_UP_PENDING,
+                            now=now,
+                            reason="assessment_follow_up_pending_dispatch",
+                        )
                         active_state["updated_at"] = now
 
             if did_submit:
@@ -1858,9 +2698,7 @@ def _consume_tracking_decision_results_if_enabled(
             with state.lock:
                 active_state = state.tracking_decision_investigations.get(investigation_id)
                 if isinstance(active_state, dict):
-                    active_state["terminal"] = True
-                    active_state["follow_up_completed"] = True
-                    active_state["final_decision"] = _build_inconclusive_follow_up_decision(
+                    rejected_decision = _build_inconclusive_follow_up_decision(
                         investigation_id=investigation_id,
                         reason=f"tool_result_{status}",
                         correlation_id=_nonempty_str(active_state.get("correlation_id")),
@@ -1878,7 +2716,13 @@ def _consume_tracking_decision_results_if_enabled(
                         ),
                         result_payload=dict(result_payload),
                     )
-                    active_state["updated_at"] = now
+                    _transition_investigation_terminal_locked(
+                        active_state,
+                        disposition=TRACKING_INVESTIGATION_STATE_REJECTED,
+                        now=now,
+                        final_decision=rejected_decision,
+                        reason=f"tool_result_{status}",
+                    )
             failed_count += 1
             processed_count += 1
             continue
@@ -1895,9 +2739,7 @@ def _consume_tracking_decision_results_if_enabled(
             already_used_tool_calls = int(active_state.get("tool_calls", 0))
             already_used_iterations = int(active_state.get("iterations", 1))
             if already_used_tool_calls > 1 or already_used_iterations >= 2:
-                active_state["terminal"] = True
-                active_state["follow_up_completed"] = True
-                active_state["final_decision"] = _build_inconclusive_follow_up_decision(
+                rejected_decision = _build_inconclusive_follow_up_decision(
                     investigation_id=investigation_id,
                     reason="follow_up_iteration_or_tool_limit_reached",
                     correlation_id=_nonempty_str(active_state.get("correlation_id")),
@@ -1915,7 +2757,52 @@ def _consume_tracking_decision_results_if_enabled(
                     ),
                     result_payload=dict(result_payload),
                 )
-                active_state["updated_at"] = now
+                _transition_investigation_terminal_locked(
+                    active_state,
+                    disposition=TRACKING_INVESTIGATION_STATE_REJECTED,
+                    now=now,
+                    final_decision=rejected_decision,
+                    reason="follow_up_iteration_or_tool_limit_reached",
+                )
+                failed_count += 1
+                processed_count += 1
+                continue
+
+            expected_snapshot_version = _nonempty_str(active_state.get("evidence_snapshot_version"))
+            observed_snapshot_version = _nonempty_str(
+                result_payload.get("source_version")
+                or result_payload.get("snapshot_source_version")
+            )
+            if (
+                expected_snapshot_version is not None
+                and observed_snapshot_version is not None
+                and expected_snapshot_version != observed_snapshot_version
+            ):
+                rejected_decision = _build_inconclusive_follow_up_decision(
+                    investigation_id=investigation_id,
+                    reason="follow_up_snapshot_mismatch",
+                    correlation_id=_nonempty_str(active_state.get("correlation_id")),
+                    request_id=request_id,
+                    result_key=idempotency_key,
+                    initial_decision=(
+                        dict(active_state.get("initial_decision"))
+                        if isinstance(active_state.get("initial_decision"), dict)
+                        else None
+                    ),
+                    evidence_references=(
+                        dict(active_state.get("evidence_references"))
+                        if isinstance(active_state.get("evidence_references"), dict)
+                        else None
+                    ),
+                    result_payload=dict(result_payload),
+                )
+                _transition_investigation_terminal_locked(
+                    active_state,
+                    disposition=TRACKING_INVESTIGATION_STATE_REJECTED,
+                    now=now,
+                    final_decision=rejected_decision,
+                    reason="follow_up_snapshot_mismatch",
+                )
                 failed_count += 1
                 processed_count += 1
                 continue
@@ -1930,9 +2817,7 @@ def _consume_tracking_decision_results_if_enabled(
                 ),
             )
             if not constraints_ok:
-                active_state["terminal"] = True
-                active_state["follow_up_completed"] = True
-                active_state["final_decision"] = _build_inconclusive_follow_up_decision(
+                rejected_decision = _build_inconclusive_follow_up_decision(
                     investigation_id=investigation_id,
                     reason=constraint_reason or "snapshot_constraints_not_satisfied",
                     correlation_id=_nonempty_str(active_state.get("correlation_id")),
@@ -1950,7 +2835,13 @@ def _consume_tracking_decision_results_if_enabled(
                     ),
                     result_payload=dict(result_payload),
                 )
-                active_state["updated_at"] = now
+                _transition_investigation_terminal_locked(
+                    active_state,
+                    disposition=TRACKING_INVESTIGATION_STATE_REJECTED,
+                    now=now,
+                    final_decision=rejected_decision,
+                    reason=constraint_reason or "snapshot_constraints_not_satisfied",
+                )
                 failed_count += 1
                 processed_count += 1
                 continue
@@ -1975,26 +2866,66 @@ def _consume_tracking_decision_results_if_enabled(
                 "mcp_result": dict(result_payload),
             }
 
-        did_submit = submit_tracking_runtime_candidates(
-            runtime=tracking_runtime,
-            now=now,
-            frame=frame,
-            detections=tracking_candidates,
-            event_reasons=["tracking_decision_follow_up"],
-            follow_up_context=follow_up_context,
-            encode_frame=encode_frame_as_data_url,
-            request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
-        )
+        follow_up_snapshot_version = None
+        with state.lock:
+            active_state = state.tracking_decision_investigations.get(investigation_id)
+            if isinstance(active_state, dict):
+                expected_snapshot_version = _nonempty_str(active_state.get("evidence_snapshot_version"))
+                if expected_snapshot_version is not None and expected_snapshot_version.isdigit():
+                    follow_up_snapshot_version = int(expected_snapshot_version)
+
+        if scheduler_enabled:
+            with state.lock:
+                _scheduler_enqueue_or_coalesce_locked(
+                    state,
+                    now=now,
+                    frame=frame,
+                    tracking_candidates=tracking_candidates,
+                    event_reasons=["tracking_decision_follow_up"],
+                    evidence_snapshot_version=follow_up_snapshot_version,
+                    follow_up_context=follow_up_context,
+                    prioritize_follow_up=True,
+                )
+                scheduled_count = _scheduler_dispatch_locked(
+                    state,
+                    tracking_runtime=tracking_runtime,
+                    now=now,
+                )
+            did_submit = scheduled_count > 0
+        else:
+            did_submit = submit_tracking_runtime_candidates(
+                runtime=tracking_runtime,
+                now=now,
+                frame=frame,
+                detections=tracking_candidates,
+                event_reasons=["tracking_decision_follow_up"],
+                follow_up_context=follow_up_context,
+                encode_frame=encode_frame_as_data_url,
+                request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
+            )
 
         with state.lock:
             active_state = state.tracking_decision_investigations.get(investigation_id)
             if isinstance(active_state, dict):
                 if did_submit:
                     active_state["follow_up_submitted"] = True
+                    active_state["follow_up_submit_pending"] = False
                     active_state["iterations"] = int(active_state.get("iterations", 1)) + 1
+                    _set_investigation_lifecycle_locked(
+                        active_state,
+                        lifecycle_state=TRACKING_INVESTIGATION_STATE_ACTIVE_INFERENCE,
+                        now=now,
+                        reason="follow_up_dispatched",
+                    )
                     active_state["updated_at"] = now
                 else:
                     active_state["follow_up_submit_pending"] = True
+                    _set_investigation_lifecycle_locked(
+                        active_state,
+                        lifecycle_state=TRACKING_INVESTIGATION_STATE_FOLLOW_UP_PENDING,
+                        now=now,
+                        reason="follow_up_pending_dispatch",
+                    )
                     active_state["updated_at"] = now
 
         if did_submit:
@@ -2698,7 +3629,7 @@ def _append_tracking_feedback_consumer_decisions(
 def _initialize_tracking_runtime(
     state: SharedDashboardState,
     video_path: str | None = None,
-) -> tuple[YOLO, object, GroundPlaneCalibration | None, socket.socket, AsyncVisualTrackingRuntime] | None:
+) -> tuple[YOLO, object, GroundPlaneCalibration | None, socket.socket, AsyncVisualTrackingRuntime, ModelDepthRuntime | None] | None:
     configured_video_path = video_path if video_path is not None else state.video_path
 
     source: str | int = (
@@ -2753,6 +3684,7 @@ def _initialize_tracking_runtime(
 
     udp_socket: socket.socket | None = None
     tracking_runtime: AsyncVisualTrackingRuntime | None = None
+    model_depth_runtime: ModelDepthRuntime | None = None
     evidence_store: TrackingEvidenceStore | None = None
     try:
         udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -2762,6 +3694,11 @@ def _initialize_tracking_runtime(
             coordinator=tracking_coordinator,
             agent=tracking_agent,
             min_invoke_interval_seconds=0.75,
+            max_active_requests=(
+                TRACKING_EXPERIMENTAL_MAX_CONCURRENT_INVESTIGATIONS
+                if TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED
+                else 1
+            ),
         )
         evidence_store = TrackingEvidenceStore(
             root_dir=CAPTURES_DIR / "tracking_evidence",
@@ -2819,6 +3756,15 @@ def _initialize_tracking_runtime(
             max_dashboard_results_per_poll=TRACKING_DECISION_IPC_MAX_RESULTS_PER_POLL,
             writer_role="dashboard",
         )
+        model_depth_runtime = ModelDepthRuntime(
+            enabled=TRACKING_MODEL_DEPTH_ENABLED,
+            model_path=TRACKING_MODEL_DEPTH_MODEL_PATH,
+            target_hz=TRACKING_MODEL_DEPTH_TARGET_HZ,
+            max_frame_age_seconds=TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS,
+            min_finite_ratio=TRACKING_MODEL_DEPTH_MIN_FINITE_RATIO,
+            min_positive_ratio=TRACKING_MODEL_DEPTH_MIN_POSITIVE_RATIO,
+            device_preference=TRACKING_MODEL_DEPTH_DEVICE,
+        )
         with state.lock:
             state.tracking_agent_model = tracking_agent.model
             state.tracking_evidence_store = evidence_store
@@ -2848,6 +3794,26 @@ def _initialize_tracking_runtime(
             state.tracking_decision_investigations = {}
             state.tracking_decision_consumed_result_keys = set()
             state.tracking_decision_followup_result_keys = set()
+            state.tracking_scheduler_enabled = TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED
+            state.tracking_scheduler_max_concurrent_investigations = TRACKING_EXPERIMENTAL_MAX_CONCURRENT_INVESTIGATIONS
+            state.tracking_scheduler_queue_capacity = TRACKING_EXPERIMENTAL_QUEUE_CAPACITY
+            state.tracking_scheduler_queue_ttl_seconds = TRACKING_EXPERIMENTAL_QUEUE_TTL_SECONDS
+            state.tracking_scheduler_max_nonterminal_investigations = TRACKING_EXPERIMENTAL_MAX_NONTERMINAL_INVESTIGATIONS
+            state.tracking_scheduler_max_follow_up_pending = TRACKING_EXPERIMENTAL_MAX_FOLLOW_UP_PENDING
+            state.tracking_scheduler_queue = []
+            state.tracking_scheduler_active = {}
+            state.tracking_scheduler_last_seq = 0
+            state.tracking_scheduler_accounting = {
+                "queued": 0,
+                "dispatched": 0,
+                "completed": 0,
+                "coalesced": 0,
+                "expired": 0,
+                "dropped_overflow": 0,
+                "superseded": 0,
+                "rejected_conflict": 0,
+            }
+            state.tracking_scheduler_last_summary = None
             state.tracking_missing_track_grace_seconds = min(
                 10.0,
                 max(0.1, TRACKING_MISSING_TRACK_GRACE_SECONDS),
@@ -2855,6 +3821,8 @@ def _initialize_tracking_runtime(
     except Exception:
         if evidence_store is not None:
             evidence_store.shutdown()
+        if model_depth_runtime is not None:
+            model_depth_runtime.shutdown()
         if tracking_runtime is not None:
             tracking_runtime.shutdown()
         if udp_socket is not None:
@@ -2862,7 +3830,7 @@ def _initialize_tracking_runtime(
         camera.release()
         raise
 
-    return model, camera, calibration, udp_socket, tracking_runtime
+    return model, camera, calibration, udp_socket, tracking_runtime, model_depth_runtime
 
 
 def run_live_tracking_loop(
@@ -2882,7 +3850,11 @@ def run_live_tracking_loop(
     )
     is_video_file = configured_video_path is not None
 
-    model, camera, calibration, udp_socket, tracking_runtime = initialized
+    if len(initialized) == 5:
+        model, camera, calibration, udp_socket, tracking_runtime = initialized
+        model_depth_runtime = None
+    else:
+        model, camera, calibration, udp_socket, tracking_runtime, model_depth_runtime = initialized
 
     try:
         while True:
@@ -2913,12 +3885,17 @@ def run_live_tracking_loop(
             assert frame is not None
 
             now = time.time()
+            frame_reference = f"frame-{int(now * 1_000_000)}"
             with state.lock:
                 state.camera_status = "connected"
                 state.detector_status = "running"
                 state.input_error = None
                 state.frame_height, state.frame_width = frame.shape[:2]
                 state.last_live_frame_time = now
+
+            model_depth_measurement = None
+            model_depth_freshness_seconds = None
+            model_depth_meta: dict[str, Any] | None = None
 
             detection_result = _run_detection_or_mark_error(state, model, frame)
             if isinstance(detection_result, tuple) and len(detection_result) == 2:
@@ -2931,6 +3908,17 @@ def run_live_tracking_loop(
                 continue
 
             now = time.time()
+            if model_depth_runtime is not None:
+                model_depth_measurement, model_depth_meta = model_depth_runtime.pop_measurement_for_frame(
+                    frame_reference=frame_reference,
+                    now=now,
+                )
+                if model_depth_measurement is None:
+                    model_depth_measurement, model_depth_meta = model_depth_runtime.pop_latest_measurement(now=now)
+                if isinstance(model_depth_meta, dict):
+                    freshness_value = model_depth_meta.get("freshness_seconds")
+                    if isinstance(freshness_value, (int, float)):
+                        model_depth_freshness_seconds = float(freshness_value)
             with state.lock:
                 track_trails_snapshot = dict(state.track_trails)
             tracks, detections_for_file, tracking_candidates, selected_event_reasons = build_tracking_frame_outputs(
@@ -2942,7 +3930,35 @@ def run_live_tracking_loop(
                 track_trails=track_trails_snapshot,
                 max_ground_x=MAX_GROUND_X,
                 max_ground_z=MAX_GROUND_Z,
+                frame_reference=frame_reference,
+                model_depth_measurement=model_depth_measurement,
+                model_depth_freshness_seconds=model_depth_freshness_seconds,
+                model_depth_sample_margin_ratio=TRACKING_MODEL_DEPTH_SAMPLE_MARGIN_RATIO,
             )
+            if model_depth_measurement is None and isinstance(model_depth_meta, dict):
+                reason = model_depth_meta.get("reason")
+                if isinstance(reason, str) and reason:
+                    selected_event_reasons.append(reason)
+
+            if model_depth_runtime is not None:
+                model_depth_runtime.maybe_submit_frame(
+                    frame_reference=frame_reference,
+                    frame_timestamp=now,
+                    frame=frame,
+                    detection_snapshots=[
+                        {
+                            "track_id": str(candidate.yolo_track_id),
+                            "detection_id": str(candidate.detection_id),
+                            "timestamp": float(candidate.timestamp),
+                            "pixel_bbox": candidate.pixel_bbox.to_dict(),
+                            "detection_reference": candidate.detection_reference,
+                            "app_identity_id": candidate.app_identity_id,
+                        }
+                        for candidate in tracking_candidates
+                        if isinstance(candidate.yolo_track_id, str)
+                    ],
+                    now=now,
+                )
 
             _build_prediction_detection_advisories(
                 state=state,
@@ -2991,6 +4007,11 @@ def run_live_tracking_loop(
                 now=now,
                 tracking_candidates=tracking_candidates,
                 tracking_agent_observation=tracking_agent_observation,
+            )
+
+            _package_historical_model_depth_evidence_if_enabled(
+                state=state,
+                model_depth_measurement=model_depth_measurement,
             )
 
             _consume_tracking_observation_feedback(
@@ -3107,4 +4128,6 @@ def run_live_tracking_loop(
             pass
         udp_socket.close()
         tracking_runtime.shutdown()
+        if model_depth_runtime is not None:
+            model_depth_runtime.shutdown()
         camera.release()

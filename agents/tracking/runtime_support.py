@@ -247,6 +247,7 @@ def submit_tracking_runtime_candidates(
     detections: list[DetectionCandidate],
     event_reasons: list[str],
     follow_up_context: dict[str, Any] | None = None,
+    submission_metadata: dict[str, Any] | None = None,
     encode_frame: Callable[[Any], str],
     request_timeout_seconds: float = 1.0,
 ) -> bool:
@@ -267,6 +268,7 @@ def submit_tracking_runtime_candidates(
         detections=detections,
         event_reasons=submission_reasons,
         follow_up_context=follow_up_context,
+        submission_metadata=submission_metadata,
         request_timeout_seconds=request_timeout_seconds,
     )
 

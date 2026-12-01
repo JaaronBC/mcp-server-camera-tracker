@@ -99,6 +99,7 @@ class TestObservationSchedulerIntegration(unittest.IsolatedAsyncioTestCase):
                         verification_results_persist_fn=kwargs.get("verification_results_persist_fn"),
                         verification_submissions_persist_fn=kwargs.get("verification_submissions_persist_fn"),
                         decision_ipc_fixture_cycle_fn=decision_ipc_fixture_cycle_fn,
+                        decision_ipc_interval_seconds=kwargs.get("decision_ipc_interval_seconds"),
                     )
 
                 return _impl

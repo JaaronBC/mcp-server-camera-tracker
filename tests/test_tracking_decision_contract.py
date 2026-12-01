@@ -127,6 +127,38 @@ def _invoke(
         )
 
 
+def _follow_up_context_with_observation_assessment(*, assessment_action: str, assessment_reason: str) -> dict:
+    return {
+        "investigation_id": "inv-followup-observation-1",
+        "request_id": "req-followup-observation-1",
+        "result_status": "ok",
+        "mcp_result": {
+            "available": True,
+            "state": "observation_follow_up_completed",
+            "observation_llm_follow_up_assessment": {
+                "available": True,
+                "state": "observation_follow_up_completed",
+                "track_id": "track-1",
+                "summary": "observation follow-up assessment",
+                "supporting_observation_ids": ["obs-1"],
+                "conflicting_evidence": [],
+                "uncertainties": ["brief_occlusion"],
+                "needs_more_observations": False,
+                "decision": {
+                    "action": assessment_action,
+                    "reason": assessment_reason,
+                },
+                "provenance": {
+                    "source": "observation_follow_up_llm",
+                    "identity_verification_authorized": False,
+                    "identity_mutation_authorized": False,
+                },
+            },
+            "mutation_authorized": False,
+        },
+    }
+
+
 class TestTrackingDecisionContract(unittest.TestCase):
     def test_accepts_all_supported_decision_actions(self) -> None:
         cases = {
@@ -289,6 +321,77 @@ class TestTrackingDecisionContract(unittest.TestCase):
         result = _invoke(_build_response(decision=decision))
         self.assertFalse(result.available)
         self.assertIn("decision_inconclusive_reason_required", result.uncertainty_flags)
+
+    def test_accepts_valid_evidence_references(self) -> None:
+        decision = {
+            "action": "inconclusive",
+            "investigation_id": "inv-refs-1",
+            "reason": "insufficient_evidence",
+            "evidence_references": {
+                "frame_reference": "frame://trusted-frame",
+                "detection_reference": "fdet-1000000-0-det-1-track-1",
+                "tracking_message_id": "trkmsg-1",
+            },
+        }
+        result = _invoke(
+            _build_response(decision=decision, proposals=[]),
+            follow_up_context={
+                "investigation_id": "inv-refs-1",
+                "request_id": "req-refs-1",
+                "evidence_references": {
+                    "frame_reference": "frame://trusted-frame",
+                    "detection_reference": "fdet-1000000-0-det-1-track-1",
+                    "tracking_message_id": "trkmsg-1",
+                },
+            },
+        )
+        self.assertTrue(result.available)
+        self.assertIsNotNone(result.decision)
+
+    def test_rejects_unknown_evidence_reference(self) -> None:
+        decision = {
+            "action": "inconclusive",
+            "investigation_id": "inv-refs-2",
+            "reason": "insufficient_evidence",
+            "evidence_references": {
+                "detection_reference": "fdet-unknown-detection",
+            },
+        }
+        result = _invoke(
+            _build_response(decision=decision, proposals=[]),
+            follow_up_context={
+                "investigation_id": "inv-refs-2",
+                "request_id": "req-refs-2",
+                "evidence_references": {
+                    "detection_reference": "fdet-1000000-0-det-1-track-1",
+                },
+            },
+        )
+        self.assertFalse(result.available)
+        self.assertEqual(result.error, "vlm_invalid_decision_contract")
+        self.assertIn("decision_evidence_reference_unknown", result.uncertainty_flags)
+
+    def test_rejects_removed_evidence_reference(self) -> None:
+        removed_reference = "fdet-1000000-0-det-1-track-1"
+        decision = {
+            "action": "inconclusive",
+            "investigation_id": "inv-refs-3",
+            "reason": "insufficient_evidence",
+            "evidence_references": {
+                "detection_reference": removed_reference,
+            },
+        }
+        result = _invoke(
+            _build_response(decision=decision, proposals=[]),
+            follow_up_context={
+                "investigation_id": "inv-refs-3",
+                "request_id": "req-refs-3",
+                "removed_evidence_references": [removed_reference],
+            },
+        )
+        self.assertFalse(result.available)
+        self.assertEqual(result.error, "vlm_invalid_decision_contract")
+        self.assertIn("decision_evidence_reference_removed", result.uncertainty_flags)
 
     def test_no_decision_payload_remains_backward_compatible(self) -> None:
         result = _invoke(_build_response())
@@ -723,6 +826,94 @@ class TestTrackingDecisionContract(unittest.TestCase):
         proposal = result.proposals[0]
         self.assertIsNone(proposal.proposed_app_identity_id)
         self.assertEqual(proposal.identity_resolution_status, "unresolved_identity_evidence_unusable")
+
+    def test_followup_supported_observation_still_uses_tracking_validated_proposal_and_preserves_identity_guards(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "propose_identity_association",
+                "investigation_id": "inv-followup-observation-1",
+                "proposals": [
+                    {
+                        "detection_id": "det-1",
+                        "proposed_track_id": "track-1",
+                        "proposed_app_identity_id": "app-observation-suggested",
+                        "identity_resolution_status": "identity_proposed",
+                        "uncertainties": [],
+                        "supporting_evidence": [],
+                    }
+                ],
+            }
+        )
+        result = _invoke(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context=_follow_up_context_with_observation_assessment(
+                assessment_action="propose_identity_association",
+                assessment_reason="supported_continuity",
+            ),
+        )
+
+        self.assertTrue(result.available)
+        self.assertIsInstance(result.decision, dict)
+        assert isinstance(result.decision, dict)
+        self.assertEqual(result.decision.get("action"), "propose_identity_association")
+        self.assertEqual(result.decision.get("investigation_id"), "inv-followup-observation-1")
+        self.assertEqual(len(result.proposals), 1)
+        self.assertIsNone(result.proposals[0].proposed_app_identity_id)
+        self.assertEqual(result.proposals[0].identity_resolution_status, "unresolved_identity_evidence_unusable")
+
+    def test_followup_conflicting_observation_still_uses_tracking_validated_inconclusive_decision(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "inconclusive",
+                "investigation_id": "inv-followup-observation-1",
+                "reason": "conflicting_identity_evidence",
+                "proposals": [],
+            }
+        )
+        result = _invoke(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context=_follow_up_context_with_observation_assessment(
+                assessment_action="propose_identity_association",
+                assessment_reason="observation_supported_but_not_authoritative",
+            ),
+        )
+
+        self.assertTrue(result.available)
+        self.assertIsInstance(result.decision, dict)
+        assert isinstance(result.decision, dict)
+        self.assertEqual(result.decision.get("action"), "inconclusive")
+        self.assertEqual(result.decision.get("reason"), "conflicting_identity_evidence")
+        self.assertEqual(len(result.proposals), 0)
+
+    def test_followup_insufficient_observation_still_uses_tracking_validated_request_more_evidence_decision(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "request_additional_tracking_evidence",
+                "track_id": "track-1",
+                "proposals": [],
+            }
+        )
+        result = _invoke(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context=_follow_up_context_with_observation_assessment(
+                assessment_action="inconclusive",
+                assessment_reason="insufficient_observation_evidence",
+            ),
+        )
+
+        self.assertTrue(result.available)
+        self.assertIsInstance(result.decision, dict)
+        assert isinstance(result.decision, dict)
+        self.assertEqual(result.decision.get("action"), "request_additional_tracking_evidence")
+        requests = result.decision.get("tool_requests")
+        self.assertIsInstance(requests, list)
+        assert isinstance(requests, list)
+        self.assertEqual(requests[0].get("tool_name"), "get_track_evidence_history")
+        self.assertEqual(requests[0].get("arguments", {}).get("track_id"), "track-1")
+        self.assertEqual(len(result.proposals), 0)
 
     def test_identity_claim_without_evidence_still_normalizes_conservatively(self) -> None:
         proposals = [

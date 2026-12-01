@@ -153,6 +153,7 @@ class DetectionCandidate:
     motion_history: list[dict] = field(default_factory=list)
     app_identity_id: str | None = None
     detection_reference: str | None = None
+    model_depth: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         # Performs to dict logic.
@@ -173,6 +174,7 @@ class DetectionCandidate:
             "position_kind": self.position_kind,
             "motion_history": self.motion_history,
             "detection_reference": self.detection_reference,
+            "model_depth": self.model_depth,
         }
 
 
@@ -359,6 +361,7 @@ class TrackingEvidenceEnvelope:
     pixel_bbox: BoundingBox | None = None
     pixel_center: PixelPosition | None = None
     relative_depth: float | None = None
+    model_depth: dict[str, Any] | None = None
     ground_position: GroundPoint | None = None
     tracking_confidence: float | None = None
     quality_flags: list[str] = field(default_factory=list)
@@ -384,6 +387,7 @@ class TrackingEvidenceEnvelope:
                 }
             ),
             "relative_depth": self.relative_depth,
+            "model_depth": self.model_depth,
             "ground_position": (
                 None
                 if self.ground_position is None
@@ -520,6 +524,11 @@ class TrackingEvidenceEnvelope:
             relative_depth=(
                 float(payload.get("relative_depth"))
                 if isinstance(payload.get("relative_depth"), (int, float))
+                else None
+            ),
+            model_depth=(
+                dict(payload.get("model_depth"))
+                if isinstance(payload.get("model_depth"), dict)
                 else None
             ),
             ground_position=ground_position,

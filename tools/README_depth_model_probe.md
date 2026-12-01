@@ -1,0 +1,37 @@
+# Depth Model Probe (Isolated)
+
+This probe validates and benchmarks `yolo26s-depth.pt` in isolation from the production tracking pipeline.
+
+## What it does
+
+- Loads local checkpoints only (`yolo26s-depth.pt` and `yolo11n.pt`) with no model downloads.
+- Verifies `results[0].depth` structure and value range.
+- Benchmarks latency with 5 warmup and 30 measured runs (CPU and MPS if available).
+- Saves artifacts:
+  - sample image copy
+  - raw depth map (`.npy`)
+  - normalized depth heatmap (`.png`)
+  - full JSON report
+- Tests repeated identical-frame consistency.
+- Tests short consecutive-frame temporal stability (without per-frame normalization).
+- Samples median depth from interior YOLO person boxes and compares ordering against geometric depth estimator.
+
+## Run
+
+```bash
+/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/.venv/bin/python \
+  /Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/tools/depth_model_probe.py
+```
+
+Optional flags:
+
+```bash
+--warmup-runs 5
+--measured-runs 30
+--repeat-runs 10
+--sequence-length 8
+--scan-limit 120
+--det-conf 0.25
+```
+
+Output is written under `captures/diagnostics/depth_probe_<timestamp>/` unless `--output-dir` is provided.

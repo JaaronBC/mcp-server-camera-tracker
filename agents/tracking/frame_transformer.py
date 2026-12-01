@@ -14,6 +14,36 @@ from agents.tracking.runtime_support import (
     estimate_relative_depth_from_image_geometry,
     normalize_position_metadata,
 )
+from agents.tracking.model_depth_runtime import ModelDepthFrameMeasurement, sample_model_depth_median_from_bbox
+
+
+def _bbox_iou(a: dict[str, float], b: dict[str, float]) -> float:
+    ax1 = float(a["x1"])
+    ay1 = float(a["y1"])
+    ax2 = float(a["x2"])
+    ay2 = float(a["y2"])
+    bx1 = float(b["x1"])
+    by1 = float(b["y1"])
+    bx2 = float(b["x2"])
+    by2 = float(b["y2"])
+
+    inter_x1 = max(ax1, bx1)
+    inter_y1 = max(ay1, by1)
+    inter_x2 = min(ax2, bx2)
+    inter_y2 = min(ay2, by2)
+
+    inter_w = max(0.0, inter_x2 - inter_x1)
+    inter_h = max(0.0, inter_y2 - inter_y1)
+    inter_area = inter_w * inter_h
+    if inter_area <= 0.0:
+        return 0.0
+
+    area_a = max(0.0, (ax2 - ax1)) * max(0.0, (ay2 - ay1))
+    area_b = max(0.0, (bx2 - bx1)) * max(0.0, (by2 - by1))
+    denominator = area_a + area_b - inter_area
+    if denominator <= 0.0:
+        return 0.0
+    return inter_area / denominator
 
 
 def build_tracking_frame_outputs(
@@ -26,6 +56,11 @@ def build_tracking_frame_outputs(
     track_trails: dict[str, deque[tuple[float, float]]],
     max_ground_x: float,
     max_ground_z: float,
+    frame_reference: str | None = None,
+    model_depth_measurement: ModelDepthFrameMeasurement | None = None,
+    model_depth_freshness_seconds: float | None = None,
+    model_depth_sample_margin_ratio: float = 0.15,
+    model_depth_historical_min_iou: float = 0.6,
 ) -> tuple[dict[str, RadarTrackSnapshot], list[dict], list[DetectionCandidate], list[str]]:
     tracks: dict[str, RadarTrackSnapshot] = {}
     detections_for_file: list[dict] = []
@@ -138,6 +173,97 @@ def build_tracking_frame_outputs(
             detection_id=detection_id,
             yolo_track_id=track_key,
         )
+
+        model_depth_metadata: dict[str, Any] | None = None
+        depth_sample_bbox = {
+            "x1": float(x1),
+            "y1": float(y1),
+            "x2": float(x2),
+            "y2": float(y2),
+        }
+        model_depth_association_mode: str | None = None
+        model_depth_association_iou: float | None = None
+        if (
+            model_depth_measurement is not None
+            and frame_reference is not None
+            and model_depth_measurement.frame_reference == frame_reference
+        ):
+            model_depth_association_mode = "same_frame"
+        elif model_depth_measurement is not None:
+            snapshots = (
+                model_depth_measurement.detection_snapshots
+                if isinstance(model_depth_measurement.detection_snapshots, list)
+                else []
+            )
+            best_snapshot_bbox: dict[str, float] | None = None
+            best_snapshot_iou = 0.0
+            for snapshot in snapshots:
+                if not isinstance(snapshot, dict):
+                    continue
+                if str(snapshot.get("track_id", "")) != track_key:
+                    continue
+                snapshot_bbox = snapshot.get("pixel_bbox")
+                if not isinstance(snapshot_bbox, dict):
+                    continue
+                if not all(
+                    isinstance(snapshot_bbox.get(coord), (int, float))
+                    for coord in ("x1", "y1", "x2", "y2")
+                ):
+                    continue
+                normalized_snapshot_bbox = {
+                    "x1": float(snapshot_bbox["x1"]),
+                    "y1": float(snapshot_bbox["y1"]),
+                    "x2": float(snapshot_bbox["x2"]),
+                    "y2": float(snapshot_bbox["y2"]),
+                }
+                overlap = _bbox_iou(depth_sample_bbox, normalized_snapshot_bbox)
+                if overlap > best_snapshot_iou:
+                    best_snapshot_iou = overlap
+                    best_snapshot_bbox = normalized_snapshot_bbox
+
+            if best_snapshot_bbox is not None and best_snapshot_iou >= max(0.0, min(1.0, model_depth_historical_min_iou)):
+                depth_sample_bbox = best_snapshot_bbox
+                model_depth_association_mode = "historical_track_id_iou"
+                model_depth_association_iou = float(best_snapshot_iou)
+
+        if model_depth_measurement is not None and model_depth_association_mode is not None:
+            sampled_model_depth = sample_model_depth_median_from_bbox(
+                model_depth_measurement.depth_map,
+                x1=depth_sample_bbox["x1"],
+                y1=depth_sample_bbox["y1"],
+                x2=depth_sample_bbox["x2"],
+                y2=depth_sample_bbox["y2"],
+                margin_ratio=model_depth_sample_margin_ratio,
+            )
+            if sampled_model_depth is not None:
+                model_depth_metadata = {
+                    "value": float(sampled_model_depth),
+                    "provenance": model_depth_measurement.provenance,
+                    "frame_reference": model_depth_measurement.frame_reference,
+                    "frame_timestamp": float(model_depth_measurement.frame_timestamp),
+                    "produced_at": float(model_depth_measurement.produced_at),
+                    "freshness_seconds": (
+                        None
+                        if model_depth_freshness_seconds is None
+                        else float(model_depth_freshness_seconds)
+                    ),
+                    "device": model_depth_measurement.device,
+                    "inference_latency_ms": float(model_depth_measurement.inference_latency_ms),
+                    "finite_ratio": float(model_depth_measurement.finite_ratio),
+                    "positive_ratio": float(model_depth_measurement.positive_ratio),
+                    "quality_flags": list(model_depth_measurement.quality_flags),
+                    "association_mode": model_depth_association_mode,
+                    "association_iou": model_depth_association_iou,
+                    "target_frame_reference": frame_reference,
+                }
+                quality_flags.append("model_depth_available")
+                if model_depth_association_mode == "historical_track_id_iou":
+                    quality_flags.append("model_depth_historical_association")
+            else:
+                quality_flags.append("model_depth_sampling_unavailable")
+        elif model_depth_measurement is not None:
+            quality_flags.append("model_depth_historical_association_unavailable")
+
         if relative_depth is not None:
             quality_flags.append("relative_depth_estimate:image_geometry")
         else:
@@ -178,6 +304,7 @@ def build_tracking_frame_outputs(
             quality_flags=observation.quality_flags,
             confidence=observation.detection_confidence,
             relative_depth=relative_depth,
+            model_depth=model_depth_metadata,
         )
 
         tracking_candidates.append(
@@ -198,6 +325,7 @@ def build_tracking_frame_outputs(
                 motion_history=motion_history,
                 app_identity_id=None,
                 detection_reference=detection_reference,
+                model_depth=model_depth_metadata,
             )
         )
 
@@ -214,6 +342,7 @@ def build_tracking_frame_outputs(
                 "x": round(center_x, 2),
                 "y": round(center_y, 2),
                 "relative_depth": relative_depth,
+                "model_depth": model_depth_metadata,
                 "position_kind": position_kind,
                 "ground_coordinate_unit": ground_unit,
                 "position_frame": position_kind,
