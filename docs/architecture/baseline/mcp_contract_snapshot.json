@@ -1,0 +1,2108 @@
+{
+  "tool_count_registered": 46,
+  "measurement_note": "Tools introspected from agents.registry.mcp._tool_manager after server import-side registration; no tool invocation performed.",
+  "tools": [
+    {
+      "name": "clear_ground_plane_calibration",
+      "description": "Delete dashboard ground-plane calibration file if present.",
+      "owner_module": "agents.orchestration.tools.calibration",
+      "owner_function": "clear_ground_plane_calibration",
+      "owner_qualified": "agents.orchestration.tools.calibration.clear_ground_plane_calibration",
+      "parameters_schema": {
+        "properties": {},
+        "title": "clear_ground_plane_calibrationArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "clear_ground_plane_calibrationDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "calibration_path",
+        "cleared"
+      ]
+    },
+    {
+      "name": "dashboard_bootstrap",
+      "description": "Optionally apply calibration, start/restart dashboard, wait readiness, and return lifecycle status.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "dashboard_bootstrap",
+      "owner_qualified": "agents.orchestration.tools.control.dashboard_bootstrap",
+      "parameters_schema": {
+        "properties": {
+          "calibration": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Calibration"
+          },
+          "restart_if_running": {
+            "default": false,
+            "title": "Restart If Running",
+            "type": "boolean"
+          },
+          "force_stop": {
+            "default": false,
+            "title": "Force Stop",
+            "type": "boolean"
+          },
+          "stop_timeout_seconds": {
+            "default": 5.0,
+            "title": "Stop Timeout Seconds",
+            "type": "number"
+          },
+          "start_timeout_seconds": {
+            "default": 10.0,
+            "title": "Start Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "dashboard_bootstrapArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "calibration",
+        "restart_if_running",
+        "force_stop",
+        "stop_timeout_seconds",
+        "start_timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "calibration": null,
+        "restart_if_running": false,
+        "force_stop": false,
+        "stop_timeout_seconds": 5.0,
+        "start_timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": [
+        "bootstrapped",
+        "calibration_result",
+        "lifecycle",
+        "orchestration",
+        "restart_if_running"
+      ]
+    },
+    {
+      "name": "dashboard_demo_status",
+      "description": "Return current dashboard process status including PID and exit code.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "dashboard_demo_status",
+      "owner_qualified": "agents.orchestration.tools.control.dashboard_demo_status",
+      "parameters_schema": {
+        "properties": {},
+        "title": "dashboard_demo_statusArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": null,
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "dashboard_depth_coverage_metrics",
+      "description": "Return latest relative-depth coverage and trend over recent radar snapshots.",
+      "owner_module": "agents.orchestration.tools.metrics",
+      "owner_function": "dashboard_depth_coverage_metrics",
+      "owner_qualified": "agents.orchestration.tools.metrics.dashboard_depth_coverage_metrics",
+      "parameters_schema": {
+        "properties": {
+          "sample_limit": {
+            "default": 50,
+            "title": "Sample Limit",
+            "type": "integer"
+          }
+        },
+        "title": "dashboard_depth_coverage_metricsArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "sample_limit"
+      ],
+      "argument_defaults": {
+        "sample_limit": 50
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "dashboard_depth_coverage_metricsDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "errors",
+        "latest_coverage",
+        "sample_limit",
+        "source_files",
+        "timestamp",
+        "trend"
+      ]
+    },
+    {
+      "name": "dashboard_health_status",
+      "description": "Return dashboard health summary derived from captures/latest_radar_state.json.",
+      "owner_module": "agents.orchestration.tools.health",
+      "owner_function": "dashboard_health_status",
+      "owner_qualified": "agents.orchestration.tools.health.dashboard_health_status",
+      "parameters_schema": {
+        "properties": {},
+        "title": "dashboard_health_statusArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "dashboard_health_statusDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "error",
+        "radar_state_path"
+      ]
+    },
+    {
+      "name": "dashboard_latency_continuity_metrics",
+      "description": "Return dashboard latency and continuity metrics from capture snapshots.",
+      "owner_module": "agents.orchestration.tools.metrics",
+      "owner_function": "dashboard_latency_continuity_metrics",
+      "owner_qualified": "agents.orchestration.tools.metrics.dashboard_latency_continuity_metrics",
+      "parameters_schema": {
+        "properties": {},
+        "title": "dashboard_latency_continuity_metricsArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "dashboard_latency_continuity_metricsDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "captures_dir",
+        "continuity",
+        "counts",
+        "errors",
+        "latency",
+        "source_files",
+        "timestamps"
+      ]
+    },
+    {
+      "name": "dashboard_lifecycle_status",
+      "description": "Return merged lifecycle status across process, health, and calibration checks.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "dashboard_lifecycle_status",
+      "owner_qualified": "agents.orchestration.tools.control.dashboard_lifecycle_status",
+      "parameters_schema": {
+        "properties": {
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          }
+        },
+        "title": "dashboard_lifecycle_statusArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "max_observation_age_seconds"
+      ],
+      "argument_defaults": {
+        "max_observation_age_seconds": 3.0
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": [
+        "calibration",
+        "health",
+        "health_available",
+        "max_observation_age_seconds",
+        "observations_fresh",
+        "process",
+        "ready",
+        "running"
+      ]
+    },
+    {
+      "name": "dashboard_tracking_quality_report",
+      "description": "Return consolidated tracking quality report from latency, continuity, depth, and event health metrics.",
+      "owner_module": "agents.orchestration.tools.metrics",
+      "owner_function": "dashboard_tracking_quality_report",
+      "owner_qualified": "agents.orchestration.tools.metrics.dashboard_tracking_quality_report",
+      "parameters_schema": {
+        "properties": {
+          "event_window_size": {
+            "default": 100,
+            "title": "Event Window Size",
+            "type": "integer"
+          },
+          "depth_sample_limit": {
+            "default": 50,
+            "title": "Depth Sample Limit",
+            "type": "integer"
+          }
+        },
+        "title": "dashboard_tracking_quality_reportArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "event_window_size",
+        "depth_sample_limit"
+      ],
+      "argument_defaults": {
+        "event_window_size": 100,
+        "depth_sample_limit": 50
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "dashboard_tracking_quality_reportDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "depth_coverage",
+        "errors",
+        "event_health",
+        "inputs",
+        "latency_continuity",
+        "quality_status",
+        "signals",
+        "summary"
+      ]
+    },
+    {
+      "name": "detect_objects",
+      "description": "Return the newest available tracking frame from a UDP address.",
+      "owner_module": "agents.orchestration.tools.detect_objects",
+      "owner_function": "detect_objects",
+      "owner_qualified": "agents.orchestration.tools.detect_objects.detect_objects",
+      "parameters_schema": {
+        "properties": {
+          "address": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Address",
+            "type": "array"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "title": "detect_objectsArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "address"
+      ],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "detect_objectsOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "get_ground_plane_calibration",
+      "description": "Return current dashboard ground-plane calibration file contents.",
+      "owner_module": "agents.orchestration.tools.calibration",
+      "owner_function": "get_ground_plane_calibration",
+      "owner_qualified": "agents.orchestration.tools.calibration.get_ground_plane_calibration",
+      "parameters_schema": {
+        "properties": {},
+        "title": "get_ground_plane_calibrationArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "get_ground_plane_calibrationDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "calibration",
+        "calibration_path",
+        "error"
+      ]
+    },
+    {
+      "name": "get_identity_snapshot",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.identity_snapshot",
+      "owner_function": "get_identity_snapshot",
+      "owner_qualified": "agents.orchestration.tools.identity_snapshot.get_identity_snapshot",
+      "parameters_schema": {
+        "properties": {
+          "app_identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "App Identity Id"
+          },
+          "detection_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detection Reference"
+          },
+          "include_history": {
+            "default": false,
+            "title": "Include History",
+            "type": "boolean"
+          },
+          "max_history_entries": {
+            "default": 20,
+            "title": "Max History Entries",
+            "type": "integer"
+          },
+          "max_candidates": {
+            "default": 8,
+            "title": "Max Candidates",
+            "type": "integer"
+          },
+          "min_source_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Min Source Generation"
+          },
+          "min_source_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Min Source Version"
+          },
+          "stale_after_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stale After Seconds"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Investigation Id"
+          },
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Correlation Id"
+          }
+        },
+        "title": "get_identity_snapshotArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "app_identity_id",
+        "detection_reference",
+        "include_history",
+        "max_history_entries",
+        "max_candidates",
+        "min_source_generation",
+        "min_source_version",
+        "stale_after_seconds",
+        "investigation_id",
+        "correlation_id"
+      ],
+      "argument_defaults": {
+        "app_identity_id": null,
+        "detection_reference": null,
+        "include_history": false,
+        "max_history_entries": 20,
+        "max_candidates": 8,
+        "min_source_generation": null,
+        "min_source_version": null,
+        "stale_after_seconds": null,
+        "investigation_id": null,
+        "correlation_id": null
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "get_identity_snapshotDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "get_recent_agent_events",
+      "description": "Return recent structured agent events from captures/agent_events.jsonl.",
+      "owner_module": "agents.orchestration.tools.ops",
+      "owner_function": "get_recent_agent_events",
+      "owner_qualified": "agents.orchestration.tools.ops.get_recent_agent_events",
+      "parameters_schema": {
+        "properties": {
+          "limit": {
+            "default": 20,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "get_recent_agent_eventsArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "limit"
+      ],
+      "argument_defaults": {
+        "limit": 20
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "get_recent_agent_eventsDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "dropped_lines",
+        "error",
+        "event_log_path",
+        "events",
+        "requested_limit",
+        "returned_events"
+      ]
+    },
+    {
+      "name": "get_track_evidence_history",
+      "description": "",
+      "owner_module": "agents.observation.tools.track_evidence_history",
+      "owner_function": "get_track_evidence_history",
+      "owner_qualified": "agents.observation.tools.track_evidence_history.get_track_evidence_history",
+      "parameters_schema": {
+        "properties": {
+          "track_id": {
+            "title": "Track Id",
+            "type": "string"
+          },
+          "max_messages": {
+            "default": 5,
+            "title": "Max Messages",
+            "type": "integer"
+          },
+          "max_history_records": {
+            "default": 10,
+            "title": "Max History Records",
+            "type": "integer"
+          },
+          "max_scan_records": {
+            "default": 120,
+            "title": "Max Scan Records",
+            "type": "integer"
+          },
+          "now_timestamp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Now Timestamp"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Investigation Id"
+          },
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Correlation Id"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "title": "get_track_evidence_historyArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "track_id"
+      ],
+      "optional_arguments": [
+        "max_messages",
+        "max_history_records",
+        "max_scan_records",
+        "now_timestamp",
+        "investigation_id",
+        "correlation_id"
+      ],
+      "argument_defaults": {
+        "max_messages": 5,
+        "max_history_records": 10,
+        "max_scan_records": 120,
+        "now_timestamp": null,
+        "investigation_id": null,
+        "correlation_id": null
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "get_track_evidence_historyDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "envelopes_dir",
+        "error",
+        "evidence_root_dir",
+        "mutation_authorization_reason",
+        "mutation_authorized",
+        "state",
+        "track_id"
+      ]
+    },
+    {
+      "name": "get_tracking_visual_evidence",
+      "description": "",
+      "owner_module": "agents.observation.tools.evidence",
+      "owner_function": "get_tracking_visual_evidence",
+      "owner_qualified": "agents.observation.tools.evidence.get_tracking_visual_evidence",
+      "parameters_schema": {
+        "properties": {
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "get_tracking_visual_evidenceArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "message_id"
+      ],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "get_tracking_visual_evidenceDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "bounded_history",
+        "frame_reference",
+        "image_evidence",
+        "measurement_provenance",
+        "message_id",
+        "preflight",
+        "source_references",
+        "timestamp",
+        "track_id"
+      ]
+    },
+    {
+      "name": "live_tracking",
+      "description": "Start live YOLO tracking from a webcam or an optional video file.",
+      "owner_module": "agents.orchestration.tools.live_tracking",
+      "owner_function": "live_tracking",
+      "owner_qualified": "agents.orchestration.tools.live_tracking.live_tracking",
+      "parameters_schema": {
+        "properties": {
+          "video_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Video Path"
+          }
+        },
+        "title": "live_trackingArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "video_path"
+      ],
+      "argument_defaults": {
+        "video_path": null
+      },
+      "output_schema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "live_trackingOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "orchestration_bootstrap",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "orchestration_bootstrap",
+      "owner_qualified": "agents.orchestration.tools.control.orchestration_bootstrap",
+      "parameters_schema": {
+        "properties": {
+          "calibration": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Calibration"
+          },
+          "restart_if_running": {
+            "default": false,
+            "title": "Restart If Running",
+            "type": "boolean"
+          },
+          "force_stop": {
+            "default": false,
+            "title": "Force Stop",
+            "type": "boolean"
+          },
+          "stop_timeout_seconds": {
+            "default": 5.0,
+            "title": "Stop Timeout Seconds",
+            "type": "number"
+          },
+          "start_timeout_seconds": {
+            "default": 10.0,
+            "title": "Start Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "orchestration_bootstrapArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "calibration",
+        "restart_if_running",
+        "force_stop",
+        "stop_timeout_seconds",
+        "start_timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "calibration": null,
+        "restart_if_running": false,
+        "force_stop": false,
+        "stop_timeout_seconds": 5.0,
+        "start_timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "orchestration_demo_status",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "orchestration_demo_status",
+      "owner_qualified": "agents.orchestration.tools.control.orchestration_demo_status",
+      "parameters_schema": {
+        "properties": {},
+        "title": "orchestration_demo_statusArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": null,
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "orchestration_depth_coverage_metrics",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.metrics",
+      "owner_function": "orchestration_depth_coverage_metrics",
+      "owner_qualified": "agents.orchestration.tools.metrics.orchestration_depth_coverage_metrics",
+      "parameters_schema": {
+        "properties": {
+          "sample_limit": {
+            "default": 50,
+            "title": "Sample Limit",
+            "type": "integer"
+          }
+        },
+        "title": "orchestration_depth_coverage_metricsArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "sample_limit"
+      ],
+      "argument_defaults": {
+        "sample_limit": 50
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "orchestration_depth_coverage_metricsDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "orchestration_health_status",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.health",
+      "owner_function": "orchestration_health_status",
+      "owner_qualified": "agents.orchestration.tools.health.orchestration_health_status",
+      "parameters_schema": {
+        "properties": {},
+        "title": "orchestration_health_statusArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "orchestration_health_statusDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "orchestration_latency_continuity_metrics",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.metrics",
+      "owner_function": "orchestration_latency_continuity_metrics",
+      "owner_qualified": "agents.orchestration.tools.metrics.orchestration_latency_continuity_metrics",
+      "parameters_schema": {
+        "properties": {},
+        "title": "orchestration_latency_continuity_metricsArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "orchestration_latency_continuity_metricsDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "orchestration_lifecycle_status",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "orchestration_lifecycle_status",
+      "owner_qualified": "agents.orchestration.tools.control.orchestration_lifecycle_status",
+      "parameters_schema": {
+        "properties": {
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          }
+        },
+        "title": "orchestration_lifecycle_statusArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "max_observation_age_seconds"
+      ],
+      "argument_defaults": {
+        "max_observation_age_seconds": 3.0
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "orchestration_tracking_quality_report",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.metrics",
+      "owner_function": "orchestration_tracking_quality_report",
+      "owner_qualified": "agents.orchestration.tools.metrics.orchestration_tracking_quality_report",
+      "parameters_schema": {
+        "properties": {
+          "event_window_size": {
+            "default": 100,
+            "title": "Event Window Size",
+            "type": "integer"
+          },
+          "depth_sample_limit": {
+            "default": 50,
+            "title": "Depth Sample Limit",
+            "type": "integer"
+          }
+        },
+        "title": "orchestration_tracking_quality_reportArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "event_window_size",
+        "depth_sample_limit"
+      ],
+      "argument_defaults": {
+        "event_window_size": 100,
+        "depth_sample_limit": 50
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "orchestration_tracking_quality_reportDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "prune_agent_event_log",
+      "description": "Prune old agent event log lines and optionally archive removed lines.",
+      "owner_module": "agents.orchestration.tools.ops",
+      "owner_function": "prune_agent_event_log",
+      "owner_qualified": "agents.orchestration.tools.ops.prune_agent_event_log",
+      "parameters_schema": {
+        "properties": {
+          "max_events_keep": {
+            "default": 5000,
+            "title": "Max Events Keep",
+            "type": "integer"
+          },
+          "archive_removed_events": {
+            "default": true,
+            "title": "Archive Removed Events",
+            "type": "boolean"
+          }
+        },
+        "title": "prune_agent_event_logArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "max_events_keep",
+        "archive_removed_events"
+      ],
+      "argument_defaults": {
+        "max_events_keep": 5000,
+        "archive_removed_events": true
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "prune_agent_event_logDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "archive_path",
+        "available",
+        "error",
+        "event_log_path",
+        "pruned",
+        "removed_lines",
+        "total_lines_after",
+        "total_lines_before"
+      ]
+    },
+    {
+      "name": "restart_dashboard_and_wait_ready",
+      "description": "Restart dashboard process and wait until fresh observations are available or timeout.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "restart_dashboard_and_wait_ready",
+      "owner_qualified": "agents.orchestration.tools.control.restart_dashboard_and_wait_ready",
+      "parameters_schema": {
+        "properties": {
+          "force_stop": {
+            "default": false,
+            "title": "Force Stop",
+            "type": "boolean"
+          },
+          "stop_timeout_seconds": {
+            "default": 5.0,
+            "title": "Stop Timeout Seconds",
+            "type": "number"
+          },
+          "start_timeout_seconds": {
+            "default": 10.0,
+            "title": "Start Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "restart_dashboard_and_wait_readyArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "force_stop",
+        "stop_timeout_seconds",
+        "start_timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "force_stop": false,
+        "stop_timeout_seconds": 5.0,
+        "start_timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": [
+        "readiness",
+        "restarted",
+        "start",
+        "stop"
+      ]
+    },
+    {
+      "name": "restart_orchestration_and_wait_ready",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "restart_orchestration_and_wait_ready",
+      "owner_qualified": "agents.orchestration.tools.control.restart_orchestration_and_wait_ready",
+      "parameters_schema": {
+        "properties": {
+          "force_stop": {
+            "default": false,
+            "title": "Force Stop",
+            "type": "boolean"
+          },
+          "stop_timeout_seconds": {
+            "default": 5.0,
+            "title": "Stop Timeout Seconds",
+            "type": "number"
+          },
+          "start_timeout_seconds": {
+            "default": 10.0,
+            "title": "Start Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "restart_orchestration_and_wait_readyArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "force_stop",
+        "stop_timeout_seconds",
+        "start_timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "force_stop": false,
+        "stop_timeout_seconds": 5.0,
+        "start_timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "run_reasoning_cycle_and_log",
+      "description": "Run a bounded reasoning cycle for current tracks and append structured events.",
+      "owner_module": "agents.orchestration.tools.ops",
+      "owner_function": "run_reasoning_cycle_and_log",
+      "owner_qualified": "agents.orchestration.tools.ops.run_reasoning_cycle_and_log",
+      "parameters_schema": {
+        "properties": {
+          "request_evidence_on_uncertainty": {
+            "default": true,
+            "title": "Request Evidence On Uncertainty",
+            "type": "boolean"
+          },
+          "max_tracks": {
+            "default": 10,
+            "title": "Max Tracks",
+            "type": "integer"
+          },
+          "event_origin": {
+            "default": "production_monitor",
+            "title": "Event Origin",
+            "type": "string"
+          }
+        },
+        "title": "run_reasoning_cycle_and_logArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "request_evidence_on_uncertainty",
+        "max_tracks",
+        "event_origin"
+      ],
+      "argument_defaults": {
+        "request_evidence_on_uncertainty": true,
+        "max_tracks": 10,
+        "event_origin": "production_monitor"
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "run_reasoning_cycle_and_logDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "set_ground_plane_calibration",
+      "description": "Save and validate dashboard ground-plane calibration JSON payload.",
+      "owner_module": "agents.orchestration.tools.calibration",
+      "owner_function": "set_ground_plane_calibration",
+      "owner_qualified": "agents.orchestration.tools.calibration.set_ground_plane_calibration",
+      "parameters_schema": {
+        "properties": {
+          "calibration": {
+            "additionalProperties": true,
+            "title": "Calibration",
+            "type": "object"
+          }
+        },
+        "required": [
+          "calibration"
+        ],
+        "title": "set_ground_plane_calibrationArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "calibration"
+      ],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "set_ground_plane_calibrationDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "calibration_path",
+        "ground_coordinate_unit",
+        "matrix_shape",
+        "saved"
+      ]
+    },
+    {
+      "name": "simulate_evidence_request",
+      "description": "",
+      "owner_module": "agents.reasoning.tools.evidence_request",
+      "owner_function": "simulate_evidence_request",
+      "owner_qualified": "agents.reasoning.tools.evidence_request.simulate_evidence_request",
+      "parameters_schema": {
+        "properties": {
+          "track_id": {
+            "title": "Track Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id",
+          "reason"
+        ],
+        "title": "simulate_evidence_requestArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "track_id",
+        "reason"
+      ],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "simulate_evidence_requestDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "simulate_observation_summary",
+      "description": "",
+      "owner_module": "agents.reasoning.tools.observation_summary",
+      "owner_function": "simulate_observation_summary",
+      "owner_qualified": "agents.reasoning.tools.observation_summary.simulate_observation_summary",
+      "parameters_schema": {
+        "properties": {
+          "track_id": {
+            "title": "Track Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "title": "simulate_observation_summaryArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "track_id"
+      ],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "simulate_observation_summaryDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "simulate_reasoning_assessment",
+      "description": "",
+      "owner_module": "agents.reasoning.tools.reasoning_assessment",
+      "owner_function": "simulate_reasoning_assessment",
+      "owner_qualified": "agents.reasoning.tools.reasoning_assessment.simulate_reasoning_assessment",
+      "parameters_schema": {
+        "properties": {
+          "track_id": {
+            "title": "Track Id",
+            "type": "string"
+          },
+          "request_evidence_on_uncertainty": {
+            "default": true,
+            "title": "Request Evidence On Uncertainty",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "title": "simulate_reasoning_assessmentArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "track_id"
+      ],
+      "optional_arguments": [
+        "request_evidence_on_uncertainty"
+      ],
+      "argument_defaults": {
+        "request_evidence_on_uncertainty": true
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "simulate_reasoning_assessmentDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "simulate_visual_tracking_association",
+      "description": "",
+      "owner_module": "agents.tracking.tools.visual_tracking",
+      "owner_function": "simulate_visual_tracking_association",
+      "owner_qualified": "agents.tracking.tools.visual_tracking.simulate_visual_tracking_association",
+      "parameters_schema": {
+        "properties": {
+          "detections": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Detections",
+            "type": "array"
+          },
+          "frame_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Frame Reference"
+          },
+          "event_reasons": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Event Reasons"
+          },
+          "timeout_seconds": {
+            "default": 1.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "detections"
+        ],
+        "title": "simulate_visual_tracking_associationArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "detections"
+      ],
+      "optional_arguments": [
+        "frame_reference",
+        "event_reasons",
+        "timeout_seconds"
+      ],
+      "argument_defaults": {
+        "frame_reference": null,
+        "event_reasons": null,
+        "timeout_seconds": 1.0
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "simulate_visual_tracking_associationDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "detection_count",
+        "error",
+        "observation",
+        "proposal_count",
+        "vlm_model"
+      ]
+    },
+    {
+      "name": "start_dashboard_and_wait_ready",
+      "description": "Start dashboard demo and block until observations are fresh or timeout is reached.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "start_dashboard_and_wait_ready",
+      "owner_qualified": "agents.orchestration.tools.control.start_dashboard_and_wait_ready",
+      "parameters_schema": {
+        "properties": {
+          "timeout_seconds": {
+            "default": 10.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "start_dashboard_and_wait_readyArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": [
+        "readiness",
+        "start_message",
+        "started"
+      ]
+    },
+    {
+      "name": "start_dashboard_demo",
+      "description": "Start the dashboard demo in the background and return immediately.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "start_dashboard_demo",
+      "owner_qualified": "agents.orchestration.tools.control.start_dashboard_demo",
+      "parameters_schema": {
+        "properties": {},
+        "title": "start_dashboard_demoArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "start_dashboard_demoOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "start_orchestration_and_wait_ready",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "start_orchestration_and_wait_ready",
+      "owner_qualified": "agents.orchestration.tools.control.start_orchestration_and_wait_ready",
+      "parameters_schema": {
+        "properties": {
+          "timeout_seconds": {
+            "default": 10.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "start_orchestration_and_wait_readyArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "start_orchestration_demo",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "start_orchestration_demo",
+      "owner_qualified": "agents.orchestration.tools.control.start_orchestration_demo",
+      "parameters_schema": {
+        "properties": {},
+        "title": "start_orchestration_demoArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "start_orchestration_demoOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "stop_dashboard_and_confirm",
+      "description": "Stop dashboard demo and poll until process is confirmed stopped or timeout occurs.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "stop_dashboard_and_confirm",
+      "owner_qualified": "agents.orchestration.tools.control.stop_dashboard_and_confirm",
+      "parameters_schema": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "timeout_seconds": {
+            "default": 5.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.1,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "stop_dashboard_and_confirmArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "force",
+        "timeout_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "force": false,
+        "timeout_seconds": 5.0,
+        "poll_interval_seconds": 0.1
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": [
+        "attempts",
+        "status",
+        "stop_message",
+        "stopped",
+        "timeout_seconds"
+      ]
+    },
+    {
+      "name": "stop_dashboard_demo",
+      "description": "Stop the running dashboard demo process.",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "stop_dashboard_demo",
+      "owner_qualified": "agents.orchestration.tools.control.stop_dashboard_demo",
+      "parameters_schema": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          }
+        },
+        "title": "stop_dashboard_demoArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "force"
+      ],
+      "argument_defaults": {
+        "force": false
+      },
+      "output_schema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "stop_dashboard_demoOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "stop_orchestration_and_confirm",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "stop_orchestration_and_confirm",
+      "owner_qualified": "agents.orchestration.tools.control.stop_orchestration_and_confirm",
+      "parameters_schema": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "timeout_seconds": {
+            "default": 5.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.1,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "stop_orchestration_and_confirmArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "force",
+        "timeout_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "force": false,
+        "timeout_seconds": 5.0,
+        "poll_interval_seconds": 0.1
+      },
+      "output_schema": null,
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "stop_orchestration_demo",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.control",
+      "owner_function": "stop_orchestration_demo",
+      "owner_qualified": "agents.orchestration.tools.control.stop_orchestration_demo",
+      "parameters_schema": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          }
+        },
+        "title": "stop_orchestration_demoArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "force"
+      ],
+      "argument_defaults": {
+        "force": false
+      },
+      "output_schema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "stop_orchestration_demoOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "summarize_agent_event_health",
+      "description": "Summarize recent agent event health from captures/agent_events.jsonl.",
+      "owner_module": "agents.orchestration.tools.ops",
+      "owner_function": "summarize_agent_event_health",
+      "owner_qualified": "agents.orchestration.tools.ops.summarize_agent_event_health",
+      "parameters_schema": {
+        "properties": {
+          "window_size": {
+            "default": 100,
+            "title": "Window Size",
+            "type": "integer"
+          }
+        },
+        "title": "summarize_agent_event_healthArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "window_size"
+      ],
+      "argument_defaults": {
+        "window_size": 100
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "summarize_agent_event_healthDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "agent_error_code_counts",
+        "agent_error_trends",
+        "assessment_label_counts",
+        "available",
+        "collaboration_signals",
+        "dropped_lines",
+        "error",
+        "event_log_path",
+        "freshness",
+        "handoff_validation",
+        "latency",
+        "returned_events",
+        "status",
+        "time_window",
+        "window_size"
+      ]
+    },
+    {
+      "name": "validate_ground_plane_calibration",
+      "description": "Validate current dashboard calibration file and return summary metadata.",
+      "owner_module": "agents.orchestration.tools.calibration",
+      "owner_function": "validate_ground_plane_calibration",
+      "owner_qualified": "agents.orchestration.tools.calibration.validate_ground_plane_calibration",
+      "parameters_schema": {
+        "properties": {},
+        "title": "validate_ground_plane_calibrationArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "validate_ground_plane_calibrationDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "calibration_path",
+        "error",
+        "ground_coordinate_unit",
+        "matrix_shape",
+        "valid"
+      ]
+    },
+    {
+      "name": "verify_dashboard_pipeline_contract",
+      "description": "Validate latest radar-state payload against critical connected-pipeline contract checks.",
+      "owner_module": "agents.orchestration.tools.health",
+      "owner_function": "verify_dashboard_pipeline_contract",
+      "owner_qualified": "agents.orchestration.tools.health.verify_dashboard_pipeline_contract",
+      "parameters_schema": {
+        "properties": {
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "require_live_pipeline": {
+            "default": false,
+            "title": "Require Live Pipeline",
+            "type": "boolean"
+          }
+        },
+        "title": "verify_dashboard_pipeline_contractArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "max_observation_age_seconds",
+        "require_live_pipeline"
+      ],
+      "argument_defaults": {
+        "max_observation_age_seconds": 3.0,
+        "require_live_pipeline": false
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "verify_dashboard_pipeline_contractDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "error",
+        "findings",
+        "radar_state_path",
+        "ready",
+        "status",
+        "summary"
+      ]
+    },
+    {
+      "name": "verify_orchestration_pipeline_contract",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.health",
+      "owner_function": "verify_orchestration_pipeline_contract",
+      "owner_qualified": "agents.orchestration.tools.health.verify_orchestration_pipeline_contract",
+      "parameters_schema": {
+        "properties": {
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "require_live_pipeline": {
+            "default": false,
+            "title": "Require Live Pipeline",
+            "type": "boolean"
+          }
+        },
+        "title": "verify_orchestration_pipeline_contractArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "max_observation_age_seconds",
+        "require_live_pipeline"
+      ],
+      "argument_defaults": {
+        "max_observation_age_seconds": 3.0,
+        "require_live_pipeline": false
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "verify_orchestration_pipeline_contractDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    },
+    {
+      "name": "verify_tracking_visual_evidence",
+      "description": "",
+      "owner_module": "agents.observation.tools.evidence",
+      "owner_function": "verify_tracking_visual_evidence",
+      "owner_qualified": "agents.observation.tools.evidence.verify_tracking_visual_evidence",
+      "parameters_schema": {
+        "properties": {
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "verify_tracking_visual_evidenceArguments",
+        "type": "object"
+      },
+      "required_arguments": [
+        "message_id"
+      ],
+      "optional_arguments": [],
+      "argument_defaults": {},
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "verify_tracking_visual_evidenceDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "available",
+        "envelope",
+        "llm_meta",
+        "measurement_provenance",
+        "message_id",
+        "preflight",
+        "validation"
+      ]
+    },
+    {
+      "name": "wait_for_dashboard_ready",
+      "description": "Poll dashboard health until fresh observations are available or timeout occurs.",
+      "owner_module": "agents.orchestration.tools.health",
+      "owner_function": "wait_for_dashboard_ready",
+      "owner_qualified": "agents.orchestration.tools.health.wait_for_dashboard_ready",
+      "parameters_schema": {
+        "properties": {
+          "timeout_seconds": {
+            "default": 10.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "wait_for_dashboard_readyArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "wait_for_dashboard_readyDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": [
+        "attempts",
+        "ready",
+        "status",
+        "timeout_seconds"
+      ]
+    },
+    {
+      "name": "wait_for_orchestration_ready",
+      "description": "",
+      "owner_module": "agents.orchestration.tools.health",
+      "owner_function": "wait_for_orchestration_ready",
+      "owner_qualified": "agents.orchestration.tools.health.wait_for_orchestration_ready",
+      "parameters_schema": {
+        "properties": {
+          "timeout_seconds": {
+            "default": 10.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "max_observation_age_seconds": {
+            "default": 3.0,
+            "title": "Max Observation Age Seconds",
+            "type": "number"
+          },
+          "poll_interval_seconds": {
+            "default": 0.25,
+            "title": "Poll Interval Seconds",
+            "type": "number"
+          }
+        },
+        "title": "wait_for_orchestration_readyArguments",
+        "type": "object"
+      },
+      "required_arguments": [],
+      "optional_arguments": [
+        "timeout_seconds",
+        "max_observation_age_seconds",
+        "poll_interval_seconds"
+      ],
+      "argument_defaults": {
+        "timeout_seconds": 10.0,
+        "max_observation_age_seconds": 3.0,
+        "poll_interval_seconds": 0.25
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "wait_for_orchestration_readyDictOutput",
+        "type": "object"
+      },
+      "representative_offline_response_keys": []
+    }
+  ],
+  "aliases_same_owner_function": {},
+  "registration_ownership_by_module": {
+    "agents.observation.tools.evidence": [
+      "get_tracking_visual_evidence",
+      "verify_tracking_visual_evidence"
+    ],
+    "agents.observation.tools.track_evidence_history": [
+      "get_track_evidence_history"
+    ],
+    "agents.orchestration.tools.calibration": [
+      "clear_ground_plane_calibration",
+      "get_ground_plane_calibration",
+      "set_ground_plane_calibration",
+      "validate_ground_plane_calibration"
+    ],
+    "agents.orchestration.tools.control": [
+      "dashboard_bootstrap",
+      "dashboard_demo_status",
+      "dashboard_lifecycle_status",
+      "orchestration_bootstrap",
+      "orchestration_demo_status",
+      "orchestration_lifecycle_status",
+      "restart_dashboard_and_wait_ready",
+      "restart_orchestration_and_wait_ready",
+      "start_dashboard_and_wait_ready",
+      "start_dashboard_demo",
+      "start_orchestration_and_wait_ready",
+      "start_orchestration_demo",
+      "stop_dashboard_and_confirm",
+      "stop_dashboard_demo",
+      "stop_orchestration_and_confirm",
+      "stop_orchestration_demo"
+    ],
+    "agents.orchestration.tools.detect_objects": [
+      "detect_objects"
+    ],
+    "agents.orchestration.tools.health": [
+      "dashboard_health_status",
+      "orchestration_health_status",
+      "verify_dashboard_pipeline_contract",
+      "verify_orchestration_pipeline_contract",
+      "wait_for_dashboard_ready",
+      "wait_for_orchestration_ready"
+    ],
+    "agents.orchestration.tools.identity_snapshot": [
+      "get_identity_snapshot"
+    ],
+    "agents.orchestration.tools.live_tracking": [
+      "live_tracking"
+    ],
+    "agents.orchestration.tools.metrics": [
+      "dashboard_depth_coverage_metrics",
+      "dashboard_latency_continuity_metrics",
+      "dashboard_tracking_quality_report",
+      "orchestration_depth_coverage_metrics",
+      "orchestration_latency_continuity_metrics",
+      "orchestration_tracking_quality_report"
+    ],
+    "agents.orchestration.tools.ops": [
+      "get_recent_agent_events",
+      "prune_agent_event_log",
+      "run_reasoning_cycle_and_log",
+      "summarize_agent_event_health"
+    ],
+    "agents.reasoning.tools.evidence_request": [
+      "simulate_evidence_request"
+    ],
+    "agents.reasoning.tools.observation_summary": [
+      "simulate_observation_summary"
+    ],
+    "agents.reasoning.tools.reasoning_assessment": [
+      "simulate_reasoning_assessment"
+    ],
+    "agents.tracking.tools.visual_tracking": [
+      "simulate_visual_tracking_association"
+    ]
+  },
+  "compatibility_wrappers_known": {
+    "agents/orchestration/metrics.py": "compatibility re-export",
+    "agents/reasoning/reasoning_assessment_runtime.py": "compatibility re-export",
+    "agents/orchestration/ops_orchestration.py": "compatibility re-export"
+  }
+}

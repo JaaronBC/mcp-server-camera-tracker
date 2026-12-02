@@ -10,9 +10,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import main
-from agents.orchestration.runtime import flow as runtime_flow
-from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
-from agents.orchestration.tools import ops
+from camera_tracker.agents.orchestration.runtime import flow as runtime_flow
+from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
+from camera_tracker.agents.orchestration.tools import ops
 
 
 class _FakeSession:
@@ -153,7 +153,7 @@ class TestObservationSchedulerIntegration(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, environment, clear=False):
                 with patch("main.runtime_agent.make_monitor_movement", side_effect=fake_make_monitor_movement):
                     with patch(
-                        "agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
+                        "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
                         side_effect=make_result,
                     ):
                         first_eval = ops._evaluate_track_for_cycle(
@@ -251,11 +251,11 @@ class TestObservationSchedulerIntegration(unittest.IsolatedAsyncioTestCase):
                     )
 
                 with patch(
-                    "agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
+                    "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
                     side_effect=make_result,
                 ):
                     with patch(
-                        "agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
+                        "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
                         side_effect=fake_followup,
                     ):
                         second_eval = ops._evaluate_track_for_cycle(
@@ -302,7 +302,7 @@ class TestObservationSchedulerIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(wrong_lookup["result_count"], 0)
 
                 with patch(
-                    "agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
+                    "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
                     side_effect=make_result,
                 ):
                     new_first_eval = ops._evaluate_track_for_cycle(
@@ -337,11 +337,11 @@ class TestObservationSchedulerIntegration(unittest.IsolatedAsyncioTestCase):
                 timeout_base["track_id"] = "track-timeout"
                 timeout_base["summary"]["track_id"] = "track-timeout"
                 with patch(
-                    "agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
+                    "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment",
                     return_value=timeout_base,
                 ):
-                    with patch("agents.orchestration.tools.ops.OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS", 1.5):
-                        with patch("agents.orchestration.tools.ops.time.time", return_value=10.0):
+                    with patch("camera_tracker.agents.orchestration.tools.ops.OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS", 1.5):
+                        with patch("camera_tracker.agents.orchestration.tools.ops.time.time", return_value=10.0):
                             timeout_eval = ops._evaluate_track_for_cycle(
                                 "track-timeout",
                                 request_evidence_on_uncertainty=True,

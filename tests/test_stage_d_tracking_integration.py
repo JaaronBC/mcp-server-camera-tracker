@@ -9,24 +9,24 @@ from pathlib import Path
 
 import numpy as np
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.coordinator import AgentCoordinator
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.tracking_loop import (
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard.tracking_loop import (
     _consume_tracking_observation_feedback,
     _generate_tracking_estimate_proposals,
 )
-from agents.orchestration.runtime import flow as runtime_flow
-from agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
-from agents.orchestration.runtime.verification_queue import (
+from camera_tracker.agents.orchestration.runtime import flow as runtime_flow
+from camera_tracker.agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
+from camera_tracker.agents.orchestration.runtime.verification_queue import (
     VerificationQueueManager,
     VerificationQueueRequest,
 )
-from agents.tracking.evidence_packaging import TrackingEvidencePackager
-from agents.tracking.evidence_store import TrackingEvidenceStore
-from agents.tracking.estimate_proposals import TrackingEstimateProposalEngine
-from agents.tracking.observation_feedback import TrackingObservationFeedbackConsumer
-from agents.tracking.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
+from camera_tracker.core.evidence.evidence_packaging import TrackingEvidencePackager
+from camera_tracker.core.evidence.evidence_store import TrackingEvidenceStore
+from camera_tracker.agents.tracking.estimate_proposals import TrackingEstimateProposalEngine
+from camera_tracker.core.communication.observation_feedback import TrackingObservationFeedbackConsumer
+from camera_tracker.perception.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
 
 
 class _FakeItem:

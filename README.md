@@ -103,8 +103,8 @@ Existing dashboard-prefixed names are retained as compatibility aliases.
 - `simulate_reasoning_assessment(track_id, request_evidence_on_uncertainty=True)`: ingests latest radar state for a track and returns an LLM-backed reasoning assessment plus optional bounded evidence request.
 - `simulate_evidence_request(track_id, reason)`: issues a bounded evidence request for a track and returns request metadata or a bounded-out indicator.
 - `simulate_visual_tracking_association(detections, frame_reference=None, event_reasons=None, timeout_seconds=1.0)`: runs the visual tracking agent on selected frames plus structured perception input and returns coordinator-validated association updates.
-- `run_reasoning_cycle_and_log(request_evidence_on_uncertainty=True, max_tracks=10)`: evaluates active tracks, records per-track status/latency/assessment events to `captures/agent_events.jsonl`, and returns cycle summary.
-- `get_recent_agent_events(limit=20)`: reads recent structured events from `captures/agent_events.jsonl`.
+- `run_reasoning_cycle_and_log(request_evidence_on_uncertainty=True, max_tracks=10)`: evaluates active tracks, records per-track status/latency/assessment events to `data/captures/agent_events.jsonl`, and returns cycle summary.
+- `get_recent_agent_events(limit=20)`: reads recent structured events from `data/captures/agent_events.jsonl`.
 - `summarize_agent_event_health(window_size=100)`: summarizes recent agent events with success/error rates, bounded-out rate, latency percentiles, and assessment-label counts.
 - `prune_agent_event_log(max_events_keep=5000, archive_removed_events=True)`: prunes older event-log lines and optionally writes removed lines to a timestamped archive file.
 - `dashboard_latency_continuity_metrics()`: computes update-latency and basic tracking continuity metrics from current dashboard snapshots and latest tracking history file.
@@ -124,7 +124,7 @@ The dashboard demo is implemented in `agents/dashboard/live_tracking_display.py`
 
 The Tracking Agent now uses a vision-capable VLM (`qwen-3.8-27b`) asynchronously on selected frames/events while preserving YOLO detections as primary measurements.
 
-Tracking-agent system guidance is loaded from `skills/object-identity-tracking/runtime.md` when `TRACKING_SKILL_ENABLED=1`.
+Tracking-agent system guidance is loaded from `src/camera_tracker/core/skills/object-identity-tracking/runtime.md` when `TRACKING_SKILL_ENABLED=1`.
 You can override the default path with `TRACKING_SKILL_PATH`.
 
 Reasoning pipeline agents are also LLM-backed by default:
@@ -208,8 +208,8 @@ Controls:
 
 Live JSON state snapshots are written to:
 
-- `captures/latest_tracking_frame.json`
-- `captures/latest_radar_state.json`
+- `data/captures/latest_tracking_frame.json`
+- `data/captures/latest_radar_state.json`
 
 `latest_radar_state.json` now includes `relative_depth_coverage` with:
 
@@ -220,7 +220,7 @@ Live JSON state snapshots are written to:
 
 Depth coverage trend samples are also appended to:
 
-- `captures/radar_depth_coverage_history.jsonl`
+- `data/captures/radar_depth_coverage_history.jsonl`
 
 For MCP compatibility, the dashboard also emits each frame as UDP JSON on `127.0.0.1:5005` with shape:
 
@@ -251,7 +251,7 @@ A stricter call-site matrix and remaining manual live-verification items are doc
 
 3. **Shared state write:** `agents/dashboard/live_tracking_display.py::run_radar_loop`
 
-- Writes `captures/latest_radar_state.json` with `tracks`, `tracking_agent_observation`, `coordinate_system`, and calibration/status fields.
+- Writes `data/captures/latest_radar_state.json` with `tracks`, `tracking_agent_observation`, `coordinate_system`, and calibration/status fields.
 
 4. **Observation ingestion:** `agents/reasoning/agents/_shared.py::_load_radar_state` and `_ingest_latest_tracks`
 
@@ -267,7 +267,7 @@ A stricter call-site matrix and remaining manual live-verification items are doc
 
 7. **Ops/event output:** `agents/orchestration/agent_ops.py::run_reasoning_cycle_and_log`
 
-- Logs per-track status, agent metadata, handoff validation, and latency to `captures/agent_events.jsonl` for dashboard/health summaries.
+- Logs per-track status, agent metadata, handoff validation, and latency to `data/captures/agent_events.jsonl` for dashboard/health summaries.
 
 ### Milestone 2 scaffolding
 
@@ -282,7 +282,7 @@ Current coordinator tests:
 
 ### Optional ground-plane calibration
 
-If `captures/ground_plane_calibration.json` exists and is valid, the dashboard uses calibrated homography mapping for ground position estimates.
+If `data/captures/ground_plane_calibration.json` exists and is valid, the dashboard uses calibrated homography mapping for ground position estimates.
 
 Supported file formats:
 

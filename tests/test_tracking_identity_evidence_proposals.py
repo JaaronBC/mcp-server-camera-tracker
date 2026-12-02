@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.tracking.agent_tracking import LLMVisualTrackingAgent
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.agents.tracking.agent_tracking import LLMVisualTrackingAgent
 
 
 class _CaptureCompletions:

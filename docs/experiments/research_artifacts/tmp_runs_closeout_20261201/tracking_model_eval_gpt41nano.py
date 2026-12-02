@@ -18,7 +18,7 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agents.tracking.agent_tracking import (
+from camera_tracker.agents.tracking.agent_tracking import (
     DEFAULT_OPENAI_BASE_URL,
     LLMVisualTrackingAgent,
     TRACKING_VLM_MODEL,

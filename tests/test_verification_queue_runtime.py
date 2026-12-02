@@ -20,15 +20,15 @@ if "mcp" not in sys.modules:
     mcp_stub.ClientSession = _StubClientSession
     sys.modules["mcp"] = mcp_stub
 
-import agents.orchestration.runtime.verification_queue as verification_queue_runtime
+import camera_tracker.agents.orchestration.runtime.verification_queue as verification_queue_runtime
 
-from agents.orchestration.runtime.verification_queue import (
+from camera_tracker.agents.orchestration.runtime.verification_queue import (
     VerificationQueueManager,
     VerificationQueueRecord,
     VerificationQueueRequest,
     extract_submission_decisions_from_cycle_payload,
 )
-from agents.tracking.evidence_protection import EvidenceProtectionLock
+from camera_tracker.core.evidence.evidence_protection import EvidenceProtectionLock
 
 
 class _FakeItem:
@@ -1432,15 +1432,15 @@ class TestVerificationQueueRuntime(unittest.IsolatedAsyncioTestCase):
         import numpy as np
         import time
 
-        from agents.contracts import BoundingBox, DetectionCandidate
-        from agents.coordinator import AgentCoordinator
-        from agents.observation.evidence_consumption import (
+        from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+        from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+        from camera_tracker.agents.observation.evidence_consumption import (
             ObservationEvidenceConsumptionError,
             ObservationEvidenceRequest,
             consume_tracking_evidence_by_message_id,
         )
-        from agents.tracking.evidence_packaging import TrackingEvidencePackager
-        from agents.tracking.evidence_store import TrackingEvidenceResolver, TrackingEvidenceStore
+        from camera_tracker.core.evidence.evidence_packaging import TrackingEvidencePackager
+        from camera_tracker.core.evidence.evidence_store import TrackingEvidenceResolver, TrackingEvidenceStore
 
         def _detection(track_id: str, detection_id: str, timestamp: float) -> DetectionCandidate:
             return DetectionCandidate(

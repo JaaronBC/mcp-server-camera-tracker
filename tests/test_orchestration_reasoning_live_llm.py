@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from agents.reasoning.tools import _shared as orchestration_reasoning
+from camera_tracker.agents.reasoning.tools import _shared as orchestration_reasoning
 
 
 class TestOrchestrationReasoningLiveLLM(unittest.TestCase):
@@ -59,7 +59,7 @@ class TestOrchestrationReasoningLiveLLM(unittest.TestCase):
             radar_path = Path(temp_dir) / "latest_radar_state.json"
             self._write_radar_payload(radar_path)
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
                 result = orchestration_reasoning.simulate_observation_summary("track-live-1")
 
         self.assertTrue(result["available"])
@@ -78,7 +78,7 @@ class TestOrchestrationReasoningLiveLLM(unittest.TestCase):
             radar_path = Path(temp_dir) / "latest_radar_state.json"
             self._write_radar_payload(radar_path)
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
                 result = orchestration_reasoning.simulate_reasoning_assessment("track-live-1")
 
         self.assertTrue(result["available"])
@@ -107,7 +107,7 @@ class TestOrchestrationReasoningLiveLLM(unittest.TestCase):
             radar_path = Path(temp_dir) / "latest_radar_state.json"
             self._write_radar_payload(radar_path)
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
                 responses = []
                 for index in range(4):
                     response = orchestration_reasoning.simulate_evidence_request(

@@ -14,12 +14,12 @@ from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
 import main as runtime_main
-from agents.orchestration.runtime import app as runtime_app
-from agents.orchestration.runtime.verification_queue import (
+from camera_tracker.agents.orchestration.runtime import app as runtime_app
+from camera_tracker.agents.orchestration.runtime.verification_queue import (
     VerificationQueueRequest,
     build_request_from_message_id,
 )
-from agents.tracking.evidence_store import TrackingEvidenceResolver
+from camera_tracker.core.evidence.evidence_store import TrackingEvidenceResolver
 
 
 @dataclass(slots=True)
@@ -61,7 +61,7 @@ def _resolve_run_dir() -> Path:
     results_path = os.getenv("PHASE16E_VERIFICATION_RESULTS_PATH", "").strip()
     if results_path:
         return Path(results_path).expanduser().resolve().parent
-    return (Path(__file__).resolve().parents[2] / "captures" / "probes" / "runs").resolve()
+    return (Path(__file__).resolve().parents[2] / "data" / "captures" / "probes" / "runs").resolve()
 
 
 def _read_run_id(run_dir: Path) -> str | None:
@@ -418,8 +418,8 @@ async def run_adapter() -> int:
     bounded_session_seconds = _parse_positive_float(os.getenv("BOUNDED_SESSION_SECONDS"), 60.0)
     verification_drain_seconds = _parse_positive_float(os.getenv("VERIFICATION_DRAIN_SECONDS"), 20.0)
 
-    evidence_root_dir = runtime_main.PROJECT_ROOT / "captures" / "tracking_evidence"
-    radar_state_path = runtime_main.PROJECT_ROOT / "captures" / "latest_radar_state.json"
+    evidence_root_dir = runtime_main.CAPTURES_DIR / "tracking_evidence"
+    radar_state_path = runtime_main.CAPTURES_DIR / "latest_radar_state.json"
     request_source = SingleVerificationRequestSource(
         evidence_root_dir=evidence_root_dir,
         radar_state_path=radar_state_path,

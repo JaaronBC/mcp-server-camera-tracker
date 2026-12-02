@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.tracking.evidence_protection import EvidenceProtectionLock, load_active_protected_frame_ids, write_lease_atomic
-from agents.tracking.evidence_store import TrackingEvidenceStore
+from camera_tracker.core.evidence.evidence_protection import EvidenceProtectionLock, load_active_protected_frame_ids, write_lease_atomic
+from camera_tracker.core.evidence.evidence_store import TrackingEvidenceStore
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -393,7 +393,7 @@ class TestTrackingEvidenceProtectionPhase1(unittest.TestCase):
 
             fake_cv2 = types.SimpleNamespace(imwrite=_real_write)
 
-            from agents.tracking import evidence_store as evidence_store_module
+            from camera_tracker.core.evidence import evidence_store as evidence_store_module
 
             original_json_write = evidence_store_module._json_write
 

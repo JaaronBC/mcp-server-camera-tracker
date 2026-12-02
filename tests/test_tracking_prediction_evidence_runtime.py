@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import unittest
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.tracking_loop import _promote_and_prune_tracking_prediction_evidence
-from agents.tracking.identity_registry import PersistentIdentityRegistry
-from agents.tracking.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard.tracking_prediction_runtime import (
+    promote_and_prune_tracking_prediction_evidence,
+)
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
+from camera_tracker.perception.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
 
 
 class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
@@ -147,7 +149,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
         state.active_tracks = {"other-track": measured_track}
         before_track = measured_track.to_dict()
 
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
 
         assert isinstance(app_identity_id, str)
         promoted = state.latest_tracking_prediction_evidence_by_identity.get(app_identity_id)
@@ -195,7 +197,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
             "accepted": [expired_item, malformed_item],
         }
 
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.6, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.6, tracks={})
         self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
 
     def test_out_of_order_and_reappearance_invalidation(self) -> None:
@@ -226,7 +228,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
                 )
             ],
         }
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
         self.assertEqual(
             state.latest_tracking_prediction_evidence_by_identity[app_identity_id]["estimate_id"],
             "est-newer",
@@ -246,14 +248,14 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
                 )
             ],
         }
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.45, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.45, tracks={})
         self.assertEqual(
             state.latest_tracking_prediction_evidence_by_identity[app_identity_id]["estimate_id"],
             "est-newer",
         )
 
         state.latest_tracking_estimate_proposals = {"generated_at": 1000.5, "accepted": []}
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.5, tracks={"1": object()})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.5, tracks={"1": object()})
         self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
 
     def test_identity_retirement_transfer_calibration_and_resolution_handling(self) -> None:
@@ -306,7 +308,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
             ],
         }
 
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
         self.assertEqual(len(state.latest_tracking_prediction_evidence_by_identity), 1)
         self.assertEqual(len(state.latest_tracking_prediction_evidence_unresolved), 2)
         unresolved_reasons = {
@@ -329,7 +331,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
         self.assertTrue(mutation.accepted)
 
         state.latest_tracking_estimate_proposals = {"generated_at": 1000.6, "accepted": []}
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.6, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.6, tracks={})
         self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
 
         state.tracking_identity_registry_enabled = False
@@ -347,7 +349,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
                 )
             ],
         }
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.7, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.7, tracks={})
         self.assertEqual(len(state.latest_tracking_prediction_evidence_unresolved), 2)
         self.assertEqual(
             state.latest_tracking_prediction_evidence_unresolved[-1].get("diagnostic_reason"),
@@ -356,7 +358,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
 
         state.calibration_status = "invalid"
         state.latest_tracking_estimate_proposals = {"generated_at": 1000.8, "accepted": []}
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.8, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.8, tracks={})
         self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
         self.assertEqual(state.latest_tracking_prediction_evidence_unresolved, [])
 
@@ -388,13 +390,13 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
                 )
             ],
         }
-        _promote_and_prune_tracking_prediction_evidence(state=retirement_state, now=2000.35, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=retirement_state, now=2000.35, tracks={})
         self.assertEqual(len(retirement_state.latest_tracking_prediction_evidence_by_identity), 1)
 
         retirement_registry.process_detections(now=2000.35, detections=[])
         retirement_registry.process_detections(now=2000.55, detections=[])
         retirement_state.latest_tracking_estimate_proposals = {"generated_at": 2000.56, "accepted": []}
-        _promote_and_prune_tracking_prediction_evidence(state=retirement_state, now=2000.56, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=retirement_state, now=2000.56, tracks={})
         self.assertEqual(retirement_state.latest_tracking_prediction_evidence_by_identity, {})
 
     def test_bounded_memory_growth_for_resolved_predictions(self) -> None:
@@ -454,7 +456,7 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
             ],
         }
 
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=3000.35, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=3000.35, tracks={})
         self.assertEqual(len(state.latest_tracking_prediction_evidence_by_identity), 2)
         estimate_ids = {
             item.get("estimate_id")
@@ -489,11 +491,11 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
             ],
         }
 
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
         self.assertEqual(len(state.latest_tracking_prediction_evidence_by_identity), 1)
 
         state.latest_tracking_estimate_proposals = {"generated_at": 1000.8, "accepted": []}
-        _promote_and_prune_tracking_prediction_evidence(state=state, now=1000.8, tracks={})
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.8, tracks={})
         self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
 
 

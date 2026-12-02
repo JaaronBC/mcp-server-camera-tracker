@@ -5,12 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.contracts import GroundPoint, TrackingClaims, TrackingEvidenceEnvelope, TrackingObservationRecord
-from agents.coordinator import AgentCoordinator
-from agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
-from agents.tracking.estimate_proposals import TrackingEstimateProposalEngine
-from agents.tracking.observation_feedback import TrackingObservationFeedbackConsumer
-from agents.tracking.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
+from camera_tracker.core.contracts import GroundPoint, TrackingClaims, TrackingEvidenceEnvelope, TrackingObservationRecord
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+from camera_tracker.agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
+from camera_tracker.agents.tracking.estimate_proposals import TrackingEstimateProposalEngine
+from camera_tracker.core.communication.observation_feedback import TrackingObservationFeedbackConsumer
+from camera_tracker.perception.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
 
 
 def _history_record(

@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.tracking_loop import _consume_tracking_observation_feedback
-from agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
-from agents.tracking.observation_feedback import TrackingObservationFeedbackConsumer
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard.tracking_loop import _consume_tracking_observation_feedback
+from camera_tracker.agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
+from camera_tracker.core.communication.observation_feedback import TrackingObservationFeedbackConsumer
 
 
 def _accepted_result(*, request_id: str, track_id: str, message_id: str) -> dict:

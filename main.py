@@ -13,33 +13,35 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
-from agents.orchestration.runtime import app as runtime_app
-from agents.orchestration.runtime import config as runtime_config
-from agents.orchestration.runtime import core as runtime_agent
-from agents.orchestration.runtime import flow as runtime_flow
-from agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
-from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
-from agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
-from agents.orchestration.runtime.verification_queue import VerificationQueueManager
-from agents.observation.tools.track_evidence_history_contract import (
+from camera_tracker.agents.orchestration.runtime import app as runtime_app
+from camera_tracker.agents.orchestration.runtime import config as runtime_config
+from camera_tracker.agents.orchestration.runtime import core as runtime_agent
+from camera_tracker.agents.orchestration.runtime import flow as runtime_flow
+from camera_tracker.agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
+from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
+from camera_tracker.agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
+from camera_tracker.agents.orchestration.runtime.verification_queue import VerificationQueueManager
+from camera_tracker.agents.observation.tools.track_evidence_history_contract import (
     validate_track_evidence_history_arguments,
 )
+from camera_tracker.core.config import resolve_captures_dir
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+CAPTURES_DIR = resolve_captures_dir(Path(__file__))
 SERVER_PATH = PROJECT_ROOT / "server.py"
 ANALYSIS_INTERVAL_SECONDS = runtime_agent.ANALYSIS_INTERVAL_SECONDS
 VERIFICATION_QUEUE_CAPACITY = 32
 VERIFICATION_MAX_CONCURRENCY = 2
 VERIFICATION_RESULTS_CAPACITY = 512
-LATEST_VERIFICATION_QUEUE_RESULTS_PATH = PROJECT_ROOT / "captures" / "latest_verification_queue_results.json"
-LATEST_VERIFICATION_QUEUE_SUBMISSIONS_PATH = PROJECT_ROOT / "captures" / "latest_verification_queue_submissions.json"
-LATEST_OPERATOR_TRACKING_FEEDBACK_PATH = PROJECT_ROOT / "captures" / "operator_tracking_feedback.json"
-LATEST_IDENTITY_REASSOCIATION_INTENTS_PATH = PROJECT_ROOT / "captures" / "tracking_identity_reassociation_intents.json"
-LATEST_IDENTITY_REASSOCIATION_ACK_LEDGER_PATH = PROJECT_ROOT / "captures" / "tracking_identity_reassociation_ack_ledger.json"
-LATEST_TRACKING_DECISION_TOOL_REQUESTS_PATH = PROJECT_ROOT / "captures" / "tracking_decision_tool_requests.jsonl"
-LATEST_TRACKING_DECISION_TOOL_RESULTS_PATH = PROJECT_ROOT / "captures" / "tracking_decision_tool_results.jsonl"
-LATEST_TRACKING_DECISION_REQUEST_INDEX_PATH = PROJECT_ROOT / "captures" / "latest_tracking_decision_request_index.json"
-LATEST_TRACKING_DECISION_RESULT_INDEX_PATH = PROJECT_ROOT / "captures" / "latest_tracking_decision_result_index.json"
+LATEST_VERIFICATION_QUEUE_RESULTS_PATH = CAPTURES_DIR / "latest_verification_queue_results.json"
+LATEST_VERIFICATION_QUEUE_SUBMISSIONS_PATH = CAPTURES_DIR / "latest_verification_queue_submissions.json"
+LATEST_OPERATOR_TRACKING_FEEDBACK_PATH = CAPTURES_DIR / "operator_tracking_feedback.json"
+LATEST_IDENTITY_REASSOCIATION_INTENTS_PATH = CAPTURES_DIR / "tracking_identity_reassociation_intents.json"
+LATEST_IDENTITY_REASSOCIATION_ACK_LEDGER_PATH = CAPTURES_DIR / "tracking_identity_reassociation_ack_ledger.json"
+LATEST_TRACKING_DECISION_TOOL_REQUESTS_PATH = CAPTURES_DIR / "tracking_decision_tool_requests.jsonl"
+LATEST_TRACKING_DECISION_TOOL_RESULTS_PATH = CAPTURES_DIR / "tracking_decision_tool_results.jsonl"
+LATEST_TRACKING_DECISION_REQUEST_INDEX_PATH = CAPTURES_DIR / "latest_tracking_decision_request_index.json"
+LATEST_TRACKING_DECISION_RESULT_INDEX_PATH = CAPTURES_DIR / "latest_tracking_decision_result_index.json"
 TRACKING_DECISION_TOOL_ALLOWLIST = {
     "get_identity_snapshot",
     "get_track_evidence_history",
@@ -97,14 +99,6 @@ start_orchestration_agents = runtime_agent.start_orchestration_agents
 run_agent_ops_cycle = runtime_agent.run_agent_ops_cycle
 run_agent_ops_health_summary = runtime_agent.run_agent_ops_health_summary
 run_depth_coverage_summary = runtime_agent.run_depth_coverage_summary
-
-
-def _persist_latest_verification_queue_results(results: list[dict[str, Any]]) -> None:
-    _persist_json_artifact(LATEST_VERIFICATION_QUEUE_RESULTS_PATH, results)
-
-
-def _persist_latest_verification_queue_submissions(submissions: list[dict[str, Any]]) -> None:
-    _persist_json_artifact(LATEST_VERIFICATION_QUEUE_SUBMISSIONS_PATH, submissions)
 
 
 def _persist_json_artifact(path: Path, payload: Any) -> None:
@@ -165,35 +159,51 @@ def _resolve_tracking_decision_ipc_artifact_paths() -> tuple[Path, Path, Path, P
     return requests_path, results_path, request_index_path, result_index_path
 
 
-def _resolve_tracking_decision_ipc_max_requests_per_cycle(default: int = 32) -> int:
-    raw = os.getenv("PHASE2D_TRACKING_DECISION_IPC_MAX_REQUESTS_PER_CYCLE", str(default)).strip()
+def _resolve_bounded_int_env(name: str, *, default: int, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name, str(default)).strip()
     try:
         parsed = int(float(raw))
     except ValueError:
         parsed = default
-    return max(1, min(64, parsed))
+    return max(minimum, min(maximum, parsed))
+
+
+def _resolve_bounded_positive_float_env(name: str, *, default: float, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        parsed = float(raw)
+    except ValueError:
+        parsed = default
+    if not math.isfinite(parsed) or parsed <= 0:
+        parsed = default
+    return max(minimum, min(maximum, parsed))
+
+
+def _resolve_tracking_decision_ipc_max_requests_per_cycle(default: int = 32) -> int:
+    return _resolve_bounded_int_env(
+        "PHASE2D_TRACKING_DECISION_IPC_MAX_REQUESTS_PER_CYCLE",
+        default=default,
+        minimum=1,
+        maximum=64,
+    )
 
 
 def _resolve_tracking_decision_ipc_tool_timeout_seconds(default: float = 1.5) -> float:
-    raw = os.getenv("PHASE2D_TRACKING_DECISION_IPC_TOOL_TIMEOUT_SECONDS", str(default)).strip()
-    try:
-        parsed = float(raw)
-    except ValueError:
-        parsed = default
-    if not math.isfinite(parsed) or parsed <= 0:
-        parsed = default
-    return max(0.1, min(30.0, parsed))
+    return _resolve_bounded_positive_float_env(
+        "PHASE2D_TRACKING_DECISION_IPC_TOOL_TIMEOUT_SECONDS",
+        default=default,
+        minimum=0.1,
+        maximum=30.0,
+    )
 
 
 def _resolve_tracking_decision_ipc_interval_seconds(default: float = 0.50) -> float:
-    raw = os.getenv("PHASE2D_TRACKING_DECISION_IPC_INTERVAL_SECONDS", str(default)).strip()
-    try:
-        parsed = float(raw)
-    except ValueError:
-        parsed = default
-    if not math.isfinite(parsed) or parsed <= 0:
-        parsed = default
-    return max(0.01, min(10.0, parsed))
+    return _resolve_bounded_positive_float_env(
+        "PHASE2D_TRACKING_DECISION_IPC_INTERVAL_SECONDS",
+        default=default,
+        minimum=0.01,
+        maximum=10.0,
+    )
 
 
 def _nonempty_str(value: Any) -> str | None:
@@ -736,7 +746,7 @@ async def monitor_movement(
     tracking_decision_ipc_interval_seconds = _resolve_tracking_decision_ipc_interval_seconds(0.50)
     if enable_visual_verification_queue:
         verification_manager = VerificationQueueManager(
-            evidence_root_dir=PROJECT_ROOT / "captures" / "tracking_evidence",
+            evidence_root_dir=CAPTURES_DIR / "tracking_evidence",
             run_id=run_id,
             queue_capacity=VERIFICATION_QUEUE_CAPACITY,
             max_concurrency=VERIFICATION_MAX_CONCURRENCY,
@@ -752,7 +762,7 @@ async def monitor_movement(
             identity_reassociation_intent_publisher = IdentityReassociationIntentPublisher(
                 artifact_path=identity_intents_path,
                 ack_ledger_path=identity_intents_ack_ledger_path,
-                evidence_root_dir=PROJECT_ROOT / "captures" / "tracking_evidence",
+                evidence_root_dir=CAPTURES_DIR / "tracking_evidence",
                 max_intents=256,
                 max_decisions=1024,
                 intent_ttl_seconds=45.0,
@@ -913,23 +923,27 @@ async def run_system_with_config(config: runtime_app.RuntimeConfig) -> None:
         await services.start()
         await operator.run()
     finally:
-        operator_stop_error: Exception | None = None
-        services_stop_error: Exception | None = None
+        await _stop_operator_and_services(operator=operator, services=services)
 
-        try:
-            await operator.stop()
-        except Exception as error:  # pragma: no cover - exercised via lifecycle tests
-            operator_stop_error = error
 
-        try:
-            await services.stop()
-        except Exception as error:  # pragma: no cover - exercised via lifecycle tests
-            services_stop_error = error
+async def _stop_operator_and_services(*, operator: runtime_app.OrchestrationAgent, services: Any) -> None:
+    operator_stop_error: Exception | None = None
+    services_stop_error: Exception | None = None
 
-        if operator_stop_error is not None:
-            raise operator_stop_error
-        if services_stop_error is not None:
-            raise services_stop_error
+    try:
+        await operator.stop()
+    except Exception as error:  # pragma: no cover - exercised via lifecycle tests
+        operator_stop_error = error
+
+    try:
+        await services.stop()
+    except Exception as error:  # pragma: no cover - exercised via lifecycle tests
+        services_stop_error = error
+
+    if operator_stop_error is not None:
+        raise operator_stop_error
+    if services_stop_error is not None:
+        raise services_stop_error
 
 
 async def main(args: list[str] | None = None) -> None:

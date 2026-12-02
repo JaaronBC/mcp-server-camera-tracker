@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents import llm_call
-from tools.tracking_scheduler_canary_real_provider import CanaryConfig, RealProviderCompletions, run_canary
+from camera_tracker.core.providers import llm_call
+from scripts.tracking_scheduler_canary_real_provider import CanaryConfig, RealProviderCompletions, run_canary
 
 
 class _FakeAsyncClient:
@@ -34,8 +34,8 @@ class TrackingSchedulerCanaryAuthResolutionTest(unittest.TestCase):
             return _FakeAsyncClient()
 
         with patch.dict(os.environ, {}, clear=False), patch(
-            "agents.llm_call.load_dotenv", side_effect=_fake_load_dotenv
-        ), patch("agents.llm_call.AsyncOpenAI", side_effect=_fake_async_openai):
+            "camera_tracker.core.providers.llm_call.load_dotenv", side_effect=_fake_load_dotenv
+        ), patch("camera_tracker.core.providers.llm_call.AsyncOpenAI", side_effect=_fake_async_openai):
             client = llm_call.create_openai_client("https://default.invalid/v1", max_retries=0)
 
         self.assertIsNotNone(client)
@@ -52,7 +52,7 @@ class TrackingSchedulerCanaryAuthResolutionTest(unittest.TestCase):
             captured["http_client_passed"] = http_client is not None
             return _FakeAsyncClient()
 
-        with patch("tools.tracking_scheduler_canary_real_provider.llm_call.create_openai_client", side_effect=_fake_factory):
+        with patch("scripts.tracking_scheduler_canary_real_provider.llm_call.create_openai_client", side_effect=_fake_factory):
             _ = RealProviderCompletions(fixture_map={})
 
         self.assertEqual(captured.get("max_retries"), 0)
@@ -62,7 +62,7 @@ class TrackingSchedulerCanaryAuthResolutionTest(unittest.TestCase):
         run_dir = Path(tempfile.mkdtemp(prefix="canary_missing_credential_"))
 
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": ""}, clear=False), patch(
-            "agents.llm_call.load_dotenv", return_value=False
+            "camera_tracker.core.providers.llm_call.load_dotenv", return_value=False
         ):
             result = run_canary(
                 mode="offline-real-client",

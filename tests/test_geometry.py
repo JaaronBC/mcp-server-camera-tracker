@@ -1,7 +1,7 @@
 # Handles test geometry behavior.
 import unittest
 
-from agents.tracking.geometry import ground_to_radar_screen, image_to_relative_ground
+from camera_tracker.perception.geometry import ground_to_radar_screen, image_to_relative_ground
 
 
 class TestGeometryMappings(unittest.TestCase):

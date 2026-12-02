@@ -3,8 +3,8 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from agents.observation import agent_observation
-from agents.orchestration.tools import ops
+from camera_tracker.agents.observation import agent_observation
+from camera_tracker.agents.orchestration.tools import ops
 
 
 class _FakeTransport:
@@ -105,7 +105,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
 
     def test_direct_assessment_without_tool_request(self) -> None:
         fake_result = self._base_result(needs_more_observations=False, speed=1.1)
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=fake_result):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=fake_result):
             evaluated = ops._evaluate_track_for_cycle(
                 "track-1",
                 request_evidence_on_uncertainty=True,
@@ -130,7 +130,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
                 "tool_requests": [],
             },
         )
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
             evaluated = ops._evaluate_track_for_cycle(
                 "track-1",
                 request_evidence_on_uncertainty=True,
@@ -168,8 +168,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         fake_transport = _FakeTransport(
             submit_response={"accepted": True, "rejected": False, "duplicate": False, "reason": None}
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
                 evaluated = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -202,8 +202,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         fake_transport = _FakeTransport(
             submit_response={"accepted": True, "rejected": False, "duplicate": False, "reason": None}
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
                 evaluated = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -238,8 +238,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         fake_transport = _FakeTransport(
             submit_response={"accepted": True, "rejected": False, "duplicate": False, "reason": None}
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
                 evaluated = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -276,8 +276,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         fake_transport = _FakeTransport(
             submit_response={"accepted": True, "rejected": False, "duplicate": False, "reason": None}
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
                 evaluated = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -319,8 +319,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         fake_transport = _FakeTransport(
             submit_response={"accepted": True, "rejected": False, "duplicate": False, "reason": None}
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
                 evaluated = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -348,7 +348,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
                 "tool_requests": [],
             },
         )
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
             evaluated = ops._evaluate_track_for_cycle(
                 "track-1",
                 request_evidence_on_uncertainty=True,
@@ -371,7 +371,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
                 "tool_requests": [],
             },
         )
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
             evaluated = ops._evaluate_track_for_cycle(
                 "track-1",
                 request_evidence_on_uncertainty=True,
@@ -385,7 +385,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
 
     def test_missing_explicit_decision_uses_legacy_inference(self) -> None:
         base = self._base_result(needs_more_observations=True, speed=1.0)
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
             evaluated = ops._evaluate_track_for_cycle(
                 "track-1",
                 request_evidence_on_uncertainty=True,
@@ -404,7 +404,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         summary["observation_decision_validation_error"] = "decision_tool_name_not_allowed"
         payload["summary"] = summary
 
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=payload):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=payload):
             evaluated = ops._evaluate_track_for_cycle(
                 "track-1",
                 request_evidence_on_uncertainty=True,
@@ -440,8 +440,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         fake_transport = _FakeTransport(
             submit_response={"accepted": False, "rejected": True, "duplicate": False, "reason": "tool_budget_exhausted"}
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=explicit):
                 evaluated = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -478,8 +478,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
             latest_result=None,
         )
 
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
                 first_eval = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -513,10 +513,10 @@ class TestObservationAutonomyCycle(unittest.TestCase):
             "retry_count": 0,
         }
 
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
                 with patch(
-                    "agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
+                    "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
                     return_value=(follow_up_payload, follow_up_meta),
                 ):
                     second_eval = ops._evaluate_track_for_cycle(
@@ -549,8 +549,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
             latest_result=None,
         )
 
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
                 first_eval = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -597,10 +597,10 @@ class TestObservationAutonomyCycle(unittest.TestCase):
             "retry_count": 0,
         }
 
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
                 with patch(
-                    "agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
+                    "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
                     return_value=(follow_up_payload, follow_up_meta),
                 ):
                     second_eval = ops._evaluate_track_for_cycle(
@@ -621,8 +621,8 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         fake_transport = _FakeTransport(
             submit_response={"accepted": False, "rejected": True, "duplicate": False, "reason": "invalid_tool_arguments"}
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
                 evaluated = ops._evaluate_track_for_cycle(
                     "track-1",
                     request_evidence_on_uncertainty=True,
@@ -649,10 +649,10 @@ class TestObservationAutonomyCycle(unittest.TestCase):
             }
         )
 
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
                 with patch(
-                    "agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
+                    "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
                     return_value=(None, {"status": "error", "error_code": "timeout"}),
                 ):
                     evaluated = ops._evaluate_track_for_cycle(
@@ -898,10 +898,10 @@ class TestObservationAutonomyCycle(unittest.TestCase):
                 "result_payload": {"available": True, "messages": []},
             }
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
-            with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
                 with patch(
-                    "agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
+                    "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
                     return_value=(None, {"status": "error", "error_code": "llm_invalid_json_response"}),
                 ):
                     evaluated = ops._evaluate_track_for_cycle(
@@ -916,7 +916,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
 
     def test_observation_to_reasoning_handoff_contract_remains_present(self) -> None:
         base = self._base_result(needs_more_observations=False, speed=1.0)
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
             evaluated = ops._evaluate_track_for_cycle(
                 "track-1",
                 request_evidence_on_uncertainty=True,
@@ -950,7 +950,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
                 },
             ]
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
             result = ops._extract_observation_tool_result_for_pending("track-1")
 
         self.assertIsInstance(result, dict)
@@ -972,7 +972,7 @@ class TestObservationAutonomyCycle(unittest.TestCase):
                 }
             ]
         )
-        with patch("agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
             result = ops._extract_observation_tool_result_for_pending("track-1")
 
         self.assertIsNone(result)
@@ -986,9 +986,9 @@ class TestObservationAutonomyCycle(unittest.TestCase):
             "created_at": 0.0,
         }
 
-        with patch("agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
-            with patch("agents.orchestration.tools.ops.OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS", 1.5):
-                with patch("agents.orchestration.tools.ops.time.time", return_value=10.0):
+        with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=base):
+            with patch("camera_tracker.agents.orchestration.tools.ops.OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS", 1.5):
+                with patch("camera_tracker.agents.orchestration.tools.ops.time.time", return_value=10.0):
                     evaluated = ops._evaluate_track_for_cycle(
                         "track-1",
                         request_evidence_on_uncertainty=True,

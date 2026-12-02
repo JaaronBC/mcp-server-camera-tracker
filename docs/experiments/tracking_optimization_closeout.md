@@ -33,13 +33,13 @@ Authoritative finding descriptions (provided):
 
 Status map (no full closure claims):
 
-| Finding | Current evidence alignment | Status |
-| --- | --- | --- |
-| F-07 Persistent identity/reassociation | Valid inconclusive and contract-failure paths are observed; no successful identity resolution in cited real-provider canaries (`successful_identity_resolution=false`). | Partially characterized, not closed |
-| F-10 Provider privacy/data handling | This correction pass preserved artifacts with sanitization controls and no new provider calls; no new privacy penetration validation performed. | Open / requires dedicated privacy audit |
-| F-14 Camera/worker lifecycle reliability | Scheduler preflight contains non-cooperative cancellation probe evidence (late response rejected, slot release, runtime idle at end), but limited scope. | Partially validated, not closed |
-| F-17 Maintainability/module ownership | Confirmed oversized modules and harness-interface drift remain; no architecture refactor executed in this phase. | Open technical debt |
-| F-19 Concurrency/load/real-time performance | Mocked scheduler and IPC results provide directional performance; real-provider one-attempt canary remains safety-failed. | Partially measured (mocked), unresolved (live) |
+| Finding                                     | Current evidence alignment                                                                                                                                              | Status                                         |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| F-07 Persistent identity/reassociation      | Valid inconclusive and contract-failure paths are observed; no successful identity resolution in cited real-provider canaries (`successful_identity_resolution=false`). | Partially characterized, not closed            |
+| F-10 Provider privacy/data handling         | This correction pass preserved artifacts with sanitization controls and no new provider calls; no new privacy penetration validation performed.                         | Open / requires dedicated privacy audit        |
+| F-14 Camera/worker lifecycle reliability    | Scheduler preflight contains non-cooperative cancellation probe evidence (late response rejected, slot release, runtime idle at end), but limited scope.                | Partially validated, not closed                |
+| F-17 Maintainability/module ownership       | Confirmed oversized modules and harness-interface drift remain; no architecture refactor executed in this phase.                                                        | Open technical debt                            |
+| F-19 Concurrency/load/real-time performance | Mocked scheduler and IPC results provide directional performance; real-provider one-attempt canary remains safety-failed.                                               | Partially measured (mocked), unresolved (live) |
 
 ### Evidence-reference validation vs filesystem security (explicit distinction)
 
@@ -53,17 +53,17 @@ Status map (no full closure claims):
 
 Source: `/tmp/mcp_camera_tracker_runs/ipc_benchmark_before_after_comparison.json`
 
-| Metric | Baseline | Post | Delta |
-| --- | ---: | ---: | ---: |
-| Completion rate | 0.9358 | 0.9328 | -0.0030 (‑0.303 pct-pts) |
-| Expiration rate | 0.0642 | 0.0672 | +0.0030 (+0.303 pct-pts) |
-| Creation→Discovery mean (s) | 1.7759 | 1.7397 | -2.04% |
-| Creation→Discovery p95 (s) | 5.9693 | 6.0482 | +1.32% |
-| End-to-end mean (s) | 2.0974 | 2.0650 | -1.55% |
-| End-to-end p95 (s) | 6.4621 | 6.4598 | -0.04% |
-| Throughput mean (rps) | 8.5365 | 8.5484 | +0.14% |
-| Event-loop delay mean (s) | 0.1743 | 0.1341 | -23.09% |
-| Tracking cycle mean (ms) | 23.8764 | 23.9042 | +0.12% |
+| Metric                      | Baseline |    Post |                    Delta |
+| --------------------------- | -------: | ------: | -----------------------: |
+| Completion rate             |   0.9358 |  0.9328 | -0.0030 (‑0.303 pct-pts) |
+| Expiration rate             |   0.0642 |  0.0672 | +0.0030 (+0.303 pct-pts) |
+| Creation→Discovery mean (s) |   1.7759 |  1.7397 |                   -2.04% |
+| Creation→Discovery p95 (s)  |   5.9693 |  6.0482 |                   +1.32% |
+| End-to-end mean (s)         |   2.0974 |  2.0650 |                   -1.55% |
+| End-to-end p95 (s)          |   6.4621 |  6.4598 |                   -0.04% |
+| Throughput mean (rps)       |   8.5365 |  8.5484 |                   +0.14% |
+| Event-loop delay mean (s)   |   0.1743 |  0.1341 |                  -23.09% |
+| Tracking cycle mean (ms)    |  23.8764 | 23.9042 |                   +0.12% |
 
 ### 3.2 Selected-configuration validation (verified)
 
@@ -93,23 +93,23 @@ Primary source: `captures/experiments/tracking_scheduler_benchmark_mocked_full_2
 
 Workload profile: `independent_valid_only`, scheduler-enabled configurations.
 
-| Slots | Config | Duration (s) | Speedup vs enabled 1-slot |
-| ---: | --- | ---: | ---: |
-| 1 | `scheduler_enabled_c1` | 3.0675 | 1.000x |
-| 2 | `scheduler_enabled_c2` | 1.5300 | 2.0049x |
-| 3 | `scheduler_enabled_c3` | 1.2411 | 2.4716x |
-| 4 | `scheduler_enabled_c4` | 0.8239 | 3.7229x |
+| Slots | Config                 | Duration (s) | Speedup vs enabled 1-slot |
+| ----: | ---------------------- | -----------: | ------------------------: |
+|     1 | `scheduler_enabled_c1` |       3.0675 |                    1.000x |
+|     2 | `scheduler_enabled_c2` |       1.5300 |                   2.0049x |
+|     3 | `scheduler_enabled_c3` |       1.2411 |                   2.4716x |
+|     4 | `scheduler_enabled_c4` |       0.8239 |                   3.7229x |
 
 ### 4.2 Mixed-workload quality/performance summary
 
 Workload profile: `mixed_representative`, scheduler-enabled configurations.
 
-| Slots | Valid completion rate | Throughput | Request efficiency | Queue wait coverage | Queue wait mean / p95 (s) | Freshness rate* |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.5833 | 1.6517 | 0.7368 | 1.0 | 2.0763 / 2.9391 | 1.0 |
-| 2 | 0.3333 | 1.3554 | 0.5714 | 1.0 | 1.4701 / 2.7292 | 1.0 |
-| 3 | 0.5833 | 1.6458 | 0.8235 | 1.0 | 1.2496 / 2.8224 | 1.0 |
-| 4 | 0.3750 | 1.1762 | 0.5000 | 1.0 | 1.4947 / 2.8542 | 1.0 |
+| Slots | Valid completion rate | Throughput | Request efficiency | Queue wait coverage | Queue wait mean / p95 (s) | Freshness rate\* |
+| ----: | --------------------: | ---------: | -----------------: | ------------------: | ------------------------: | ---------------: |
+|     1 |                0.5833 |     1.6517 |             0.7368 |                 1.0 |           2.0763 / 2.9391 |              1.0 |
+|     2 |                0.3333 |     1.3554 |             0.5714 |                 1.0 |           1.4701 / 2.7292 |              1.0 |
+|     3 |                0.5833 |     1.6458 |             0.8235 |                 1.0 |           1.2496 / 2.8224 |              1.0 |
+|     4 |                0.3750 |     1.1762 |             0.5000 |                 1.0 |           1.4947 / 2.8542 |              1.0 |
 
 \* Freshness rate here is computed as `1 - actual_stale_result_rejection` in these rows.
 
@@ -276,7 +276,7 @@ Modified:
 - `tests/test_tracking_only_harness_controls.py`
 - `tests/test_tracking_scheduler_benchmark_accounting.py`
 - `tests/test_tracking_scheduler_benchmark_deadlock_regression.py`
-- `tools/tracking_scheduler_benchmark_mocked.py`
+- `scripts/tracking_scheduler_benchmark_mocked.py`
 
 Untracked:
 
@@ -284,7 +284,7 @@ Untracked:
 - `tests/test_tracking_runtime_exception_sanitization.py`
 - `tests/test_tracking_scheduler_canary_auth_resolution.py`
 - `tests/test_tracking_scheduler_canary_real_provider.py`
-- `tools/tracking_scheduler_canary_real_provider.py`
+- `scripts/tracking_scheduler_canary_real_provider.py`
 
 ## 8) Temporary Research Artifact Preservation
 

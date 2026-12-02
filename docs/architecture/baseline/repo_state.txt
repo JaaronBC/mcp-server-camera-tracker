@@ -1,0 +1,25 @@
+branch=ObservationOcclusion
+commit=a18aa0280ffef78e92cc273dbd69d4f1df9a3229
+status_short<<EOF
+ M docs/experiments/tracking_optimization_closeout.md
+?? adverserialReview.md
+?? docs/architecture/
+EOF
+status_porcelain<<EOF
+ M docs/experiments/tracking_optimization_closeout.md
+?? adverserialReview.md
+?? docs/architecture/_audit_module_scan.json
+?? docs/architecture/_generated_prod_env_var_to_module.tsv
+?? docs/architecture/_generated_prod_module_lines.tsv
+?? docs/architecture/_generated_test_files.txt
+?? docs/architecture/baseline/repo_state.txt
+?? docs/architecture/baseline_complexity_metrics.md
+?? docs/architecture/configuration_reproducibility_inventory.md
+?? docs/architecture/dead_compatibility_audit.md
+?? docs/architecture/function_simplification_inventory.md
+?? docs/architecture/migration_plan_matrix.md
+?? docs/architecture/module_inventory_disposition.md
+?? docs/architecture/observability_logging_architecture.md
+?? docs/architecture/repository_architecture_audit.md
+?? docs/architecture/testing_experimental_separation_plan.md
+EOF

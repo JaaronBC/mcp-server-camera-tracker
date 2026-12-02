@@ -10,8 +10,8 @@ from pathlib import Path
 from queue import Queue
 from unittest.mock import patch
 
-from agents import provider_call_budget
-from agents.observation import agent_observation
+from camera_tracker.core.providers import provider_call_budget
+from camera_tracker.agents.observation import agent_observation
 
 
 def _env_for_budget(temp_dir: str, **overrides: str) -> dict[str, str]:
@@ -234,7 +234,7 @@ class TestProviderCallBudget(unittest.TestCase):
 
             with patch.dict(os.environ, env, clear=False):
                 with patch(
-                    "agents.observation.agent_observation._create_openai_client",
+                    "camera_tracker.agents.observation.agent_observation._create_openai_client",
                     side_effect=lambda: _FakeClient(outcomes),
                 ):
                     payload, meta = agent_observation.call_observation_agent_with_retry(
@@ -324,7 +324,10 @@ class TestProviderCallBudget(unittest.TestCase):
             state_path = Path(env["PROVIDER_CALL_BUDGET_STATE_PATH"])
             state_path.write_text("{}", encoding="utf-8")
             with patch.dict(os.environ, env, clear=False):
-                with patch("agents.provider_call_budget.Path.read_text", side_effect=OSError("permission denied")):
+                with patch(
+                    "camera_tracker.core.providers.provider_call_budget.Path.read_text",
+                    side_effect=OSError("permission denied"),
+                ):
                     reservation = provider_call_budget.reserve_provider_call_attempt(provider_call_budget.ROLE_TRACKING_VLM)
 
         self.assertFalse(reservation.allowed)
@@ -334,7 +337,10 @@ class TestProviderCallBudget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             env = _env_for_budget(temp_dir)
             with patch.dict(os.environ, env, clear=False):
-                with patch("agents.provider_call_budget._write_state", side_effect=PermissionError("read-only")):
+                with patch(
+                    "camera_tracker.core.providers.provider_call_budget._write_state",
+                    side_effect=PermissionError("read-only"),
+                ):
                     reservation = provider_call_budget.reserve_provider_call_attempt(provider_call_budget.ROLE_TRACKING_VLM)
 
         self.assertFalse(reservation.allowed)
@@ -344,7 +350,10 @@ class TestProviderCallBudget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             env = _env_for_budget(temp_dir)
             with patch.dict(os.environ, env, clear=False):
-                with patch("agents.provider_call_budget.fcntl.flock", side_effect=OSError("lock failed")):
+                with patch(
+                    "camera_tracker.core.providers.provider_call_budget.fcntl.flock",
+                    side_effect=OSError("lock failed"),
+                ):
                     reservation = provider_call_budget.reserve_provider_call_attempt(provider_call_budget.ROLE_TRACKING_VLM)
 
         self.assertFalse(reservation.allowed)
@@ -357,7 +366,7 @@ class TestProviderCallBudget(unittest.TestCase):
                 PROVIDER_CALL_BUDGET_TOTAL_LIMIT="not-a-number",
             )
             with patch.dict(os.environ, env, clear=False):
-                with patch("agents.observation.agent_observation._create_openai_client") as create_client:
+                with patch("camera_tracker.agents.observation.agent_observation._create_openai_client") as create_client:
                     payload, meta = agent_observation.call_observation_agent_with_retry(
                         {"track_id": "track-1"},
                         model="gpt-oss-120b",
@@ -386,7 +395,7 @@ class TestProviderCallBudget(unittest.TestCase):
 
             with patch.dict(os.environ, env, clear=False):
                 with patch(
-                    "agents.observation.agent_observation._create_openai_client",
+                    "camera_tracker.agents.observation.agent_observation._create_openai_client",
                     side_effect=lambda: _FakeClient(outcomes),
                 ):
                     payload, meta = agent_observation.call_observation_agent_with_retry(
@@ -431,7 +440,7 @@ class TestProviderCallBudget(unittest.TestCase):
 
             with patch.dict(os.environ, env, clear=False):
                 with patch(
-                    "agents.observation.agent_observation._create_openai_client",
+                    "camera_tracker.agents.observation.agent_observation._create_openai_client",
                     side_effect=lambda: _FakeClient(outcomes),
                 ):
                     _, meta = agent_observation.call_observation_agent_with_retry(

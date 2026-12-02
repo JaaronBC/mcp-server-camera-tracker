@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.contracts import BoundingBox, DetectionCandidate, TrackingAgentObservation, VisualAssociationUpdate
-from agents.coordinator import AgentCoordinator
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard import tracking_loop
-from agents.tracking.agent_tracking import AsyncVisualTrackingRuntime, VisualTrackingAgentResult
-from agents.tracking.tracking_types import GroundPosition, RadarTrackSnapshot
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate, TrackingAgentObservation, VisualAssociationUpdate
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard import tracking_loop
+from camera_tracker.agents.tracking.agent_tracking import AsyncVisualTrackingRuntime, VisualTrackingAgentResult
+from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
 
 
 class _FakeSubmitTransport:

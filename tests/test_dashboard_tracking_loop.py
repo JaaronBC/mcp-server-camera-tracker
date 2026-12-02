@@ -11,12 +11,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.dashboard import rendering
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard import tracking_loop
-from agents.tracking.identity_registry import PersistentIdentityRegistry
-from agents.tracking.tracking_types import GroundPosition, RadarTrackSnapshot
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.dashboard import rendering
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard import tracking_loop
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
+from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
 
 
 class _FakeCamera:
@@ -587,11 +587,11 @@ class TestDashboardTrackingLoopInitialization(unittest.TestCase):
         fake_socket = _FakeSocket()
 
         with (
-            patch("agents.dashboard.tracking_loop.YOLO", return_value=object()),
-            patch("agents.dashboard.tracking_loop.cv2.VideoCapture", return_value=fake_camera),
-            patch("agents.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
-            patch("agents.dashboard.tracking_loop.socket.socket", return_value=fake_socket),
-            patch("agents.dashboard.tracking_loop.LLMVisualTrackingAgent", side_effect=RuntimeError("agent_init_failed")),
+            patch("camera_tracker.dashboard.tracking_loop.YOLO", return_value=object()),
+            patch("camera_tracker.dashboard.tracking_loop.cv2.VideoCapture", return_value=fake_camera),
+            patch("camera_tracker.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
+            patch("camera_tracker.dashboard.tracking_loop.socket.socket", return_value=fake_socket),
+            patch("camera_tracker.dashboard.tracking_loop.LLMVisualTrackingAgent", side_effect=RuntimeError("agent_init_failed")),
         ):
             with self.assertRaisesRegex(RuntimeError, "agent_init_failed"):
                 tracking_loop._initialize_tracking_runtime(state)
@@ -608,12 +608,12 @@ class TestDashboardTrackingLoopInitialization(unittest.TestCase):
         fake_runtime = _FakeTrackingRuntime()
 
         with (
-            patch("agents.dashboard.tracking_loop.YOLO", return_value=object()),
-            patch("agents.dashboard.tracking_loop.cv2.VideoCapture", return_value=fake_camera),
-            patch("agents.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
-            patch("agents.dashboard.tracking_loop.socket.socket", return_value=fake_socket),
-            patch("agents.dashboard.tracking_loop.LLMVisualTrackingAgent", return_value=_FakeAgent()),
-            patch("agents.dashboard.tracking_loop.AsyncVisualTrackingRuntime", return_value=fake_runtime),
+            patch("camera_tracker.dashboard.tracking_loop.YOLO", return_value=object()),
+            patch("camera_tracker.dashboard.tracking_loop.cv2.VideoCapture", return_value=fake_camera),
+            patch("camera_tracker.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
+            patch("camera_tracker.dashboard.tracking_loop.socket.socket", return_value=fake_socket),
+            patch("camera_tracker.dashboard.tracking_loop.LLMVisualTrackingAgent", return_value=_FakeAgent()),
+            patch("camera_tracker.dashboard.tracking_loop.AsyncVisualTrackingRuntime", return_value=fake_runtime),
         ):
             with self.assertRaisesRegex(RuntimeError, "lock_failure"):
                 tracking_loop._initialize_tracking_runtime(state)
@@ -629,11 +629,18 @@ class TestDashboardTrackingLoopInitialization(unittest.TestCase):
         fake_camera = _FakeCamera(opened=True)
         fake_socket = _FakeSocket()
         fake_runtime = _FakeTrackingRuntime()
-        initialized = (_FakeModel(), fake_camera, None, fake_socket, fake_runtime)
+        initialized = tracking_loop.TrackingRuntimeResources(
+            model=_FakeModel(),
+            camera=fake_camera,
+            calibration=None,
+            udp_socket=fake_socket,
+            tracking_runtime=fake_runtime,
+            model_depth_runtime=None,
+        )
 
         with (
-            patch("agents.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
-            patch("agents.dashboard.tracking_loop.write_json_payload") as write_mock,
+            patch("camera_tracker.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
+            patch("camera_tracker.dashboard.tracking_loop.write_json_payload") as write_mock,
         ):
             tracking_loop.run_live_tracking_loop(state)
 
@@ -672,22 +679,29 @@ class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
         fake_camera = _FakeCamera(opened=True)
         fake_socket = _FakeSocket()
         fake_runtime = _FakeTrackingRuntime()
-        initialized = (_FakeModel(), fake_camera, None, fake_socket, fake_runtime)
+        initialized = tracking_loop.TrackingRuntimeResources(
+            model=_FakeModel(),
+            camera=fake_camera,
+            calibration=None,
+            udp_socket=fake_socket,
+            tracking_runtime=fake_runtime,
+            model_depth_runtime=None,
+        )
 
         def _publish_side_effect(**kwargs):
             with state.lock:
                 state.running = False
 
         with (
-            patch("agents.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
-            patch("agents.dashboard.tracking_loop._capture_frame_or_mark_error", return_value=(True, _FakeFrame())),
-            patch("agents.dashboard.tracking_loop._run_detection_or_mark_error", return_value=_FakeResult()),
+            patch("camera_tracker.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
+            patch("camera_tracker.dashboard.tracking_loop._capture_frame_or_mark_error", return_value=(True, _FakeFrame())),
+            patch("camera_tracker.dashboard.tracking_loop._run_detection_or_mark_error", return_value=_FakeResult()),
             patch(
-                "agents.dashboard.tracking_loop.build_tracking_frame_outputs",
+                "camera_tracker.dashboard.tracking_loop.build_tracking_frame_outputs",
                 return_value=({}, [], [], []),
             ),
-            patch("agents.dashboard.tracking_loop._apply_tracking_agent_runtime_cycle", return_value=None),
-            patch("agents.dashboard.tracking_loop._publish_tracking_outputs", side_effect=_publish_side_effect),
+            patch("camera_tracker.dashboard.tracking_loop._apply_tracking_agent_runtime_cycle", return_value=None),
+            patch("camera_tracker.dashboard.tracking_loop._publish_tracking_outputs", side_effect=_publish_side_effect),
         ):
             tracking_loop.run_live_tracking_loop(state)
 
@@ -701,7 +715,14 @@ class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
         fake_camera = _FakeCamera(opened=True)
         fake_socket = _FakeSocket()
         fake_runtime = _FakeTrackingRuntime()
-        initialized = (_FakeModel(), fake_camera, None, fake_socket, fake_runtime)
+        initialized = tracking_loop.TrackingRuntimeResources(
+            model=_FakeModel(),
+            camera=fake_camera,
+            calibration=None,
+            udp_socket=fake_socket,
+            tracking_runtime=fake_runtime,
+            model_depth_runtime=None,
+        )
 
         captured_track_trails = {}
 
@@ -714,12 +735,12 @@ class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
                 state.running = False
 
         with (
-            patch("agents.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
-            patch("agents.dashboard.tracking_loop._capture_frame_or_mark_error", return_value=(True, _FakeFrame())),
-            patch("agents.dashboard.tracking_loop._run_detection_or_mark_error", return_value=_FakeResult()),
-            patch("agents.dashboard.tracking_loop.build_tracking_frame_outputs", side_effect=_build_outputs_side_effect),
-            patch("agents.dashboard.tracking_loop._apply_tracking_agent_runtime_cycle", return_value=None),
-            patch("agents.dashboard.tracking_loop._publish_tracking_outputs", side_effect=_publish_side_effect),
+            patch("camera_tracker.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
+            patch("camera_tracker.dashboard.tracking_loop._capture_frame_or_mark_error", return_value=(True, _FakeFrame())),
+            patch("camera_tracker.dashboard.tracking_loop._run_detection_or_mark_error", return_value=_FakeResult()),
+            patch("camera_tracker.dashboard.tracking_loop.build_tracking_frame_outputs", side_effect=_build_outputs_side_effect),
+            patch("camera_tracker.dashboard.tracking_loop._apply_tracking_agent_runtime_cycle", return_value=None),
+            patch("camera_tracker.dashboard.tracking_loop._publish_tracking_outputs", side_effect=_publish_side_effect),
         ):
             tracking_loop.run_live_tracking_loop(state)
 
@@ -779,8 +800,8 @@ class TestTrackingFeedbackDecisionLogging(unittest.TestCase):
 
 class TestTrackingFeedbackPathResolution(unittest.TestCase):
     def _reload_dashboard_modules(self) -> tuple[object, object]:
-        config_module = importlib.import_module("agents.dashboard.config")
-        tracking_module = importlib.import_module("agents.dashboard.tracking_loop")
+        config_module = importlib.import_module("camera_tracker.dashboard.config")
+        tracking_module = importlib.import_module("camera_tracker.dashboard.tracking_loop")
         config_module = importlib.reload(config_module)
         tracking_module = importlib.reload(tracking_module)
         return config_module, tracking_module

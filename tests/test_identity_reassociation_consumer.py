@@ -5,15 +5,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
-from agents.dashboard.identity_snapshot_bridge import build_identity_snapshot_payload
-from agents.orchestration.runtime.identity_reassociation_intents import (
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
+from camera_tracker.dashboard.identity_snapshot_bridge import build_identity_snapshot_payload
+from camera_tracker.agents.orchestration.runtime.identity_reassociation_intents import (
     INTENT_ACK_LEDGER_SCHEMA_VERSION,
     INTENT_ARTIFACT_SCHEMA_VERSION,
     IdentityReassociationMutationIntent,
 )
-from agents.tracking.identity_registry import PersistentIdentityRegistry
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
 
 
 def _candidate(

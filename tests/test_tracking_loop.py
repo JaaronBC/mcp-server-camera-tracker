@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.tracking_loop import (
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard.tracking_loop import (
     _scheduler_dispatch_locked,
     _scheduler_enqueue_or_coalesce_locked,
     _scheduler_mark_observation_completed_locked,
@@ -58,13 +58,13 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
         )
 
         with (
-            patch("agents.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture) as video_capture,
-            patch("agents.dashboard.tracking_loop.YOLO") as yolo,
-            patch("agents.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
-            patch("agents.dashboard.tracking_loop.socket.socket"),
-            patch("agents.dashboard.tracking_loop.LLMVisualTrackingAgent") as tracking_agent,
-            patch("agents.dashboard.tracking_loop.AsyncVisualTrackingRuntime", FakeRuntime),
-            patch("agents.dashboard.tracking_loop.publish_tracking_frame_message"),
+            patch("camera_tracker.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture) as video_capture,
+            patch("camera_tracker.dashboard.tracking_loop.YOLO") as yolo,
+            patch("camera_tracker.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
+            patch("camera_tracker.dashboard.tracking_loop.socket.socket"),
+            patch("camera_tracker.dashboard.tracking_loop.LLMVisualTrackingAgent") as tracking_agent,
+            patch("camera_tracker.dashboard.tracking_loop.AsyncVisualTrackingRuntime", FakeRuntime),
+            patch("camera_tracker.dashboard.tracking_loop.publish_tracking_frame_message"),
         ):
             model = yolo.return_value
             model.names = {}
@@ -100,13 +100,13 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
         )
 
         with (
-            patch("agents.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture),
-            patch("agents.dashboard.tracking_loop.YOLO") as yolo,
-            patch("agents.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
-            patch("agents.dashboard.tracking_loop.socket.socket"),
-            patch("agents.dashboard.tracking_loop.LLMVisualTrackingAgent") as tracking_agent,
-            patch("agents.dashboard.tracking_loop.AsyncVisualTrackingRuntime", FakeRuntime),
-            patch("agents.dashboard.tracking_loop.publish_tracking_frame_message"),
+            patch("camera_tracker.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture),
+            patch("camera_tracker.dashboard.tracking_loop.YOLO") as yolo,
+            patch("camera_tracker.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
+            patch("camera_tracker.dashboard.tracking_loop.socket.socket"),
+            patch("camera_tracker.dashboard.tracking_loop.LLMVisualTrackingAgent") as tracking_agent,
+            patch("camera_tracker.dashboard.tracking_loop.AsyncVisualTrackingRuntime", FakeRuntime),
+            patch("camera_tracker.dashboard.tracking_loop.publish_tracking_frame_message"),
         ):
             model = yolo.return_value
             model.names = {}
@@ -131,8 +131,8 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
         state = SharedDashboardState()
 
         with (
-            patch("agents.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture) as video_capture,
-            patch("agents.dashboard.tracking_loop.YOLO") as yolo,
+            patch("camera_tracker.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture) as video_capture,
+            patch("camera_tracker.dashboard.tracking_loop.YOLO") as yolo,
         ):
             run_live_tracking_loop(state)
 
@@ -147,12 +147,12 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
         state = SharedDashboardState()
 
         with (
-            patch("agents.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture),
-            patch("agents.dashboard.tracking_loop.YOLO") as yolo,
-            patch("agents.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
-            patch("agents.dashboard.tracking_loop.socket.socket"),
-            patch("agents.dashboard.tracking_loop.LLMVisualTrackingAgent") as tracking_agent,
-            patch("agents.dashboard.tracking_loop.AsyncVisualTrackingRuntime", FakeRuntime),
+            patch("camera_tracker.dashboard.tracking_loop.cv2.VideoCapture", return_value=capture),
+            patch("camera_tracker.dashboard.tracking_loop.YOLO") as yolo,
+            patch("camera_tracker.dashboard.tracking_loop.load_ground_plane_calibration", return_value=None),
+            patch("camera_tracker.dashboard.tracking_loop.socket.socket"),
+            patch("camera_tracker.dashboard.tracking_loop.LLMVisualTrackingAgent") as tracking_agent,
+            patch("camera_tracker.dashboard.tracking_loop.AsyncVisualTrackingRuntime", FakeRuntime),
         ):
             yolo.return_value.track.side_effect = RuntimeError("inference failed")
             tracking_agent.return_value.model = "test-agent"
@@ -237,7 +237,7 @@ class TestTrackingSchedulerHelpers(unittest.TestCase):
         ]
         runtime = _FakeSchedulerRuntime()
 
-        with patch("agents.dashboard.tracking_loop.submit_tracking_runtime_candidates", return_value=True):
+        with patch("camera_tracker.dashboard.tracking_loop.submit_tracking_runtime_candidates", return_value=True):
             with state.lock:
                 dispatched = _scheduler_dispatch_locked(
                     state,
@@ -334,7 +334,7 @@ class TestTrackingSchedulerHelpers(unittest.TestCase):
         ]
         runtime = _FakeSchedulerRuntime()
 
-        with patch("agents.dashboard.tracking_loop.submit_tracking_runtime_candidates", return_value=True):
+        with patch("camera_tracker.dashboard.tracking_loop.submit_tracking_runtime_candidates", return_value=True):
             with state.lock:
                 dispatched = _scheduler_dispatch_locked(
                     state,

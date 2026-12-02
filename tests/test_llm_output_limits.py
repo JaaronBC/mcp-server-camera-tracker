@@ -9,11 +9,15 @@ from unittest.mock import patch
 import httpx2
 from openai import APIConnectionError, AuthenticationError, BadRequestError, RateLimitError
 
-from agents import llm_call
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.observation import agent_observation
-from agents.reasoning import agent_reasoning
-from agents.tracking.agent_tracking import LLMVisualTrackingAgent
+from camera_tracker.core.providers import llm_call
+from camera_tracker.core.providers import llm_execution
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.agents.observation import agent_observation
+from camera_tracker.agents.reasoning import agent_reasoning
+from camera_tracker.agents.tracking import agent_tracking as tracking_module
+from camera_tracker.agents.tracking.agent_tracking import LLMVisualTrackingAgent
+
+tracking_module.provider_call_budget = llm_execution.provider_call_budget
 
 
 class _FakeCompletions:
@@ -107,9 +111,9 @@ class TestLlmOutputLimits(unittest.TestCase):
     def test_observation_invoke_raises_for_truncated_output(self) -> None:
         fake_client = _FakeClient(_make_response(content='{"summary":"x"}', finish_reason="length"))
 
-        with patch("agents.observation.agent_observation._create_openai_client", return_value=fake_client):
-            with patch("agents.observation.agent_observation.provider_call_budget.reserve_or_raise", return_value=object()):
-                with patch("agents.observation.agent_observation.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", return_value=fake_client):
+            with patch("camera_tracker.agents.observation.agent_observation.provider_call_budget.reserve_or_raise", return_value=object()):
+                with patch("camera_tracker.agents.observation.agent_observation.provider_call_budget.finalize_provider_call_attempt"):
                     with self.assertRaisesRegex(RuntimeError, "llm_output_truncated"):
                         asyncio.run(
                             agent_observation.invoke_llm_json_response(
@@ -123,9 +127,9 @@ class TestLlmOutputLimits(unittest.TestCase):
     def test_reasoning_invoke_raises_for_truncated_output(self) -> None:
         fake_client = _FakeClient(_make_response(content='{"summary":"x"}', finish_reason="length"))
 
-        with patch("agents.reasoning.agent_reasoning._create_openai_client", return_value=fake_client):
-            with patch("agents.reasoning.agent_reasoning.provider_call_budget.reserve_or_raise", return_value=object()):
-                with patch("agents.reasoning.agent_reasoning.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.reasoning.agent_reasoning._create_openai_client", return_value=fake_client):
+            with patch("camera_tracker.agents.reasoning.agent_reasoning.provider_call_budget.reserve_or_raise", return_value=object()):
+                with patch("camera_tracker.agents.reasoning.agent_reasoning.provider_call_budget.finalize_provider_call_attempt"):
                     with self.assertRaisesRegex(RuntimeError, "llm_output_truncated"):
                         asyncio.run(
                             agent_reasoning.invoke_llm_json_response(
@@ -140,8 +144,8 @@ class TestLlmOutputLimits(unittest.TestCase):
         fake_client = _FakeClient(_make_response(content='{"proposals":[]}', finish_reason="length"))
         agent = LLMVisualTrackingAgent(client=fake_client)
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 result = asyncio.run(
                     agent.propose_associations(
                         frame_reference=None,
@@ -158,8 +162,8 @@ class TestLlmOutputLimits(unittest.TestCase):
         fake_client = _FakeClient(_make_response(content='{"proposals":[]}'))
         agent = LLMVisualTrackingAgent(client=fake_client)
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 result = asyncio.run(
                     agent.propose_associations(
                         frame_reference=None,
@@ -185,8 +189,8 @@ class TestLlmOutputLimits(unittest.TestCase):
         )
         agent = LLMVisualTrackingAgent(client=fake_client)
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 result = asyncio.run(
                     agent.propose_associations(
                         frame_reference=None,
@@ -215,8 +219,8 @@ class TestLlmOutputLimits(unittest.TestCase):
         )
         agent = LLMVisualTrackingAgent(client=fake_client)
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 result = asyncio.run(
                     agent.propose_associations(
                         frame_reference=None,
@@ -238,10 +242,10 @@ class TestLlmOutputLimits(unittest.TestCase):
         agent = LLMVisualTrackingAgent(client=fake_client)
         captured_events: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 with patch(
-                    "agents.tracking.agent_tracking.latency_instrumentation.emit_event",
+                    "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.emit_event",
                     side_effect=lambda *a, **k: captured_events.append((a, k)),
                 ):
                     result = asyncio.run(
@@ -267,10 +271,10 @@ class TestLlmOutputLimits(unittest.TestCase):
         agent = LLMVisualTrackingAgent(client=fake_client)
         captured_events: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 with patch(
-                    "agents.tracking.agent_tracking.latency_instrumentation.emit_event",
+                    "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.emit_event",
                     side_effect=lambda *a, **k: captured_events.append((a, k)),
                 ):
                     result = asyncio.run(
@@ -293,10 +297,10 @@ class TestLlmOutputLimits(unittest.TestCase):
         agent = LLMVisualTrackingAgent(client=fake_client)
         captured_events: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 with patch(
-                    "agents.tracking.agent_tracking.latency_instrumentation.emit_event",
+                    "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.emit_event",
                     side_effect=lambda *a, **k: captured_events.append((a, k)),
                 ):
                     result = asyncio.run(
@@ -319,10 +323,10 @@ class TestLlmOutputLimits(unittest.TestCase):
         agent = LLMVisualTrackingAgent(client=fake_client)
         captured_events: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 with patch(
-                    "agents.tracking.agent_tracking.latency_instrumentation.emit_event",
+                    "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.emit_event",
                     side_effect=lambda *a, **k: captured_events.append((a, k)),
                 ):
                     result = asyncio.run(
@@ -345,10 +349,10 @@ class TestLlmOutputLimits(unittest.TestCase):
         agent = LLMVisualTrackingAgent(client=fake_client)
         captured_events: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
                 with patch(
-                    "agents.tracking.agent_tracking.latency_instrumentation.emit_event",
+                    "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.emit_event",
                     side_effect=lambda *a, **k: captured_events.append((a, k)),
                 ):
                     result = asyncio.run(
@@ -370,9 +374,9 @@ class TestLlmOutputLimits(unittest.TestCase):
         fake_client = _FakeClient(_make_connection_error())
         agent = LLMVisualTrackingAgent(client=fake_client)
 
-        with patch("agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
-            with patch("agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
-                with patch("agents.tracking.agent_tracking._extract_exception_telemetry_fields", side_effect=RuntimeError("boom")):
+        with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise", return_value=object()):
+            with patch("camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt"):
+                with patch("camera_tracker.agents.tracking.agent_tracking._extract_exception_telemetry_fields", side_effect=RuntimeError("boom")):
                     result = asyncio.run(
                         agent.propose_associations(
                             frame_reference=None,

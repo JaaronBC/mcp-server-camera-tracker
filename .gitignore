@@ -437,6 +437,20 @@ __pycache__/
 captures/**
 agents/captures/**
 
+# Canonical generated data layout
+data/captures/**
+data/logs/**
+data/state/**
+
+# Keep source-like probe assets under canonical captures/
+!data/captures/probes/
+!data/captures/probes/**/
+!data/captures/probes/**/*.py
+!data/captures/probes/**/*.patch
+
+# Local virtualenv-like workspace folder
+source/
+
 # Keep source-like probe assets under captures/
 !captures/probes/
 !captures/probes/**/

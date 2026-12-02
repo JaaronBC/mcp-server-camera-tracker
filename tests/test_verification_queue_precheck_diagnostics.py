@@ -9,7 +9,7 @@ from pathlib import Path
 
 from mcp.types import CallToolResult, TextContent
 
-from agents.orchestration.runtime.verification_queue import (
+from camera_tracker.agents.orchestration.runtime.verification_queue import (
     VerificationQueueManager,
     VerificationQueueRequest,
 )

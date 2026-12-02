@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.orchestration import process as orchestration_process
+from camera_tracker.agents.orchestration import process as orchestration_process
 
 
 class DummyProcess:
@@ -44,15 +44,15 @@ class TestOrchestrationProcess(unittest.TestCase):
         # Performs tearDown logic.
         orchestration_process._dashboard_process = None
 
-    @patch("agents.orchestration.process.DASHBOARD_SCRIPT_PATH")
+    @patch("camera_tracker.agents.orchestration.process.DASHBOARD_SCRIPT_PATH")
     def test_start_dashboard_process_when_script_missing(self, mock_path) -> None:
         # Performs test start dashboard process when script missing logic.
         mock_path.is_file.return_value = False
         with self.assertRaises(FileNotFoundError):
             orchestration_process.start_dashboard_process()
 
-    @patch("agents.orchestration.process.subprocess.Popen")
-    @patch("agents.orchestration.process.DASHBOARD_SCRIPT_PATH")
+    @patch("camera_tracker.agents.orchestration.process.subprocess.Popen")
+    @patch("camera_tracker.agents.orchestration.process.DASHBOARD_SCRIPT_PATH")
     def test_start_dashboard_process_starts_subprocess(self, mock_path, mock_popen) -> None:
         # Performs test start dashboard process starts subprocess logic.
         mock_path.is_file.return_value = True
@@ -66,8 +66,8 @@ class TestOrchestrationProcess(unittest.TestCase):
         self.assertIn("Process ID: 6789", message)
         self.assertIs(orchestration_process._dashboard_process, mock_process)
 
-    @patch("agents.orchestration.process.subprocess.Popen")
-    @patch("agents.orchestration.process.DASHBOARD_SCRIPT_PATH")
+    @patch("camera_tracker.agents.orchestration.process.subprocess.Popen")
+    @patch("camera_tracker.agents.orchestration.process.DASHBOARD_SCRIPT_PATH")
     def test_start_dashboard_process_passes_video_path(self, mock_path, mock_popen) -> None:
         mock_path.is_file.return_value = True
         mock_path.parent = "/tmp"

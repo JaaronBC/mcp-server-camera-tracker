@@ -6,8 +6,8 @@ import types
 import unittest
 from unittest.mock import patch
 
-from agents.orchestration.tools.detect_objects import detect_objects
-from agents.tracking import tracking_runtime
+from camera_tracker.agents.orchestration.tools.detect_objects import detect_objects
+from camera_tracker.agents.tracking import tracking_runtime
 
 
 class _FakeSocket:
@@ -61,9 +61,9 @@ class TestDetectObjectsShutdownHandling(unittest.TestCase):
     def test_detect_objects_returns_dashboard_stopped_on_timeout_when_not_running(self) -> None:
         fake_socket = _FakeSocket(timeout_error=True)
         with (
-            patch("agents.orchestration.tools.detect_objects.socket.socket", return_value=fake_socket),
+            patch("camera_tracker.agents.orchestration.tools.detect_objects.socket.socket", return_value=fake_socket),
             patch(
-                "agents.orchestration.tools.detect_objects.dashboard_process_status",
+                "camera_tracker.agents.orchestration.tools.detect_objects.dashboard_process_status",
                 return_value={"running": False},
             ),
         ):
@@ -76,9 +76,9 @@ class TestDetectObjectsShutdownHandling(unittest.TestCase):
     def test_detect_objects_returns_frame_timeout_when_dashboard_running(self) -> None:
         fake_socket = _FakeSocket(timeout_error=True)
         with (
-            patch("agents.orchestration.tools.detect_objects.socket.socket", return_value=fake_socket),
+            patch("camera_tracker.agents.orchestration.tools.detect_objects.socket.socket", return_value=fake_socket),
             patch(
-                "agents.orchestration.tools.detect_objects.dashboard_process_status",
+                "camera_tracker.agents.orchestration.tools.detect_objects.dashboard_process_status",
                 return_value={"running": True},
             ),
         ):

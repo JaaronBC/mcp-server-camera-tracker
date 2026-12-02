@@ -3,10 +3,10 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.tracking_loop import _build_prediction_detection_advisories
-from agents.tracking.identity_registry import PersistentIdentityRegistry
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard.tracking_loop import _build_prediction_detection_advisories
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
 
 
 class TestTrackingPredictionDetectionAdvisories(unittest.TestCase):
@@ -325,7 +325,7 @@ class TestTrackingPredictionDetectionAdvisories(unittest.TestCase):
         state.tracking_identity_registry_enabled = False
         state.tracking_identity_registry = None
 
-        with patch("agents.dashboard.tracking_loop.write_json_payload") as write_mock:
+        with patch("camera_tracker.dashboard.tracking_loop.write_json_payload") as write_mock:
             _build_prediction_detection_advisories(
                 state=state,
                 now=1000.0,
@@ -360,7 +360,7 @@ class TestTrackingPredictionDetectionAdvisories(unittest.TestCase):
             )
         }
 
-        with patch("agents.dashboard.tracking_loop.write_json_payload") as write_mock:
+        with patch("camera_tracker.dashboard.tracking_loop.write_json_payload") as write_mock:
             _build_prediction_detection_advisories(
                 state=state,
                 now=1000.4,

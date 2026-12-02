@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.observation import agent_observation as observation_module
-from agents.tracking import agent_tracking as tracking_module
-from agents.observation.agent_observation import (
+from camera_tracker.agents.observation import agent_observation as observation_module
+from camera_tracker.agents.tracking import agent_tracking as tracking_module
+from camera_tracker.agents.observation.agent_observation import (
     ObservationVisualVerificationError,
     ObservationVisualVerificationRequest,
     invoke_visual_verification_llm_response,
@@ -363,7 +363,7 @@ class TestObservationVisualVerification(unittest.TestCase):
                 },
                 clear=False,
             ):
-                with patch("agents.observation.agent_observation.time.time", return_value=1004.0):
+                with patch("camera_tracker.agents.observation.agent_observation.time.time", return_value=1004.0):
                     fresh = verify_tracking_evidence_for_observation(
                         ObservationVisualVerificationRequest(message_id="msg-age-check"),
                         evidence_root_dir=evidence_root,
@@ -376,7 +376,7 @@ class TestObservationVisualVerification(unittest.TestCase):
 
                 self.assertTrue(fresh.validation["valid"])
 
-                with patch("agents.observation.agent_observation.time.time", return_value=1007.0):
+                with patch("camera_tracker.agents.observation.agent_observation.time.time", return_value=1007.0):
                     with self.assertRaises(ObservationVisualVerificationError) as stale_raised:
                         verify_tracking_evidence_for_observation(
                             ObservationVisualVerificationRequest(message_id="msg-age-check"),
@@ -954,7 +954,7 @@ class TestObservationVisualVerification(unittest.TestCase):
 
         from unittest.mock import patch
 
-        with patch("agents.observation.agent_observation._create_openai_client", return_value=_SlowClient()):
+        with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", return_value=_SlowClient()):
             with self.assertRaises(TimeoutError):
                 asyncio.run(
                     invoke_visual_verification_llm_response(
@@ -1011,7 +1011,7 @@ class TestObservationVisualVerification(unittest.TestCase):
 
         from unittest.mock import patch
 
-        with patch("agents.observation.agent_observation._create_openai_client", return_value=_Client()):
+        with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", return_value=_Client()):
             payload = asyncio.run(
                 invoke_visual_verification_llm_response(
                     model="qwen-3.8-27b",
@@ -1071,7 +1071,7 @@ class TestObservationVisualVerification(unittest.TestCase):
 
         from unittest.mock import patch
 
-        with patch("agents.observation.agent_observation._create_openai_client", return_value=_Client()):
+        with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", return_value=_Client()):
             payload = asyncio.run(
                 invoke_visual_verification_llm_response(
                     model="qwen-3.8-27b",

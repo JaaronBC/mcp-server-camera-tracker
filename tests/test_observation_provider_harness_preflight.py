@@ -8,15 +8,15 @@ import inspect
 from pathlib import Path
 from unittest.mock import patch
 
-import tools.observation_autonomy_provider_harness as harness
-from agents.observation.tools.track_evidence_history import get_track_evidence_history
-from agents.observation.tools.track_evidence_history_contract import (
+import scripts.observation_autonomy_provider_harness as harness
+from camera_tracker.agents.observation.tools.track_evidence_history import get_track_evidence_history
+from camera_tracker.agents.observation.tools.track_evidence_history_contract import (
     TRACK_EVIDENCE_HISTORY_MODEL_SELECTABLE_ARGUMENTS,
     TRACK_EVIDENCE_HISTORY_SUPPORTED_ARGUMENTS,
     TRACK_EVIDENCE_HISTORY_TRUSTED_METADATA_ARGUMENTS,
     validate_track_evidence_history_arguments,
 )
-from tools.observation_autonomy_provider_harness import run_single_investigation
+from scripts.observation_autonomy_provider_harness import run_single_investigation
 
 
 class ObservationProviderHarnessPreflightTests(unittest.TestCase):
@@ -148,7 +148,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
                     },
                 )
 
-            with patch("tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry", side_effect=_fake_call):
+            with patch("scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry", side_effect=_fake_call):
                 report = run_single_investigation(
                     fixture_path=self.fixture_path,
                     run_dir=run_dir,
@@ -167,7 +167,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
             run_dir.mkdir(parents=True, exist_ok=True)
             (run_dir / "existing_artifact.txt").write_text("stale", encoding="utf-8")
 
-            with patch("tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry") as call_mock:
+            with patch("scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry") as call_mock:
                 report = run_single_investigation(
                     fixture_path=self.fixture_path,
                     run_dir=run_dir,
@@ -216,7 +216,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
                 )
 
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(
@@ -363,7 +363,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
                     )
 
                 with patch(
-                    "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                    "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                     side_effect=_fake_call,
                 ):
                     report = run_single_investigation(
@@ -399,7 +399,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
                     raise RuntimeError("forced_failure")
 
                 with patch(
-                    "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                    "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                     side_effect=_failing_call,
                 ):
                     report = run_single_investigation(
@@ -489,7 +489,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(
@@ -524,7 +524,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(
@@ -569,7 +569,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(
@@ -642,7 +642,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(
@@ -1075,7 +1075,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(
@@ -1165,7 +1165,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(
@@ -1413,7 +1413,7 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"
             with patch(
-                "tools.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
                 side_effect=_fake_call,
             ):
                 report = run_single_investigation(

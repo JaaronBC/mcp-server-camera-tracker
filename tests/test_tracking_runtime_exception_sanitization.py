@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from agents.tracking import agent_tracking
+from camera_tracker.agents.tracking import agent_tracking
 
 
 class TrackingRuntimeExceptionSanitizationTest(unittest.TestCase):

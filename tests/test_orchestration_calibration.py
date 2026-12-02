@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from agents.orchestration.tools import calibration as orchestration_calibration
+from camera_tracker.agents.orchestration.tools import calibration as orchestration_calibration
 
 
 class TestOrchestrationCalibrationTools(unittest.TestCase):
@@ -15,7 +15,7 @@ class TestOrchestrationCalibrationTools(unittest.TestCase):
         # Performs test get calibration missing logic.
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "ground_plane_calibration.json"
-            with patch("agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
+            with patch("camera_tracker.agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
                 result = orchestration_calibration.get_ground_plane_calibration()
 
         self.assertFalse(result["available"])
@@ -31,7 +31,7 @@ class TestOrchestrationCalibrationTools(unittest.TestCase):
 
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "ground_plane_calibration.json"
-            with patch("agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
+            with patch("camera_tracker.agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
                 set_result = orchestration_calibration.set_ground_plane_calibration(payload)
                 get_result = orchestration_calibration.get_ground_plane_calibration()
                 validate_result = orchestration_calibration.validate_ground_plane_calibration()
@@ -53,7 +53,7 @@ class TestOrchestrationCalibrationTools(unittest.TestCase):
             path = Path(temp_dir) / "ground_plane_calibration.json"
             path.write_text(json.dumps({"matrix": [[1, 2], [3, 4]]}), encoding="utf-8")
 
-            with patch("agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
+            with patch("camera_tracker.agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
                 result = orchestration_calibration.validate_ground_plane_calibration()
 
         self.assertFalse(result["valid"])
@@ -69,7 +69,7 @@ class TestOrchestrationCalibrationTools(unittest.TestCase):
 
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "ground_plane_calibration.json"
-            with patch("agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
+            with patch("camera_tracker.agents.orchestration.tools.calibration.CALIBRATION_PATH", path):
                 orchestration_calibration.set_ground_plane_calibration(payload)
                 clear_result = orchestration_calibration.clear_ground_plane_calibration()
                 get_result = orchestration_calibration.get_ground_plane_calibration()

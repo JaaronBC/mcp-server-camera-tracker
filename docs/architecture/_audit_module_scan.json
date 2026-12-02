@@ -1,0 +1,2849 @@
+[
+  {
+    "path": "main.py",
+    "lines": 992,
+    "imports_top": [
+      "agents",
+      "argparse",
+      "asyncio",
+      "inspect",
+      "json",
+      "math",
+      "mcp",
+      "os",
+      "pathlib",
+      "sys",
+      "time",
+      "typing"
+    ],
+    "imports_count": 18,
+    "env_vars": [
+      "HANDOFF_DEGRADED_CRITICAL_RATE",
+      "HANDOFF_DEGRADED_WARN_RATE",
+      "IDENTITY_REASSOCIATION_INTENT_ENABLED",
+      "PHASE16E_RUN_ID",
+      "PHASE2D_TRACKING_DECISION_IPC_ENABLED",
+      "PHASE2D_TRACKING_DECISION_IPC_INTERVAL_SECONDS",
+      "PHASE2D_TRACKING_DECISION_IPC_MAX_REQUESTS_PER_CYCLE",
+      "PHASE2D_TRACKING_DECISION_IPC_TOOL_TIMEOUT_SECONDS",
+      "VERIFICATION_REQUEST_TIMEOUT_SECONDS"
+    ],
+    "classes": [],
+    "functions": [
+      "_env_flag_enabled",
+      "_resolve_verification_request_timeout_seconds",
+      "_persist_latest_verification_queue_results",
+      "_persist_latest_verification_queue_submissions",
+      "_persist_json_artifact",
+      "_resolve_artifact_path",
+      "_resolve_verification_artifact_paths",
+      "_resolve_tracking_decision_ipc_artifact_paths",
+      "_resolve_tracking_decision_ipc_max_requests_per_cycle",
+      "_resolve_tracking_decision_ipc_tool_timeout_seconds",
+      "_resolve_tracking_decision_ipc_interval_seconds",
+      "_nonempty_str",
+      "_extract_mcp_result_payload",
+      "_validate_identity_snapshot_arguments",
+      "_validate_track_evidence_history_arguments",
+      "_validate_tracking_decision_request_for_dispatch",
+      "_classify_tracking_decision_tool_result_status",
+      "load_config",
+      "_resolve_handoff_severity_thresholds_from_env",
+      "parse_cli_args",
+      "cli_main",
+      "user_main",
+      "_persist_tool_budget_exhaustion_if_needed",
+      "persist_results",
+      "persist_submissions",
+      "publish_verification_outputs"
+    ]
+  },
+  {
+    "path": "server.py",
+    "lines": 12,
+    "imports_top": [
+      "agents"
+    ],
+    "imports_count": 5,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/__init__.py",
+    "lines": 0,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/contracts.py",
+    "lines": 1030,
+    "imports_top": [
+      "__future__",
+      "dataclasses",
+      "tracking",
+      "typing"
+    ],
+    "imports_count": 4,
+    "env_vars": [],
+    "classes": [
+      "GroundPoint",
+      "TrackingObservationRecord",
+      "ObservationBehaviorSummary",
+      "EvidenceRequest",
+      "ReasoningAssessment",
+      "BoundingBox",
+      "DetectionCandidate",
+      "VisualAssociationProposal",
+      "VisualAssociationUpdate",
+      "TrackingAgentObservation",
+      "TrackingClaims",
+      "TrackingEvidenceEnvelope",
+      "VisualVerificationEnvelope",
+      "TrackingEstimateProposalEnvelope",
+      "TrackingEstimateValidationResult",
+      "TrackingObservationFeedbackRecord",
+      "TrackingObservationFeedbackArtifact"
+    ],
+    "functions": [
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "to_dict",
+      "from_dict",
+      "to_dict",
+      "from_dict",
+      "to_dict",
+      "from_dict",
+      "to_dict",
+      "from_dict",
+      "to_dict",
+      "to_dict",
+      "from_dict",
+      "to_dict",
+      "from_dict"
+    ]
+  },
+  {
+    "path": "agents/coordinator.py",
+    "lines": 941,
+    "imports_top": [
+      "__future__",
+      "collections",
+      "contracts",
+      "math",
+      "typing"
+    ],
+    "imports_count": 5,
+    "env_vars": [],
+    "classes": [
+      "AgentCoordinator"
+    ],
+    "functions": [
+      "__init__",
+      "add_tracking_observation",
+      "get_track_history",
+      "build_observation_summary",
+      "request_evidence",
+      "build_reasoning_assessment",
+      "validate_visual_association_proposal",
+      "build_tracking_agent_observation",
+      "_is_nonempty_str",
+      "_is_number",
+      "_validate_tracking_claims",
+      "validate_tracking_evidence_envelope",
+      "validate_visual_verification_envelope",
+      "validate_tracking_estimate_proposal"
+    ]
+  },
+  {
+    "path": "agents/dashboard/__init__.py",
+    "lines": 1,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/dashboard/config.py",
+    "lines": 217,
+    "imports_top": [
+      "__future__",
+      "os",
+      "pathlib"
+    ],
+    "imports_count": 3,
+    "env_vars": [
+      "DASHBOARD_MAX_GROUND_Z",
+      "IDENTITY_REGISTRY_ENABLED",
+      "IDENTITY_REGISTRY_HISTORY_LIMIT",
+      "IDENTITY_REGISTRY_MAX_RETIRED",
+      "IDENTITY_REGISTRY_RETIREMENT_SECONDS",
+      "IDENTITY_REGISTRY_TEMPORARY_LOSS_SECONDS",
+      "IDENTITY_SNAPSHOT_BRIDGE_ENABLED",
+      "IDENTITY_SNAPSHOT_FRESHNESS_SECONDS",
+      "IDENTITY_SNAPSHOT_MAX_HISTORICAL_TRACK_IDS",
+      "IDENTITY_SNAPSHOT_MAX_HISTORY_PER_IDENTITY",
+      "IDENTITY_SNAPSHOT_MAX_IDENTITIES",
+      "IDENTITY_SNAPSHOT_MAX_PAYLOAD_BYTES",
+      "PHASE16E_OPERATOR_FEEDBACK_PATH",
+      "PHASE16E_TRACKING_FEEDBACK_CONSUMER_DECISIONS_PATH",
+      "PHASE2D_IDENTITY_REASSOCIATION_ACK_LEDGER_PATH",
+      "PHASE2D_IDENTITY_REASSOCIATION_ENABLED",
+      "PHASE2D_IDENTITY_REASSOCIATION_INTENTS_PATH",
+      "PHASE2D_IDENTITY_REASSOCIATION_MAX_ACK_ENTRIES",
+      "PHASE2D_IDENTITY_REASSOCIATION_MAX_INTENTS_PER_POLL",
+      "PHASE2D_IDENTITY_REASSOCIATION_POLL_INTERVAL_SECONDS",
+      "PHASE2D_TRACKING_DECISION_IPC_ENABLED",
+      "PHASE2D_TRACKING_DECISION_IPC_MAX_RESULTS_PER_POLL",
+      "PHASE2D_TRACKING_DECISION_REQUEST_INDEX_PATH",
+      "PHASE2D_TRACKING_DECISION_RESULT_INDEX_PATH",
+      "PHASE2D_TRACKING_DECISION_TOOL_REQUESTS_PATH",
+      "PHASE2D_TRACKING_DECISION_TOOL_RESULTS_PATH",
+      "PHASE2D_TRACKING_TERMINAL_FOLLOW_UP_DECISIONS_PATH",
+      "PHASE2E_STABLE_IDENTITY_VISUALIZATION_ENABLED",
+      "TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS",
+      "TRACKING_EXPERIMENTAL_MAX_CONCURRENT_INVESTIGATIONS",
+      "TRACKING_EXPERIMENTAL_MAX_FOLLOW_UP_PENDING",
+      "TRACKING_EXPERIMENTAL_MAX_NONTERMINAL_INVESTIGATIONS",
+      "TRACKING_EXPERIMENTAL_QUEUE_CAPACITY",
+      "TRACKING_EXPERIMENTAL_QUEUE_TTL_SECONDS",
+      "TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED",
+      "TRACKING_MAX_EFFECTIVE_HORIZON_SECONDS",
+      "TRACKING_MISSING_TRACK_GRACE_SECONDS",
+      "TRACKING_MODEL_DEPTH_DEVICE",
+      "TRACKING_MODEL_DEPTH_ENABLED",
+      "TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS",
+      "TRACKING_MODEL_DEPTH_MIN_FINITE_RATIO",
+      "TRACKING_MODEL_DEPTH_MIN_POSITIVE_RATIO",
+      "TRACKING_MODEL_DEPTH_MODEL_PATH",
+      "TRACKING_MODEL_DEPTH_SAMPLE_MARGIN_RATIO",
+      "TRACKING_MODEL_DEPTH_TARGET_HZ"
+    ],
+    "classes": [],
+    "functions": [
+      "_env_positive_float",
+      "_env_path",
+      "_env_flag_enabled"
+    ]
+  },
+  {
+    "path": "agents/dashboard/identity_reassociation_consumer.py",
+    "lines": 702,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "json",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 9,
+    "env_vars": [],
+    "classes": [
+      "IdentityReassociationIntentConsumer"
+    ],
+    "functions": [
+      "_as_non_empty_string",
+      "__init__",
+      "enabled",
+      "poll_and_apply",
+      "_validate_intent_binding",
+      "_intent_supports_provisional_transfer",
+      "_load_intent_artifact",
+      "_parse_intent_file",
+      "_default_ack_payload",
+      "_load_ack_ledger",
+      "_parse_ack_file",
+      "_build_ack",
+      "_write_ack_ledger",
+      "_atomic_write_json"
+    ]
+  },
+  {
+    "path": "agents/dashboard/identity_snapshot_bridge.py",
+    "lines": 113,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "json",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "build_identity_snapshot_payload",
+      "build_identity_snapshot_unavailable_payload",
+      "publish_identity_snapshot"
+    ]
+  },
+  {
+    "path": "agents/dashboard/live_tracking_display.py",
+    "lines": 91,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "argparse",
+      "config",
+      "pathlib",
+      "radar_loop",
+      "rendering",
+      "state",
+      "sys",
+      "threading",
+      "tracking_loop"
+    ],
+    "imports_count": 13,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "build_tracking_message",
+      "main"
+    ]
+  },
+  {
+    "path": "agents/dashboard/radar_loop.py",
+    "lines": 156,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "config",
+      "identity_snapshot_bridge",
+      "state",
+      "time"
+    ],
+    "imports_count": 6,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_publish_identity_snapshot_if_enabled",
+      "run_radar_loop"
+    ]
+  },
+  {
+    "path": "agents/dashboard/rendering.py",
+    "lines": 668,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "collections",
+      "config",
+      "cv2",
+      "json",
+      "pathlib",
+      "state",
+      "time"
+    ],
+    "imports_count": 11,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_load_latest_agent_event",
+      "_select_assessment_event",
+      "_format_assessment_summary",
+      "draw_placeholder_webcam_panel",
+      "draw_radar_panel",
+      "_read_dashboard_state_snapshot",
+      "_resolve_track_display_label",
+      "_resolve_assessment_display",
+      "_build_webcam_panel",
+      "_build_header_panel",
+      "_ensure_selected_track_id",
+      "_render_selected_track_details",
+      "_handle_dashboard_keypress",
+      "render_dashboard"
+    ]
+  },
+  {
+    "path": "agents/dashboard/state.py",
+    "lines": 125,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "collections",
+      "threading",
+      "typing"
+    ],
+    "imports_count": 10,
+    "env_vars": [],
+    "classes": [
+      "SharedDashboardState"
+    ],
+    "functions": [
+      "__init__"
+    ]
+  },
+  {
+    "path": "agents/dashboard/tracking_loop.py",
+    "lines": 4133,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "config",
+      "cv2",
+      "identity_reassociation_consumer",
+      "json",
+      "os",
+      "pathlib",
+      "socket",
+      "state",
+      "time",
+      "typing",
+      "ultralytics"
+    ],
+    "imports_count": 28,
+    "env_vars": [
+      "PHASE16E_RUN_ID"
+    ],
+    "classes": [],
+    "functions": [
+      "_nonempty_str",
+      "_extract_follow_up_metadata_from_observation",
+      "_build_inconclusive_follow_up_decision",
+      "_append_jsonl_record",
+      "_persist_terminal_follow_up_decision_event",
+      "_snapshot_constraints_satisfied",
+      "_pending_investigation_follow_up_context_locked",
+      "_enforce_investigation_follow_up_timeout_locked",
+      "_active_nonterminal_investigation_locked",
+      "_set_investigation_lifecycle_locked",
+      "_transition_investigation_terminal_locked",
+      "_count_nonterminal_investigations_locked",
+      "_count_pending_follow_ups_locked",
+      "_extract_follow_up_owned_track_ids",
+      "_extract_runtime_scheduler_metadata_from_observation",
+      "_extract_tracking_candidate_track_ids",
+      "_extract_association_candidate_ids_from_observation",
+      "_scheduler_entries_compatible",
+      "_scheduler_drop_expired_queue_entries_locked",
+      "_scheduler_mark_observation_completed_locked",
+      "_scheduler_enqueue_or_coalesce_locked",
+      "_scheduler_dispatch_locked",
+      "resolve_model_path",
+      "build_tracking_message",
+      "_capture_frame_or_mark_error",
+      "_run_detection_or_mark_error",
+      "_apply_tracking_agent_runtime_cycle",
+      "_publish_tracking_outputs",
+      "_build_stable_identity_display_map",
+      "_update_stable_identity_display_mapping_if_enabled"
+    ]
+  },
+  {
+    "path": "agents/latency_instrumentation.py",
+    "lines": 180,
+    "imports_top": [
+      "__future__",
+      "contextvars",
+      "json",
+      "os",
+      "pathlib",
+      "time",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 8,
+    "env_vars": [
+      "PHASE16E_LATENCY_EVENTS_PATH",
+      "PHASE16E_LATENCY_INSTRUMENTATION_ENABLED"
+    ],
+    "classes": [],
+    "functions": [
+      "is_enabled",
+      "events_path",
+      "new_correlation_id",
+      "now_perf_counter",
+      "duration_ms",
+      "set_context",
+      "restore_context",
+      "get_context",
+      "set_llm_attempt_context",
+      "get_llm_attempt_context",
+      "emit_event",
+      "summarize_events",
+      "percentile",
+      "load_events"
+    ]
+  },
+  {
+    "path": "agents/llm_call.py",
+    "lines": 216,
+    "imports_top": [
+      "__future__",
+      "dotenv",
+      "json",
+      "openai",
+      "os",
+      "typing"
+    ],
+    "imports_count": 6,
+    "env_vars": [
+      "DASHBOARD_AGENT_LLM_RETRY_BACKOFF_SECONDS",
+      "DASHBOARD_AGENT_LLM_RETRY_LIMIT",
+      "DASHBOARD_AGENT_LLM_TIMEOUT_SECONDS",
+      "OPENAI_BASE_URL",
+      "OPENROUTER_API_KEY"
+    ],
+    "classes": [],
+    "functions": [
+      "resolve_model",
+      "resolve_timeout_seconds",
+      "resolve_retry_limit",
+      "resolve_retry_backoff_seconds",
+      "resolve_max_output_tokens",
+      "classify_llm_error",
+      "create_openai_client",
+      "extract_json_object",
+      "coerce_str_list",
+      "coerce_bool",
+      "coerce_str",
+      "_extract_completion_tokens_details",
+      "extract_usage_dict"
+    ]
+  },
+  {
+    "path": "agents/observation/__init__.py",
+    "lines": 0,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/observation/agent_observation.py",
+    "lines": 1480,
+    "imports_top": [
+      "__future__",
+      "asyncio",
+      "base64",
+      "contracts",
+      "coordinator",
+      "dataclasses",
+      "evidence_consumption",
+      "json",
+      "openai",
+      "os",
+      "pathlib",
+      "time",
+      "tools",
+      "typing"
+    ],
+    "imports_count": 15,
+    "env_vars": [
+      "OBSERVATION_IDENTITY_CLAIM_VERIFICATION_ENABLED",
+      "OBSERVATION_RESPONSE_CONTRACT_SKILL_ENABLED",
+      "OBSERVATION_TEXT_SKILL_ENABLED",
+      "OBSERVATION_TEXT_SKILL_PATH",
+      "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_ENABLED",
+      "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_PATH",
+      "OBSERVATION_VISUAL_SKILL_ENABLED",
+      "OBSERVATION_VISUAL_SKILL_PATH",
+      "TRACKING_IDENTITY_EVIDENCE_ENABLED"
+    ],
+    "classes": [
+      "ObservationVisualVerificationRequest",
+      "ObservationVisualVerificationResult",
+      "ObservationVisualVerificationError"
+    ],
+    "functions": [
+      "_env_flag_enabled",
+      "_identity_claim_verification_enabled",
+      "_tracking_identity_evidence_enabled",
+      "_resolve_observation_visual_max_verification_age_seconds",
+      "_resolve_observation_visual_skill_path",
+      "_resolve_observation_text_skill_path",
+      "_resolve_observation_visual_response_contract_skill_path",
+      "_load_observation_visual_skill_text",
+      "_load_skill_text_with_reason",
+      "_load_skill_text_cached",
+      "_emit_observation_skill_prompt_diagnostic",
+      "_extract_markdown_section",
+      "_append_prompt_extension",
+      "_observation_text_skill_enabled",
+      "_observation_visual_response_contract_skill_enabled",
+      "_reset_observation_skill_prompt_cache_for_tests",
+      "_resolve_observation_text_system_prompt",
+      "_resolve_observation_visual_system_prompt",
+      "_resolve_model",
+      "_resolve_visual_model",
+      "_resolve_timeout_seconds",
+      "_resolve_retry_limit",
+      "_resolve_retry_backoff_seconds",
+      "_resolve_observation_max_output_tokens",
+      "_classify_llm_error",
+      "_create_openai_client",
+      "_extract_json_object",
+      "_coerce_str_list",
+      "_coerce_bool",
+      "_coerce_str"
+    ]
+  },
+  {
+    "path": "agents/observation/evidence_consumption.py",
+    "lines": 299,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "dataclasses",
+      "json",
+      "pathlib",
+      "typing"
+    ],
+    "imports_count": 9,
+    "env_vars": [],
+    "classes": [
+      "ObservationEvidenceConsumptionError",
+      "ObservationEvidenceRequest",
+      "ObservationImageEvidence",
+      "ObservationEvidencePackage",
+      "TrackingEvidenceEnvelopeRecord"
+    ],
+    "functions": [
+      "_ensure_nonempty_message_id",
+      "load_validated_envelope_by_message_id",
+      "_safe_load_frame_bytes",
+      "consume_tracking_evidence_by_message_id",
+      "__init__"
+    ]
+  },
+  {
+    "path": "agents/observation/evidence_preflight.py",
+    "lines": 178,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "typing"
+    ],
+    "imports_count": 5,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_position_kind_from_envelope",
+      "build_measurement_provenance",
+      "preflight_tracking_evidence_for_observation"
+    ]
+  },
+  {
+    "path": "agents/observation/observation_types.py",
+    "lines": 49,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "dataclasses"
+    ],
+    "imports_count": 3,
+    "env_vars": [],
+    "classes": [
+      "Observation"
+    ],
+    "functions": [
+      "to_dict"
+    ]
+  },
+  {
+    "path": "agents/observation/tools/__init__.py",
+    "lines": 16,
+    "imports_top": [
+      "capabilities"
+    ],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/observation/tools/capabilities.py",
+    "lines": 126,
+    "imports_top": [
+      "__future__",
+      "typing"
+    ],
+    "imports_count": 2,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_nonempty_str",
+      "normalize_observation_decision"
+    ]
+  },
+  {
+    "path": "agents/observation/tools/evidence.py",
+    "lines": 224,
+    "imports_top": [
+      "__future__",
+      "agent_observation",
+      "evidence_consumption",
+      "os",
+      "pathlib",
+      "registry",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_resolve_visual_verification_timeout_seconds",
+      "_sanitize_details",
+      "_safe_error_response",
+      "_sanitize_reference_validation",
+      "get_tracking_visual_evidence",
+      "verify_tracking_visual_evidence"
+    ]
+  },
+  {
+    "path": "agents/observation/tools/track_evidence_history.py",
+    "lines": 567,
+    "imports_top": [
+      "__future__",
+      "evidence_consumption",
+      "json",
+      "pathlib",
+      "registry",
+      "tracking",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_bounded_int",
+      "_resolve_reference_statuses",
+      "_nonempty_str",
+      "_advisory_store_payload",
+      "_extract_track_identity_ids",
+      "_observation_motion_consistency_assessment",
+      "_advisory_evidence_for_track",
+      "get_track_evidence_history"
+    ]
+  },
+  {
+    "path": "agents/observation/tools/track_evidence_history_contract.py",
+    "lines": 101,
+    "imports_top": [
+      "__future__",
+      "typing"
+    ],
+    "imports_count": 2,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_nonempty_str",
+      "validate_track_evidence_history_arguments",
+      "build_track_evidence_history_argument_diagnostics"
+    ]
+  },
+  {
+    "path": "agents/orchestration/__init__.py",
+    "lines": 4,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/orchestration/agent_orchestration.py",
+    "lines": 637,
+    "imports_top": [
+      "__future__",
+      "asyncio",
+      "json",
+      "mcp",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 8,
+    "env_vars": [
+      "PHASE16E_RUN_ID",
+      "PHASE16E_VERIFICATION_RESULTS_PATH",
+      "PHASE16E_VERIFICATION_SUBMISSION_DECISIONS_PATH"
+    ],
+    "classes": [],
+    "functions": [
+      "get_result_text",
+      "get_result_json_object",
+      "_emit_message",
+      "_resolve_submission_decisions_path",
+      "_append_submission_decision",
+      "_record_startup_activation_submission_skips"
+    ]
+  },
+  {
+    "path": "agents/orchestration/formatting.py",
+    "lines": 415,
+    "imports_top": [
+      "__future__",
+      "time",
+      "typing"
+    ],
+    "imports_count": 3,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "format_agent_ops_cycle",
+      "format_agent_ops_cycle_evidence",
+      "format_agent_ops_health_summary",
+      "_format_agent_error_digest",
+      "_format_agent_error_trends",
+      "_format_handoff_validation_trend",
+      "_format_handoff_status_summary",
+      "_format_handoff_degraded_rate",
+      "_format_collaboration_signals",
+      "_classify_handoff_severity",
+      "_format_handoff_severity",
+      "_is_agent_health_payload_fresh",
+      "format_depth_coverage_summary",
+      "_top_code",
+      "_format_side"
+    ]
+  },
+  {
+    "path": "agents/orchestration/metrics.py",
+    "lines": 7,
+    "imports_top": [
+      "tools"
+    ],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/orchestration/ops_orchestration.py",
+    "lines": 3,
+    "imports_top": [
+      "agents"
+    ],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/orchestration/process.py",
+    "lines": 123,
+    "imports_top": [
+      "__future__",
+      "pathlib",
+      "subprocess",
+      "sys",
+      "time",
+      "typing"
+    ],
+    "imports_count": 6,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_is_running",
+      "start_dashboard_process",
+      "stop_dashboard_process",
+      "dashboard_process_status",
+      "start_orchestration_process",
+      "stop_orchestration_process",
+      "orchestration_process_status"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/__init__.py",
+    "lines": 1,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/orchestration/runtime/app.py",
+    "lines": 171,
+    "imports_top": [
+      "__future__",
+      "dataclasses",
+      "logging",
+      "mcp",
+      "os",
+      "pathlib",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [
+      "RuntimeConfig",
+      "RuntimeServices",
+      "RuntimeLoopCoordinator",
+      "OrchestrationAgent"
+    ],
+    "functions": [
+      "configure_logging",
+      "__init__",
+      "__init__",
+      "__init__"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/callbacks.py",
+    "lines": 303,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "mcp",
+      "typing"
+    ],
+    "imports_count": 4,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "make_verify_required_tools",
+      "make_start_live_tracking",
+      "make_run_agent_ops_cycle",
+      "make_run_agent_ops_health_summary",
+      "make_run_depth_coverage_summary",
+      "make_start_orchestration_agents",
+      "make_print_depth_coverage_startup_snapshot",
+      "make_print_pipeline_contract_startup_snapshot",
+      "make_monitor_movement"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/config.py",
+    "lines": 207,
+    "imports_top": [
+      "__future__",
+      "argparse"
+    ],
+    "imports_count": 2,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "positive_float",
+      "positive_int",
+      "non_negative_int",
+      "unit_interval_float",
+      "resolve_handoff_severity_thresholds",
+      "format_runtime_config_banner",
+      "parse_cli_args"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/core.py",
+    "lines": 297,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "mcp",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "get_result_text",
+      "get_result_json_object",
+      "format_runtime_config_banner",
+      "make_monitor_movement"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/flow.py",
+    "lines": 359,
+    "imports_top": [
+      "__future__",
+      "asyncio",
+      "json",
+      "mcp",
+      "os",
+      "pathlib",
+      "time",
+      "typing",
+      "verification_queue"
+    ],
+    "imports_count": 10,
+    "env_vars": [
+      "PHASE16E_RUN_ID",
+      "PHASE16E_VERIFICATION_RESULTS_PATH",
+      "PHASE16E_VERIFICATION_SUBMISSION_DECISIONS_PATH"
+    ],
+    "classes": [],
+    "functions": [
+      "_resolve_submission_decisions_path",
+      "_append_submission_decision"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/identity_reassociation_intents.py",
+    "lines": 1124,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "dataclasses",
+      "hashlib",
+      "json",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 9,
+    "env_vars": [],
+    "classes": [
+      "IdentityReassociationMutationIntent",
+      "IdentityReassociationIntentPublisher"
+    ],
+    "functions": [
+      "_as_non_empty_string",
+      "_sanitize_string_list",
+      "_sanitize_provenance_dict",
+      "to_dict",
+      "from_dict",
+      "__init__",
+      "artifact_path",
+      "ack_ledger_path",
+      "publish_from_results",
+      "_build_intent_from_result",
+      "_resolve_current_detection_binding",
+      "_load_existing_artifact",
+      "_collect_expired_tombstones",
+      "_parse_intent_artifact",
+      "_default_ack_ledger_payload",
+      "_load_ack_ledger",
+      "_parse_ack_ledger",
+      "_ensure_ack_ledger_exists",
+      "_atomic_write",
+      "_atomic_write_json",
+      "register_terminal_investigation"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/identity_snapshot_service.py",
+    "lines": 609,
+    "imports_top": [
+      "__future__",
+      "json",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 6,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_flag_enabled",
+      "_positive_float_env",
+      "_default_enabled",
+      "_default_stale_seconds",
+      "load_identity_snapshot",
+      "_bounded_positive_int",
+      "_identity_state_for_record",
+      "_base_operation_result",
+      "_normalize_detection_reference_for_lookup",
+      "get_identity_status",
+      "get_identity_history",
+      "find_identity_candidates"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/tracking_decision_ipc.py",
+    "lines": 1619,
+    "imports_top": [
+      "__future__",
+      "json",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 6,
+    "env_vars": [],
+    "classes": [
+      "TrackingDecisionIpcTransport"
+    ],
+    "functions": [
+      "_nonempty_str",
+      "_event_from_jsonl_line",
+      "_request_key",
+      "_result_key",
+      "_observation_assessment_delivery_key",
+      "_fsync_append_jsonl",
+      "_atomic_write_json",
+      "__init__",
+      "writer_role",
+      "_writer_role_rejected_response",
+      "_result_writer_role_rejected_response",
+      "_is_writer_role_allowed",
+      "requests_path",
+      "results_path",
+      "dashboard_submit_decision_request",
+      "dashboard_poll_results",
+      "dashboard_register_observation_follow_up_assessment",
+      "orchestration_poll_pending_requests",
+      "lookup_results_for_request",
+      "orchestration_publish_fixture_result",
+      "orchestration_publish_result_event",
+      "mark_terminal_investigation",
+      "mark_tool_budget_exhausted_investigation",
+      "run_fixture_orchestration_cycle",
+      "validate_pending_request_for_dispatch",
+      "_append_request_event",
+      "_append_result_event",
+      "_build_request_event_from_decision",
+      "_build_result_event",
+      "_validate_result_event"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/verification_feedback.py",
+    "lines": 493,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "json",
+      "math",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 8,
+    "env_vars": [],
+    "classes": [
+      "VerificationFeedbackPublisher"
+    ],
+    "functions": [
+      "_optional_string",
+      "_optional_investigation_state",
+      "_optional_verification_outcome",
+      "__init__",
+      "artifact_path",
+      "publish_from_results",
+      "_load_existing_records",
+      "_record_has_required_fields",
+      "_build_feedback_record",
+      "_build_validated_findings",
+      "_sanitize_string_list",
+      "_sanitize_provenance_dict",
+      "_atomic_write"
+    ]
+  },
+  {
+    "path": "agents/orchestration/runtime/verification_queue.py",
+    "lines": 1697,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "asyncio",
+      "collections",
+      "dataclasses",
+      "hashlib",
+      "json",
+      "mcp",
+      "pathlib",
+      "time",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 16,
+    "env_vars": [],
+    "classes": [
+      "VerificationQueueRequest",
+      "VerificationSubmissionDecision",
+      "VerificationQueueRecord",
+      "VerificationSubmissionRecord",
+      "VerificationQueueManager"
+    ],
+    "functions": [
+      "_normalized_optional_string",
+      "_normalized_investigation_state",
+      "_normalized_verification_outcome",
+      "_derive_investigation_id",
+      "build_request_from_track_id",
+      "build_request_from_message_id",
+      "extract_submission_decisions_from_cycle_payload",
+      "extract_track_requests_from_cycle_payload",
+      "to_dict",
+      "to_dict",
+      "__init__",
+      "submit_request",
+      "get_recent_results",
+      "get_recent_submissions",
+      "_resolve_latest_message_id_for_track",
+      "_extract_payload",
+      "_annotate_investigation_record",
+      "_derive_investigation_continuity_keys",
+      "_register_investigation_continuity",
+      "_remove_investigation_continuity",
+      "_mark_investigation_terminal",
+      "_rejected_record",
+      "_sanitize_details",
+      "_sanitize_identity_claim_provenance",
+      "_build_precheck_malformed_details",
+      "_derive_precheck_reference_diagnostics",
+      "_is_pending_visual_evidence",
+      "_store_record",
+      "_store_submission",
+      "_release_request_lease"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/__init__.py",
+    "lines": 3,
+    "imports_top": [],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/orchestration/tools/calibration.py",
+    "lines": 120,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "json",
+      "pathlib",
+      "registry",
+      "typing"
+    ],
+    "imports_count": 6,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_ensure_json_object",
+      "_save_calibration_payload",
+      "set_ground_plane_calibration",
+      "get_ground_plane_calibration",
+      "validate_ground_plane_calibration",
+      "clear_ground_plane_calibration"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/control.py",
+    "lines": 536,
+    "imports_top": [
+      "__future__",
+      "calibration",
+      "health",
+      "mcp",
+      "process",
+      "registry",
+      "time",
+      "tracking",
+      "typing"
+    ],
+    "imports_count": 10,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "start_dashboard_demo",
+      "stop_dashboard_demo",
+      "dashboard_demo_status",
+      "start_dashboard_and_wait_ready",
+      "stop_dashboard_and_confirm",
+      "restart_dashboard_and_wait_ready",
+      "dashboard_lifecycle_status",
+      "dashboard_bootstrap",
+      "start_orchestration_demo",
+      "stop_orchestration_demo",
+      "orchestration_demo_status",
+      "start_orchestration_and_wait_ready",
+      "stop_orchestration_and_confirm",
+      "restart_orchestration_and_wait_ready",
+      "orchestration_lifecycle_status",
+      "orchestration_bootstrap"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/detect_objects.py",
+    "lines": 55,
+    "imports_top": [
+      "json",
+      "process",
+      "registry",
+      "socket",
+      "time"
+    ],
+    "imports_count": 5,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "detect_objects"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/health.py",
+    "lines": 339,
+    "imports_top": [
+      "__future__",
+      "json",
+      "pathlib",
+      "registry",
+      "time",
+      "typing"
+    ],
+    "imports_count": 6,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_read_radar_state_payload",
+      "_parse_radar_state",
+      "dashboard_health_status",
+      "verify_dashboard_pipeline_contract",
+      "wait_for_dashboard_ready",
+      "orchestration_health_status",
+      "verify_orchestration_pipeline_contract",
+      "wait_for_orchestration_ready"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/identity_snapshot.py",
+    "lines": 221,
+    "imports_top": [
+      "__future__",
+      "pathlib",
+      "registry",
+      "runtime",
+      "typing"
+    ],
+    "imports_count": 5,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_optional_nonnegative_int",
+      "_with_metadata",
+      "_compatibility_report",
+      "get_identity_snapshot"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/live_tracking.py",
+    "lines": 15,
+    "imports_top": [
+      "process",
+      "registry"
+    ],
+    "imports_count": 2,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "live_tracking"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/metrics.py",
+    "lines": 489,
+    "imports_top": [
+      "__future__",
+      "json",
+      "pathlib",
+      "registry",
+      "time",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_load_json_file",
+      "_latest_tracking_history_file",
+      "_compute_continuity_metrics",
+      "_safe_int",
+      "_safe_float",
+      "_load_depth_coverage_history_samples",
+      "dashboard_depth_coverage_metrics",
+      "dashboard_latency_continuity_metrics",
+      "dashboard_tracking_quality_report",
+      "orchestration_depth_coverage_metrics",
+      "orchestration_latency_continuity_metrics",
+      "orchestration_tracking_quality_report"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/ops.py",
+    "lines": 1824,
+    "imports_top": [
+      "__future__",
+      "hashlib",
+      "json",
+      "math",
+      "observation",
+      "orchestration",
+      "os",
+      "pathlib",
+      "reasoning",
+      "registry",
+      "time",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 15,
+    "env_vars": [
+      "PHASE16E_AGENT_EVENTS_PATH",
+      "PHASE16E_RUN_ID"
+    ],
+    "classes": [],
+    "functions": [
+      "_resolve_observation_tool_request_timeout_seconds",
+      "_observation_tool_requests_enabled",
+      "_resolve_observation_ipc_paths",
+      "_observation_ipc_transport",
+      "_build_investigation_id",
+      "_agent_events_path",
+      "_run_id_from_env",
+      "_append_event",
+      "_extract_track_ids",
+      "_load_events",
+      "_percentile",
+      "_top_count_entry",
+      "_archive_path_for_now",
+      "_format_agent_error_digest",
+      "_derive_handoff_quality",
+      "_coerce_nonempty_str",
+      "_coerce_str_list",
+      "_append_unique_nonempty",
+      "_derive_conflicts",
+      "_derive_limitations",
+      "_extract_ground_position",
+      "_extract_evidence_trace",
+      "_initialize_reasoning_cycle",
+      "_observation_prediction_supported",
+      "_infer_observation_decision_from_summary",
+      "_invalid_explicit_decision",
+      "_resolve_observation_decision",
+      "_build_observation_tool_request_decision",
+      "_extract_observation_tool_result_for_pending",
+      "_observation_follow_up_input"
+    ]
+  },
+  {
+    "path": "agents/orchestration/tools/orchestration.py",
+    "lines": 10,
+    "imports_top": [],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/provider_call_budget.py",
+    "lines": 433,
+    "imports_top": [
+      "__future__",
+      "dataclasses",
+      "fcntl",
+      "json",
+      "os",
+      "pathlib",
+      "threading",
+      "time",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 10,
+    "env_vars": [
+      "PROVIDER_CALL_BUDGET_ENABLED",
+      "PROVIDER_CALL_BUDGET_LOCK_PATH",
+      "PROVIDER_CALL_BUDGET_LOG_PATH",
+      "PROVIDER_CALL_BUDGET_STATE_PATH",
+      "PROVIDER_CALL_BUDGET_TOTAL_LIMIT"
+    ],
+    "classes": [
+      "ProviderCallBudgetExceeded",
+      "ProviderCallReservation"
+    ],
+    "functions": [
+      "_is_enabled",
+      "_parse_non_negative_int",
+      "_require_non_negative_int",
+      "_resolve_limits",
+      "_resolve_paths",
+      "_load_state",
+      "_write_state",
+      "_append_log",
+      "_extract_usage_fields",
+      "_log_event",
+      "reserve_provider_call_attempt",
+      "finalize_provider_call_attempt",
+      "reserve_or_raise",
+      "read_budget_totals",
+      "__init__"
+    ]
+  },
+  {
+    "path": "agents/reasoning/__init__.py",
+    "lines": 0,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/reasoning/agent_reasoning.py",
+    "lines": 360,
+    "imports_top": [
+      "__future__",
+      "asyncio",
+      "json",
+      "openai",
+      "time",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_resolve_model",
+      "_resolve_timeout_seconds",
+      "_resolve_retry_limit",
+      "_resolve_retry_backoff_seconds",
+      "_resolve_reasoning_max_output_tokens",
+      "_classify_llm_error",
+      "_create_openai_client",
+      "_extract_json_object",
+      "_coerce_str_list",
+      "_coerce_bool",
+      "_coerce_str",
+      "validate_reasoning_llm_payload",
+      "build_reasoning_handoff_payload",
+      "call_reasoning_agent_with_retry"
+    ]
+  },
+  {
+    "path": "agents/reasoning/reasoning_assessment_runtime.py",
+    "lines": 7,
+    "imports_top": [
+      "tools"
+    ],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/reasoning/tools/__init__.py",
+    "lines": 8,
+    "imports_top": [
+      "evidence_request",
+      "observation_summary",
+      "reasoning_assessment"
+    ],
+    "imports_count": 4,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/reasoning/tools/_shared.py",
+    "lines": 559,
+    "imports_top": [
+      "__future__",
+      "contracts",
+      "coordinator",
+      "json",
+      "observation",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 10,
+    "env_vars": [
+      "DASHBOARD_RADAR_STATE_MAX_AGE_SECONDS"
+    ],
+    "classes": [],
+    "functions": [
+      "_build_unavailable_track_response",
+      "_attach_llm_meta",
+      "_default_handoff_validation",
+      "_handoff_validation_error",
+      "_resolve_radar_state_max_age_seconds",
+      "_normalize_track_coordinate_metadata",
+      "_build_observation_llm_input",
+      "_extract_latest_track_snapshot",
+      "_extract_tracking_agent_context",
+      "_extract_coordinate_context",
+      "_validate_observation_llm_payload",
+      "_validate_reasoning_llm_payload",
+      "_build_reasoning_handoff_payload",
+      "_skipped_reasoning_meta",
+      "_call_observation_agent_with_retry",
+      "_call_reasoning_agent_with_retry",
+      "_fallback_observation_summary",
+      "_fallback_reasoning_assessment",
+      "_reset_reasoning_state",
+      "_load_radar_state",
+      "_radar_state_age_seconds",
+      "_ingest_latest_tracks",
+      "_prepare_track_analysis",
+      "simulate_evidence_request",
+      "simulate_observation_summary",
+      "simulate_reasoning_assessment"
+    ]
+  },
+  {
+    "path": "agents/reasoning/tools/evidence_request.py",
+    "lines": 11,
+    "imports_top": [
+      "__future__",
+      "registry"
+    ],
+    "imports_count": 3,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "simulate_evidence_request"
+    ]
+  },
+  {
+    "path": "agents/reasoning/tools/observation_summary.py",
+    "lines": 13,
+    "imports_top": [
+      "__future__",
+      "registry",
+      "typing"
+    ],
+    "imports_count": 4,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "simulate_observation_summary"
+    ]
+  },
+  {
+    "path": "agents/reasoning/tools/reasoning_assessment.py",
+    "lines": 19,
+    "imports_top": [
+      "__future__",
+      "registry",
+      "typing"
+    ],
+    "imports_count": 4,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "simulate_reasoning_assessment"
+    ]
+  },
+  {
+    "path": "agents/registry.py",
+    "lines": 4,
+    "imports_top": [
+      "mcp"
+    ],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/tracking/__init__.py",
+    "lines": 0,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/tracking/agent_tracking.py",
+    "lines": 3108,
+    "imports_top": [
+      "__future__",
+      "asyncio",
+      "base64",
+      "collections",
+      "concurrent",
+      "contracts",
+      "coordinator",
+      "dataclasses",
+      "dotenv",
+      "inspect",
+      "json",
+      "openai",
+      "orchestration",
+      "os",
+      "pathlib",
+      "re",
+      "threading",
+      "time",
+      "tools",
+      "traceback",
+      "typing"
+    ],
+    "imports_count": 22,
+    "env_vars": [
+      "OPENAI_BASE_URL",
+      "OPENROUTER_API_KEY",
+      "TRACKING_AGENT_COMPACT_DECISION_MODE",
+      "TRACKING_IDENTITY_EVIDENCE_ENABLED",
+      "TRACKING_IDENTITY_EVIDENCE_ROOT_DIR",
+      "TRACKING_IDENTITY_EVIDENCE_STALE_SECONDS",
+      "TRACKING_IDENTITY_SNAPSHOT_PATH",
+      "TRACKING_RESPONSE_CONTRACT_SKILL_ENABLED",
+      "TRACKING_SKILL_ENABLED",
+      "TRACKING_SKILL_PATH",
+      "TRACKING_VLM_ATTEMPT_DIAGNOSTICS_PATH"
+    ],
+    "classes": [
+      "VisualTrackingAgentResult",
+      "VisualTrackingAgentProtocol",
+      "LLMVisualTrackingAgent",
+      "AsyncVisualTrackingRuntime"
+    ],
+    "functions": [
+      "_sanitize_provider_error_code",
+      "_extract_exception_telemetry_fields",
+      "_env_flag_enabled",
+      "_env_positive_int",
+      "_env_positive_float",
+      "_tracking_identity_evidence_enabled",
+      "_resolve_tracking_identity_snapshot_path",
+      "_resolve_tracking_identity_evidence_root_dir",
+      "_extract_identity_pool",
+      "_gather_tracking_identity_evidence",
+      "_resolve_tracking_skill_path",
+      "_resolve_tracking_skill_candidate_paths",
+      "_load_text_prompt_file",
+      "_read_text_prompt_file_with_reason",
+      "_emit_tracking_skill_prompt_diagnostic",
+      "_tracking_skill_enabled",
+      "_reset_tracking_skill_prompt_cache_for_tests",
+      "load_tracking_agent_skill",
+      "_resolve_tracking_max_output_tokens",
+      "_tracking_compact_decision_mode_enabled",
+      "_resolve_tracking_vlm_diagnostics_path",
+      "_append_tracking_vlm_attempt_diagnostic_record",
+      "_is_usable_identity_proposal",
+      "_collect_identity_diagnostic_details",
+      "_sanitize_runtime_exception_class_name",
+      "_classify_runtime_exception_category",
+      "_sanitize_runtime_exception_message",
+      "_runtime_exception_traceback_origin",
+      "_sanitize_validation_error_codes",
+      "_coerce_timestamp"
+    ]
+  },
+  {
+    "path": "agents/tracking/calibration.py",
+    "lines": 75,
+    "imports_top": [
+      "__future__",
+      "cv2",
+      "dataclasses",
+      "json",
+      "numpy",
+      "pathlib"
+    ],
+    "imports_count": 6,
+    "env_vars": [],
+    "classes": [
+      "GroundPlaneCalibration"
+    ],
+    "functions": [
+      "_to_point_array",
+      "compute_homography",
+      "map_image_to_ground",
+      "load_ground_plane_calibration"
+    ]
+  },
+  {
+    "path": "agents/tracking/estimate_proposals.py",
+    "lines": 492,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "dataclasses",
+      "math",
+      "pathlib",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 9,
+    "env_vars": [],
+    "classes": [
+      "_ValidatedFindings",
+      "TrackingEstimateProposalEngine"
+    ],
+    "functions": [
+      "__init__",
+      "generate",
+      "_parse_findings",
+      "_is_estimation_needed",
+      "_eligibility_failure",
+      "_build_proposal",
+      "_extrapolate_pixel",
+      "_extrapolate_ground",
+      "_sorted_unique_points",
+      "_string_list",
+      "_is_finite"
+    ]
+  },
+  {
+    "path": "agents/tracking/evidence_packaging.py",
+    "lines": 357,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "collections",
+      "dataclasses",
+      "evidence_store",
+      "hashlib",
+      "tracking_types",
+      "typing"
+    ],
+    "imports_count": 9,
+    "env_vars": [],
+    "classes": [
+      "PackagedEvidenceResult",
+      "TrackingEvidencePackager"
+    ],
+    "functions": [
+      "_to_ground_point",
+      "__init__",
+      "package_detection",
+      "_resolve_track_id",
+      "_build_claims"
+    ]
+  },
+  {
+    "path": "agents/tracking/evidence_protection.py",
+    "lines": 405,
+    "imports_top": [
+      "__future__",
+      "fcntl",
+      "json",
+      "os",
+      "pathlib",
+      "threading",
+      "time",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 9,
+    "env_vars": [],
+    "classes": [
+      "EvidenceProtectionLock"
+    ],
+    "functions": [
+      "_safe_unlink",
+      "_frame_id_from_reference",
+      "write_lease_atomic",
+      "delete_lease",
+      "_safe_json_load",
+      "_resolve_frame_reference_from_envelope_payload",
+      "_iter_active_lease_candidates",
+      "acquire_verification_evidence_lease",
+      "release_verification_evidence_lease",
+      "load_active_protected_frame_ids",
+      "__init__",
+      "acquire",
+      "release"
+    ]
+  },
+  {
+    "path": "agents/tracking/evidence_store.py",
+    "lines": 904,
+    "imports_top": [
+      "__future__",
+      "collections",
+      "cv2",
+      "dataclasses",
+      "evidence_protection",
+      "json",
+      "pathlib",
+      "queue",
+      "threading",
+      "time",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 12,
+    "env_vars": [],
+    "classes": [
+      "FrameEvidenceRecord",
+      "TrackingEvidenceStore",
+      "TrackingEvidenceResolver"
+    ],
+    "functions": [
+      "_safe_value",
+      "_json_write",
+      "__init__",
+      "process_nonce",
+      "shutdown",
+      "_next_id",
+      "register_frame",
+      "register_detection_reference",
+      "store_validated_envelope",
+      "resolve_reference",
+      "_parse_reference",
+      "_load_metadata",
+      "_cleanup_maybe",
+      "_admit_frame_slot",
+      "cleanup",
+      "_sorted_records",
+      "_run_worker",
+      "_write_frame_payload",
+      "__init__",
+      "_parse_reference",
+      "_load_metadata",
+      "resolve_reference",
+      "shutdown"
+    ]
+  },
+  {
+    "path": "agents/tracking/frame_transformer.py",
+    "lines": 352,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "collections",
+      "typing"
+    ],
+    "imports_count": 10,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_bbox_iou",
+      "build_tracking_frame_outputs"
+    ]
+  },
+  {
+    "path": "agents/tracking/geometry.py",
+    "lines": 69,
+    "imports_top": [
+      "__future__",
+      "math"
+    ],
+    "imports_count": 2,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_clamp",
+      "image_to_relative_ground",
+      "ground_to_radar_screen",
+      "planar_distance"
+    ]
+  },
+  {
+    "path": "agents/tracking/identity_registry.py",
+    "lines": 761,
+    "imports_top": [
+      "__future__",
+      "collections",
+      "dataclasses",
+      "threading",
+      "typing"
+    ],
+    "imports_count": 5,
+    "env_vars": [],
+    "classes": [
+      "IdentityHistoryEntry",
+      "PersistentIdentityRecord",
+      "IdentityMutationResult",
+      "PersistentIdentityRegistry"
+    ],
+    "functions": [
+      "__init__",
+      "generation",
+      "version",
+      "process_detections",
+      "apply_identity_mutation",
+      "apply_verified_provisional_owner_transfer",
+      "get_record",
+      "get_identity_for_yolo_track",
+      "snapshot",
+      "capture_read_only_snapshot",
+      "_create_identity",
+      "_retire_identity",
+      "_enforce_retirement_bounds",
+      "_append_history",
+      "_resolve_detection_reference",
+      "_build_detection_reference",
+      "_as_non_empty_string"
+    ]
+  },
+  {
+    "path": "agents/tracking/model_depth_runtime.py",
+    "lines": 523,
+    "imports_top": [
+      "__future__",
+      "concurrent",
+      "dataclasses",
+      "numpy",
+      "pathlib",
+      "threading",
+      "time",
+      "torch",
+      "typing",
+      "ultralytics"
+    ],
+    "imports_count": 10,
+    "env_vars": [],
+    "classes": [
+      "ModelDepthFrameMeasurement",
+      "ModelDepthRuntime"
+    ],
+    "functions": [
+      "_mps_available",
+      "_synchronize_device",
+      "resolve_model_depth_device",
+      "extract_depth_map_array",
+      "sample_model_depth_median_from_bbox",
+      "__init__",
+      "_run_model_inference",
+      "_collect_completed",
+      "_normalize_detection_snapshots",
+      "_extract_historical_depth_samples",
+      "_validate_measurement",
+      "maybe_submit_frame",
+      "pop_measurement_for_frame",
+      "pop_latest_measurement",
+      "lifecycle_counters",
+      "shutdown",
+      "_job"
+    ]
+  },
+  {
+    "path": "agents/tracking/observation_feedback.py",
+    "lines": 224,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "collections",
+      "json",
+      "math",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 8,
+    "env_vars": [],
+    "classes": [
+      "TrackingObservationFeedbackConsumer"
+    ],
+    "functions": [
+      "__init__",
+      "poll",
+      "_load_payload",
+      "_validate_record",
+      "_track_seen_feedback"
+    ]
+  },
+  {
+    "path": "agents/tracking/runtime_support.py",
+    "lines": 377,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "collections",
+      "typing"
+    ],
+    "imports_count": 5,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "compute_relative_depth_coverage",
+      "build_relative_depth_coverage_text",
+      "build_tracking_detection_id",
+      "build_tracking_detection_reference",
+      "normalize_position_metadata",
+      "estimate_relative_depth_from_image_geometry",
+      "apply_tracking_agent_updates_to_tracks",
+      "summarize_tracking_agent_observation_metrics",
+      "submit_tracking_runtime_candidates",
+      "apply_tracking_observation_update",
+      "clone_track_trail_snapshot",
+      "collect_tracking_runtime_observation_update",
+      "commit_live_tracking_frame_state",
+      "apply_tracking_agent_metric_update_to_state"
+    ]
+  },
+  {
+    "path": "agents/tracking/state_publisher.py",
+    "lines": 187,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "collections",
+      "json",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 8,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "write_json_payload",
+      "append_jsonl_payload",
+      "build_tracking_simulated_tracks",
+      "apply_simulation_fallback_state",
+      "build_tracking_frame_message",
+      "publish_tracking_frame_message",
+      "build_tracking_agent_status_from_state",
+      "collect_radar_publish_snapshot",
+      "publish_tracking_radar_state"
+    ]
+  },
+  {
+    "path": "agents/tracking/status_runtime.py",
+    "lines": 83,
+    "imports_top": [
+      "__future__"
+    ],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "build_tracking_agent_status_text",
+      "classify_tracking_agent_health",
+      "tracking_agent_health_color",
+      "build_tracking_agent_health_legend_text",
+      "build_tracking_debug_toggle_hint"
+    ]
+  },
+  {
+    "path": "agents/tracking/tools/__init__.py",
+    "lines": 3,
+    "imports_top": [],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/tracking/tools/capabilities.py",
+    "lines": 48,
+    "imports_top": [
+      "__future__"
+    ],
+    "imports_count": 1,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "agents/tracking/tools/visual_tracking.py",
+    "lines": 107,
+    "imports_top": [
+      "__future__",
+      "agent_tracking",
+      "asyncio",
+      "contracts",
+      "coordinator",
+      "registry",
+      "time",
+      "typing"
+    ],
+    "imports_count": 8,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_to_float",
+      "_parse_detection_candidates",
+      "simulate_visual_tracking_association"
+    ]
+  },
+  {
+    "path": "agents/tracking/tracking_runtime.py",
+    "lines": 154,
+    "imports_top": [
+      "agent_tracking",
+      "json",
+      "typing"
+    ],
+    "imports_count": 3,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "get_result_text",
+      "get_result_json_object",
+      "_emit_message"
+    ]
+  },
+  {
+    "path": "agents/tracking/tracking_types.py",
+    "lines": 54,
+    "imports_top": [
+      "__future__",
+      "dataclasses",
+      "typing"
+    ],
+    "imports_count": 3,
+    "env_vars": [],
+    "classes": [
+      "PixelPosition",
+      "GroundPosition",
+      "RadarTrackSnapshot"
+    ],
+    "functions": [
+      "to_dict"
+    ]
+  },
+  {
+    "path": "agents/tracking/visual_tracking_runtime.py",
+    "lines": 106,
+    "imports_top": [
+      "__future__",
+      "agent_tracking",
+      "asyncio",
+      "contracts",
+      "coordinator",
+      "time",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_to_float",
+      "_parse_detection_candidates",
+      "simulate_visual_tracking_association"
+    ]
+  },
+  {
+    "path": "tools/__init__.py",
+    "lines": 0,
+    "imports_top": [],
+    "imports_count": 0,
+    "env_vars": [],
+    "classes": [],
+    "functions": []
+  },
+  {
+    "path": "tools/debug_scheduler_execution_hang.py",
+    "lines": 453,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "asyncio",
+      "dataclasses",
+      "faulthandler",
+      "json",
+      "main",
+      "numpy",
+      "pathlib",
+      "sys",
+      "tempfile",
+      "threading",
+      "time",
+      "types",
+      "typing"
+    ],
+    "imports_count": 20,
+    "env_vars": [],
+    "classes": [
+      "ReproScenario",
+      "ProgressLogger",
+      "SimpleMockCompletions",
+      "MockToolSession",
+      "_Message",
+      "_Choice"
+    ],
+    "functions": [
+      "_build_transports",
+      "_make_detection",
+      "main_entry",
+      "__init__",
+      "log",
+      "__init__",
+      "_extract_structured_payload",
+      "_enqueue_wrapped",
+      "_dispatch_wrapped",
+      "_terminal_wrapped"
+    ]
+  },
+  {
+    "path": "tools/depth_model_probe.py",
+    "lines": 571,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "argparse",
+      "cv2",
+      "dataclasses",
+      "datetime",
+      "json",
+      "math",
+      "numpy",
+      "pathlib",
+      "shutil",
+      "sys",
+      "time",
+      "torch",
+      "typing",
+      "ultralytics"
+    ],
+    "imports_count": 16,
+    "env_vars": [],
+    "classes": [
+      "DetectionSample"
+    ],
+    "functions": [
+      "_parse_args",
+      "_is_mps_available",
+      "_sync_device",
+      "_read_image",
+      "_extract_frame_index",
+      "_list_frame_images",
+      "_choose_sample_frame",
+      "_choose_sequence",
+      "_to_numpy_depth",
+      "_run_depth_once",
+      "_benchmark_latency",
+      "_depth_stats",
+      "_save_heatmap",
+      "_median_depth_interior",
+      "_build_detection_samples",
+      "_evaluate_ordering",
+      "_repeat_consistency",
+      "_temporal_stability",
+      "_serialize_detection_samples",
+      "main"
+    ]
+  },
+  {
+    "path": "tools/observation_autonomy_provider_harness.py",
+    "lines": 1426,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "argparse",
+      "asyncio",
+      "copy",
+      "dataclasses",
+      "json",
+      "main",
+      "os",
+      "pathlib",
+      "time",
+      "types",
+      "typing",
+      "uuid"
+    ],
+    "imports_count": 18,
+    "env_vars": [],
+    "classes": [
+      "HarnessBudgets",
+      "HarnessPaths",
+      "_MockEvidenceSession"
+    ],
+    "functions": [
+      "_build_paths",
+      "_has_existing_artifacts",
+      "_load_fixture",
+      "_bounded_float",
+      "_budget_env",
+      "_read_budget_state",
+      "_read_budget_events",
+      "_extract_attempt_count",
+      "_classify_pass_failure",
+      "_build_fallback_summary",
+      "_build_observation_user_payload",
+      "_build_request_decision",
+      "_build_request_decision_from_observation_decision",
+      "_resolve_observation_decision",
+      "_classify_evidence_retrieval",
+      "_classify_investigation_outcome",
+      "_correlated_result_observation_ids",
+      "_classify_terminal_decision_provenance",
+      "_compact_correlated_evidence_tool_result",
+      "run_single_investigation",
+      "_parse_args",
+      "main_cli",
+      "__init__",
+      "_call_observation"
+    ]
+  },
+  {
+    "path": "tools/probe_scheduler_single_spec.py",
+    "lines": 121,
+    "imports_top": [
+      "__future__",
+      "asyncio",
+      "faulthandler",
+      "json",
+      "multiprocessing",
+      "os",
+      "pathlib",
+      "signal",
+      "sys",
+      "tempfile",
+      "time",
+      "tools"
+    ],
+    "imports_count": 12,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_child",
+      "main"
+    ]
+  },
+  {
+    "path": "tools/run_full_mocked_scheduler_benchmark.py",
+    "lines": 576,
+    "imports_top": [
+      "__future__",
+      "dataclasses",
+      "io",
+      "json",
+      "pathlib",
+      "sys",
+      "time",
+      "tools",
+      "typing",
+      "unittest"
+    ],
+    "imports_count": 10,
+    "env_vars": [],
+    "classes": [],
+    "functions": [
+      "_timestamp",
+      "_build_independent_valid_workload",
+      "_configs",
+      "_load_latest_minimal_validation_report",
+      "_run_case",
+      "_enrich_row",
+      "_require_complete",
+      "_run_regression_suite",
+      "_iter_suite_cases",
+      "_phase1_preflight",
+      "_accounting_checks",
+      "_group_rows",
+      "run_full_benchmark",
+      "main",
+      "_next_id"
+    ]
+  },
+  {
+    "path": "tools/run_scheduler_minimal_validation.py",
+    "lines": 232,
+    "imports_top": [
+      "__future__",
+      "dataclasses",
+      "json",
+      "pathlib",
+      "sys",
+      "time",
+      "tools",
+      "typing"
+    ],
+    "imports_count": 8,
+    "env_vars": [],
+    "classes": [
+      "ScenarioSpec"
+    ],
+    "functions": [
+      "_scenario_events_single",
+      "_scenario_events_two_independent",
+      "_scenario_events_repeated_trigger",
+      "_scenario_events_related_batch",
+      "_scenario_events_follow_up",
+      "_scenario_events_invalid",
+      "_scenario_events_timeout",
+      "_scenario_events_noncoop",
+      "_fixtures_common",
+      "_scenario_matrix",
+      "_comparison_events",
+      "_run_case",
+      "main"
+    ]
+  },
+  {
+    "path": "tools/tracking_agent_baseline_runner.py",
+    "lines": 744,
+    "imports_top": [
+      "__future__",
+      "argparse",
+      "json",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 7,
+    "env_vars": [
+      "PHASE16E_LATENCY_INSTRUMENTATION_ENABLED"
+    ],
+    "classes": [
+      "EventLogTailer",
+      "ObservationAccumulator"
+    ],
+    "functions": [
+      "_env_instrumentation_enabled",
+      "_safe_read_json_object",
+      "classify_failure_category",
+      "_observation_key",
+      "_metric",
+      "_latency_stats",
+      "_classify_metric_quality_from_observations",
+      "_build_report",
+      "run_tracking_agent_baseline",
+      "build_cli_parser",
+      "main",
+      "_percentile",
+      "__init__",
+      "initialize",
+      "_parse_line",
+      "poll",
+      "finalize",
+      "completion_count",
+      "timeout_count",
+      "latency_values_ms",
+      "coverage_quality",
+      "coverage_complete",
+      "__init__",
+      "_start_new_segment",
+      "process_snapshot",
+      "finalize"
+    ]
+  },
+  {
+    "path": "tools/tracking_agent_latency_diagnostic.py",
+    "lines": 509,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "argparse",
+      "asyncio",
+      "cv2",
+      "dataclasses",
+      "dotenv",
+      "hashlib",
+      "json",
+      "numpy",
+      "openai",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 16,
+    "env_vars": [
+      "OPENAI_BASE_URL",
+      "OPENROUTER_API_KEY"
+    ],
+    "classes": [
+      "DiagnosticCase"
+    ],
+    "functions": [
+      "_build_fixed_inline_image_data_url",
+      "_build_fixed_detection_candidates",
+      "_build_cases",
+      "_filter_cases",
+      "_load_jsonl",
+      "_latest_event_for_correlation",
+      "_get_usage_from_event",
+      "_estimate_cost_usd",
+      "_is_timeout",
+      "_is_truncation",
+      "_is_invalid_json",
+      "_parse_args",
+      "_build_agent_with_retries_disabled",
+      "main"
+    ]
+  },
+  {
+    "path": "tools/tracking_agent_phase1_validation.py",
+    "lines": 3448,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "argparse",
+      "asyncio",
+      "cv2",
+      "dataclasses",
+      "dotenv",
+      "hashlib",
+      "json",
+      "numpy",
+      "openai",
+      "os",
+      "pathlib",
+      "time",
+      "typing"
+    ],
+    "imports_count": 22,
+    "env_vars": [
+      "OPENAI_BASE_URL",
+      "OPENROUTER_API_KEY"
+    ],
+    "classes": [
+      "ResponseCapture",
+      "_CapturingCompletions",
+      "_CapturingClient"
+    ],
+    "functions": [
+      "_build_compressed_instruction_from_original",
+      "_build_instruction_structure_view",
+      "_validate_compressed_instruction_template",
+      "_extract_structured_payload_from_instruction",
+      "_build_independent_track_history_evidence",
+      "_build_independent_history_consistency_audit",
+      "_coerce_str_list",
+      "_get_numeric",
+      "_find_independent_history_record",
+      "_extract_tracking_proposal_view",
+      "_build_observation_verification_payload",
+      "_run_deterministic_observation_audit",
+      "_validate_observation_verdict_schema",
+      "_classify_expected_identity_status",
+      "_classify_structured_motion_depth_consistency",
+      "_build_observation_verification_dimensions",
+      "_collect_conflicting_proposed_track_ids",
+      "_classify_diagnostic_adjudication",
+      "_collect_recovery_candidate_track_ids",
+      "_evaluate_recovery_candidate_against_history",
+      "_select_group_consistent_recovery_assignment",
+      "_run_diagnostic_alternative_identity_recovery",
+      "_consume_provider_request_budget",
+      "_extract_usage_fields_from_response",
+      "_build_provider_call_telemetry_entry",
+      "_read_persisted_provider_budget_state",
+      "_compute_persisted_budget_preflight",
+      "_build_tracking_reconsideration_prompt",
+      "_build_visual_association_proposal_from_payload",
+      "_build_tracking_reconsideration_payload"
+    ]
+  },
+  {
+    "path": "tools/tracking_runtime_deadline_sweep_mocked.py",
+    "lines": 1110,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "asyncio",
+      "dataclasses",
+      "json",
+      "main",
+      "math",
+      "os",
+      "pathlib",
+      "statistics",
+      "time",
+      "types",
+      "typing"
+    ],
+    "imports_count": 18,
+    "env_vars": [],
+    "classes": [
+      "ProvisionalAcceptanceCriteria",
+      "ProviderCase",
+      "TriggerEvent",
+      "SyntheticCompletions",
+      "SyntheticClient",
+      "MockSession",
+      "_Message",
+      "_Choice"
+    ],
+    "functions": [
+      "_ts",
+      "_percentile",
+      "_mean",
+      "_coerce_float",
+      "_build_detection",
+      "_build_provider_case_sequence",
+      "_build_trigger_events",
+      "_classify_observation",
+      "_follow_up_timeout_probe",
+      "_feature_flag_snapshot",
+      "_select_recommended_deadline",
+      "_build_markdown_report",
+      "main_entry",
+      "__init__",
+      "_build_payload_text",
+      "__init__",
+      "__init__"
+    ]
+  },
+  {
+    "path": "tools/tracking_scheduler_benchmark_mocked.py",
+    "lines": 1729,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "asyncio",
+      "dataclasses",
+      "json",
+      "main",
+      "math",
+      "multiprocessing",
+      "numpy",
+      "os",
+      "pathlib",
+      "statistics",
+      "sys",
+      "threading",
+      "time",
+      "types",
+      "typing"
+    ],
+    "imports_count": 22,
+    "env_vars": [],
+    "classes": [
+      "AcceptanceCriteria",
+      "SchedulerConfig",
+      "WorkloadEvent",
+      "ProviderFixture",
+      "RunSpec",
+      "SyntheticCompletions",
+      "MockToolSession",
+      "_Message",
+      "_Choice"
+    ],
+    "functions": [
+      "_ts",
+      "_mean",
+      "_p95",
+      "_parse_jsonl",
+      "_build_transports",
+      "_make_detection",
+      "_build_workload_events",
+      "_build_fixture_map",
+      "_derive_watchdog_seconds",
+      "_compute_peak_concurrency",
+      "_shutdown_runtime_nonblocking",
+      "_run_single_spec_child",
+      "_build_incomplete_row",
+      "_run_single_spec_bounded",
+      "_baseline_config",
+      "_initial_configs",
+      "_pick_shortlist",
+      "_evaluate_acceptance",
+      "_aggregate_rows",
+      "_inspect_existing_harness",
+      "run_benchmark",
+      "main_entry",
+      "_stage",
+      "__init__",
+      "_spawn_background_work",
+      "_extract_structured_payload",
+      "_build_response_content",
+      "__init__",
+      "_wrapped_enqueue",
+      "_wrapped_submit"
+    ]
+  },
+  {
+    "path": "tools/tracking_scheduler_canary_real_provider.py",
+    "lines": 1808,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "argparse",
+      "asyncio",
+      "contextlib",
+      "dataclasses",
+      "httpx",
+      "inspect",
+      "json",
+      "openai",
+      "os",
+      "pathlib",
+      "re",
+      "sys",
+      "time",
+      "tools",
+      "traceback",
+      "typing"
+    ],
+    "imports_count": 21,
+    "env_vars": [
+      "OPENAI_BASE_URL",
+      "TRACKING_CANARY_OFFLINE_READINESS_REPORT_PATH",
+      "TRACKING_SKILL_PATH"
+    ],
+    "classes": [
+      "CanaryConfig",
+      "FatalCanaryState",
+      "RealProviderCompletions"
+    ],
+    "functions": [
+      "_redact_sensitive_text",
+      "_extract_structured_payload_for_tracking",
+      "_extract_structured_payload_from_messages",
+      "_derive_fixture_key_from_structured_payload",
+      "_extract_frame_reference_from_messages",
+      "_sanitize_reference_value",
+      "_frame_reference_representation",
+      "_collect_model_request_trace",
+      "_build_offline_chat_completion_payload",
+      "_ts",
+      "_read_json",
+      "_fixture_paths",
+      "_expected_evidence_references_for_fixture",
+      "validate_phase2_fixture_triplet",
+      "_build_canary_events",
+      "_build_dry_fixture_map",
+      "_extract_usage_totals",
+      "_temporary_env",
+      "_patched_synthetic_completions",
+      "_patched_canary_fixture_detection_references",
+      "_patched_tracking_runtime_timeout",
+      "_build_budget_env",
+      "_resolve_effective_tracking_request_timeout_seconds",
+      "_resolve_effective_tracking_output_token_cap",
+      "_patch_fatal_fail_fast",
+      "_read_jsonl",
+      "_read_env_or_dotenv_key",
+      "_effective_skill_configuration_snapshot",
+      "_extract_diag_attempts",
+      "_collect_per_request_results"
+    ]
+  },
+  {
+    "path": "tools/vision_model_compatibility_probe.py",
+    "lines": 410,
+    "imports_top": [
+      "__future__",
+      "agents",
+      "argparse",
+      "asyncio",
+      "dataclasses",
+      "dotenv",
+      "hashlib",
+      "json",
+      "openai",
+      "os",
+      "pathlib",
+      "time",
+      "tools",
+      "typing"
+    ],
+    "imports_count": 15,
+    "env_vars": [
+      "OPENAI_BASE_URL",
+      "OPENROUTER_API_KEY"
+    ],
+    "classes": [
+      "ProbeResult"
+    ],
+    "functions": [
+      "_sanitize_provider_error_code",
+      "_response_preview",
+      "_looks_like_image_understanding",
+      "_append_jsonl",
+      "_build_client",
+      "_parse_args",
+      "main"
+    ]
+  }
+]

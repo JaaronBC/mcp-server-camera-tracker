@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from agents.contracts import (
+from camera_tracker.core.contracts import (
     BoundingBox,
     GroundPoint,
     TrackingClaims,
@@ -10,8 +10,8 @@ from agents.contracts import (
     TrackingObservationRecord,
     VisualVerificationEnvelope,
 )
-from agents.coordinator import AgentCoordinator
-from agents.tracking.tracking_types import PixelPosition
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+from camera_tracker.perception.tracking_types import PixelPosition
 
 
 class TestVisualVerificationContracts(unittest.TestCase):

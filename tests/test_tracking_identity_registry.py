@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import unittest
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.tracking_loop import _update_identity_registry_if_enabled
-from agents.tracking.identity_registry import PersistentIdentityRegistry
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard.tracking_loop import _update_identity_registry_if_enabled
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
 
 
 class TestPersistentIdentityRegistry(unittest.TestCase):

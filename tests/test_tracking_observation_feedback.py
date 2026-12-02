@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
-from agents.tracking.observation_feedback import TrackingObservationFeedbackConsumer
+from camera_tracker.agents.orchestration.runtime.verification_feedback import VerificationFeedbackPublisher
+from camera_tracker.core.communication.observation_feedback import TrackingObservationFeedbackConsumer
 
 
 def _accepted_result(

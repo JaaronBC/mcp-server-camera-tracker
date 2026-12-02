@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from agents.contracts import TrackingAgentObservation
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard import tracking_loop
-from agents.dashboard.tracking_loop import (
+from camera_tracker.core.contracts import TrackingAgentObservation
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard import tracking_loop
+from camera_tracker.dashboard.tracking_loop import (
     TRACKING_INVESTIGATION_STATE_INCONCLUSIVE,
     TRACKING_INVESTIGATION_STATE_REJECTED,
     _apply_tracking_agent_runtime_cycle,

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.tracking_scheduler_canary_real_provider import (
+from scripts.tracking_scheduler_canary_real_provider import (
     CanaryConfig,
     FatalCanaryState,
     _build_preflight_requirements,
@@ -16,7 +16,7 @@ from tools.tracking_scheduler_canary_real_provider import (
     run_canary,
     validate_phase2_fixture_triplet,
 )
-from tools import tracking_scheduler_benchmark_mocked as mocked
+from scripts import tracking_scheduler_benchmark_mocked as mocked
 
 
 class TrackingSchedulerCanaryRealProviderTest(unittest.TestCase):

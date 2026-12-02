@@ -5,13 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.contracts import BoundingBox, DetectionCandidate, VisualAssociationProposal
-from agents.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
-from agents.dashboard import tracking_loop
-from agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
-from agents.tracking.identity_registry import PersistentIdentityRegistry
-from agents.tracking.state_publisher import publish_tracking_radar_state
-from agents.tracking.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate, VisualAssociationProposal
+from camera_tracker.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
+from camera_tracker.dashboard import tracking_loop
+from camera_tracker.agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
+from camera_tracker.core.observability.state_publisher import publish_tracking_radar_state
+from camera_tracker.perception.tracking_types import GroundPosition, PixelPosition, RadarTrackSnapshot
 
 
 """

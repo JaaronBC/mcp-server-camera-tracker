@@ -3,9 +3,9 @@ from __future__ import annotations
 import types
 import unittest
 
-from agents.contracts import TrackingAgentObservation, VisualAssociationUpdate
-from agents.tracking.tracking_types import GroundPosition, RadarTrackSnapshot
-from agents.tracking.runtime_support import (
+from camera_tracker.core.contracts import TrackingAgentObservation, VisualAssociationUpdate
+from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
+from camera_tracker.perception.runtime_support import (
     apply_tracking_agent_updates_to_tracks,
     apply_tracking_agent_metric_update_to_state,
     commit_live_tracking_frame_state,

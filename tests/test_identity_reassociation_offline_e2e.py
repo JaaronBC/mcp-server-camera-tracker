@@ -5,10 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.contracts import BoundingBox, DetectionCandidate, VisualAssociationProposal
-from agents.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
-from agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
-from agents.tracking.identity_registry import PersistentIdentityRegistry
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate, VisualAssociationProposal
+from camera_tracker.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
+from camera_tracker.agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
 
 
 def _candidate(

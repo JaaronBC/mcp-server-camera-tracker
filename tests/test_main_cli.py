@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import main
-from agents.orchestration.runtime import app as runtime_app
+from camera_tracker.agents.orchestration.runtime import app as runtime_app
 
 
 class TestMainCliArgs(unittest.TestCase):

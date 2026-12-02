@@ -11,11 +11,11 @@ from unittest.mock import patch
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from agents.contracts import VisualVerificationEnvelope
-from agents.observation.agent_observation import ObservationVisualVerificationError
-from agents.observation.tools import evidence as observation_evidence_tools
-from agents.observation.tools import track_evidence_history as observation_track_evidence_history_tools
-from agents.orchestration.tools import control as orchestration_control
+from camera_tracker.core.contracts import VisualVerificationEnvelope
+from camera_tracker.agents.observation.agent_observation import ObservationVisualVerificationError
+from camera_tracker.agents.observation.tools import evidence as observation_evidence_tools
+from camera_tracker.agents.observation.tools import track_evidence_history as observation_track_evidence_history_tools
+from camera_tracker.agents.orchestration.tools import control as orchestration_control
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -327,11 +327,11 @@ class TestObservationMcpEvidenceTools(unittest.TestCase):
             with patch.object(observation_evidence_tools, "EVIDENCE_ROOT_DIR", evidence_root):
                 with (
                     patch(
-                        "agents.orchestration.tools.control.stop_dashboard_process",
+                        "camera_tracker.agents.orchestration.tools.control.stop_dashboard_process",
                         return_value="Dashboard demo stopped.",
                     ),
                     patch(
-                        "agents.orchestration.tools.control.dashboard_process_status",
+                        "camera_tracker.agents.orchestration.tools.control.dashboard_process_status",
                         return_value={
                             "running": False,
                             "pid": None,

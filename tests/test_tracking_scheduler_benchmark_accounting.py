@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from tools.tracking_scheduler_benchmark_mocked import (
+from scripts.tracking_scheduler_benchmark_mocked import (
     AcceptanceCriteria,
     ProviderFixture,
     RunSpec,

@@ -12,15 +12,15 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import main
-from agents.contracts import TrackingAgentObservation, VisualAssociationUpdate
-from agents.dashboard import tracking_loop
-from agents.dashboard.state import SharedDashboardState
-from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
-from agents.tracking.agent_tracking import (
+from camera_tracker.core.contracts import TrackingAgentObservation, VisualAssociationUpdate
+from camera_tracker.dashboard import tracking_loop
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
+from camera_tracker.agents.tracking.agent_tracking import (
     _normalize_compact_response_payload,
     _validate_tracking_decision_payload,
 )
-from agents.tracking.tracking_types import GroundPosition, RadarTrackSnapshot
+from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
 
 
 class _PollingRuntime:
@@ -141,7 +141,7 @@ def _follow_up_observation(*, investigation_id: str, request_id: str, result_key
 class TestTrackingDecisionLifecycleE2E(unittest.IsolatedAsyncioTestCase):
     async def test_e2e_semantic_identity_snapshot_decision_round_trip(self) -> None:
         project_root = Path(__file__).resolve().parents[1]
-        captures_dir = project_root / "captures"
+        captures_dir = project_root / "data" / "captures"
         snapshot_path = captures_dir / "latest_tracking_identity_snapshot.json"
 
         original_snapshot = snapshot_path.read_text(encoding="utf-8") if snapshot_path.is_file() else None
@@ -334,7 +334,7 @@ class TestTrackingDecisionLifecycleE2E(unittest.IsolatedAsyncioTestCase):
 
     async def test_e2e_identity_snapshot_follow_up_round_trip(self) -> None:
         project_root = Path(__file__).resolve().parents[1]
-        captures_dir = project_root / "captures"
+        captures_dir = project_root / "data" / "captures"
         snapshot_path = captures_dir / "latest_tracking_identity_snapshot.json"
 
         original_snapshot = snapshot_path.read_text(encoding="utf-8") if snapshot_path.is_file() else None

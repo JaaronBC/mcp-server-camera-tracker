@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.tracking_agent_baseline_runner import (
+from scripts.tracking_agent_baseline_runner import (
     EventLogTailer,
     ObservationAccumulator,
     classify_failure_category,

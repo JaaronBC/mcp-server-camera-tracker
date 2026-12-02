@@ -4,9 +4,9 @@ import unittest
 
 import numpy as np
 
-from agents.tracking.calibration import GroundPlaneCalibration
-from agents.tracking.frame_transformer import build_tracking_frame_outputs
-from agents.tracking.model_depth_runtime import ModelDepthFrameMeasurement
+from camera_tracker.perception.calibration import GroundPlaneCalibration
+from camera_tracker.perception.frame_transformer import build_tracking_frame_outputs
+from camera_tracker.perception.model_depth_runtime import ModelDepthFrameMeasurement
 
 
 class _FakeTensor:

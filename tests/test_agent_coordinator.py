@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import unittest
 
-from agents.contracts import (
+from camera_tracker.core.contracts import (
     BoundingBox,
     DetectionCandidate,
     GroundPoint,
     TrackingObservationRecord,
     VisualAssociationProposal,
 )
-from agents.coordinator import AgentCoordinator
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
 
 
 class TestAgentCoordinator(unittest.TestCase):

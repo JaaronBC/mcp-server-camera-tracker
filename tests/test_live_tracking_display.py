@@ -2,9 +2,9 @@
 import unittest
 from collections import deque
 
-from agents.contracts import TrackingAgentObservation, VisualAssociationUpdate
-from agents.tracking.tracking_types import GroundPosition, RadarTrackSnapshot
-from agents.dashboard.live_tracking_display import (
+from camera_tracker.core.contracts import TrackingAgentObservation, VisualAssociationUpdate
+from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
+from camera_tracker.dashboard.live_tracking_display import (
     apply_tracking_agent_updates_to_tracks,
     build_relative_depth_coverage_text,
     build_tracking_debug_toggle_hint,

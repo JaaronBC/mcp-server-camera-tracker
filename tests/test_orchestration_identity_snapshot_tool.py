@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.orchestration.tools import identity_snapshot as identity_snapshot_tool
+from camera_tracker.agents.orchestration.tools import identity_snapshot as identity_snapshot_tool
 
 
 def _write_json(path: Path, payload: dict) -> None:

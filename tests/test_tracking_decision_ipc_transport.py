@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
+from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
 
 
 def _decision(

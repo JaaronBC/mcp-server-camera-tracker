@@ -7,10 +7,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from agents.orchestration.tools import ops as orchestration_agent_ops
-from agents.reasoning.tools import _shared as orchestration_reasoning
-from agents.tracking.state_publisher import publish_tracking_radar_state
-from agents.tracking.tracking_types import GroundPosition, RadarTrackSnapshot
+from camera_tracker.agents.orchestration.tools import ops as orchestration_agent_ops
+from camera_tracker.agents.reasoning.tools import _shared as orchestration_reasoning
+from camera_tracker.core.observability.state_publisher import publish_tracking_radar_state
+from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
 
 
 class TestOrchestrationAgentOps(unittest.TestCase):
@@ -24,8 +24,8 @@ class TestOrchestrationAgentOps(unittest.TestCase):
             missing_radar = Path(temp_dir) / "latest_radar_state.json"
             events_path = Path(temp_dir) / "agent_events.jsonl"
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", missing_radar):
-                with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", missing_radar):
+                with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
                     result = orchestration_agent_ops.run_reasoning_cycle_and_log()
 
         self.assertFalse(result["available"])
@@ -56,10 +56,10 @@ class TestOrchestrationAgentOps(unittest.TestCase):
             radar_path.write_text(json.dumps(payload), encoding="utf-8")
             events_path = Path(temp_dir) / "agent_events.jsonl"
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
-                with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+                with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
                     with patch(
-                        "agents.reasoning.tools._shared.simulate_reasoning_assessment",
+                        "camera_tracker.agents.reasoning.tools._shared.simulate_reasoning_assessment",
                         return_value={
                             "available": True,
                             "summary": {
@@ -181,9 +181,9 @@ class TestOrchestrationAgentOps(unittest.TestCase):
             radar_path = Path(temp_dir) / "latest_radar_state.json"
             radar_path.write_text(json.dumps(payload), encoding="utf-8")
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
                 with patch(
-                    "agents.reasoning.tools._shared.simulate_reasoning_assessment",
+                    "camera_tracker.agents.reasoning.tools._shared.simulate_reasoning_assessment",
                     return_value={
                         "available": True,
                         "summary": {"needs_more_observations": False},
@@ -202,7 +202,7 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                     },
                 ):
                     with patch(
-                        "agents.orchestration.tools.ops._append_event",
+                        "camera_tracker.agents.orchestration.tools.ops._append_event",
                         side_effect=OSError("disk full"),
                     ):
                         result = orchestration_agent_ops.run_reasoning_cycle_and_log(max_tracks=1)
@@ -233,10 +233,10 @@ class TestOrchestrationAgentOps(unittest.TestCase):
             radar_path.write_text(json.dumps(payload), encoding="utf-8")
             events_path = Path(temp_dir) / "agent_events.jsonl"
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
-                with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+                with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
                     with patch(
-                        "agents.reasoning.tools._shared.simulate_reasoning_assessment",
+                        "camera_tracker.agents.reasoning.tools._shared.simulate_reasoning_assessment",
                         return_value={
                             "available": True,
                             "summary": {"needs_more_observations": True},
@@ -306,9 +306,9 @@ class TestOrchestrationAgentOps(unittest.TestCase):
             radar_path = Path(temp_dir) / "latest_radar_state.json"
             radar_path.write_text(json.dumps(payload), encoding="utf-8")
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
                 with patch(
-                    "agents.reasoning.tools._shared.simulate_reasoning_assessment",
+                    "camera_tracker.agents.reasoning.tools._shared.simulate_reasoning_assessment",
                     return_value={
                         "available": False,
                         "summary": {
@@ -394,7 +394,7 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+            with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
                 result = orchestration_agent_ops.get_recent_agent_events(limit=10)
 
         self.assertTrue(result["available"])
@@ -414,7 +414,7 @@ class TestOrchestrationAgentOps(unittest.TestCase):
         # Performs test summarize agent event health missing file logic.
         with TemporaryDirectory() as temp_dir:
             events_path = Path(temp_dir) / "agent_events.jsonl"
-            with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+            with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
                 result = orchestration_agent_ops.summarize_agent_event_health(window_size=10)
 
         self.assertFalse(result["available"])
@@ -477,8 +477,8 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
-                with patch("agents.orchestration.tools.ops.time.time", return_value=120.0):
+            with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+                with patch("camera_tracker.agents.orchestration.tools.ops.time.time", return_value=120.0):
                     result = orchestration_agent_ops.summarize_agent_event_health(window_size=10)
 
         self.assertTrue(result["available"])
@@ -559,8 +559,8 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
-                with patch("agents.orchestration.tools.ops.time.time", return_value=200.0):
+            with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+                with patch("camera_tracker.agents.orchestration.tools.ops.time.time", return_value=200.0):
                     result = orchestration_agent_ops.summarize_agent_event_health(window_size=10)
 
         self.assertTrue(result["available"])
@@ -637,7 +637,7 @@ class TestOrchestrationAgentOps(unittest.TestCase):
         # Performs test prune agent event log missing file logic.
         with TemporaryDirectory() as temp_dir:
             events_path = Path(temp_dir) / "agent_events.jsonl"
-            with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+            with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
                 result = orchestration_agent_ops.prune_agent_event_log(max_events_keep=10)
 
         self.assertFalse(result["available"])
@@ -652,7 +652,7 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+            with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
                 result = orchestration_agent_ops.prune_agent_event_log(max_events_keep=5)
 
         self.assertTrue(result["available"])
@@ -675,8 +675,8 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
-                with patch("agents.orchestration.tools.ops.time.strftime", return_value="20261026_120000"):
+            with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+                with patch("camera_tracker.agents.orchestration.tools.ops.time.strftime", return_value="20261026_120000"):
                     result = orchestration_agent_ops.prune_agent_event_log(max_events_keep=2)
 
             remaining_lines = events_path.read_text(encoding="utf-8").splitlines()
@@ -736,12 +736,12 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                 tracks=[real_track],
             )
 
-            with patch("agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
                 with patch.dict("os.environ", {"DASHBOARD_RADAR_STATE_MAX_AGE_SECONDS": "10"}, clear=False):
-                    with patch("agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
-                        with patch("agents.reasoning.tools._shared.time.time", return_value=now + 0.5):
+                    with patch("camera_tracker.agents.orchestration.tools.ops.AGENT_EVENTS_PATH", events_path):
+                        with patch("camera_tracker.agents.reasoning.tools._shared.time.time", return_value=now + 0.5):
                             with patch(
-                                "agents.reasoning.tools._shared._call_observation_agent_with_retry",
+                                "camera_tracker.agents.reasoning.tools._shared._call_observation_agent_with_retry",
                                 return_value=(
                                     None,
                                     {
@@ -756,7 +756,7 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                                 ),
                             ):
                                 with patch(
-                                    "agents.reasoning.tools._shared._call_reasoning_agent_with_retry",
+                                    "camera_tracker.agents.reasoning.tools._shared._call_reasoning_agent_with_retry",
                                     return_value=(
                                         None,
                                         {

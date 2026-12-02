@@ -8,19 +8,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.dashboard.identity_snapshot_bridge import (
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.dashboard.identity_snapshot_bridge import (
     build_identity_snapshot_payload,
     build_identity_snapshot_unavailable_payload,
     publish_identity_snapshot,
 )
-from agents.orchestration.runtime.identity_snapshot_service import load_identity_snapshot
-from agents.orchestration.runtime.identity_snapshot_service import (
+from camera_tracker.agents.orchestration.runtime.identity_snapshot_service import load_identity_snapshot
+from camera_tracker.agents.orchestration.runtime.identity_snapshot_service import (
     find_identity_candidates,
     get_identity_history,
     get_identity_status,
 )
-from agents.tracking.identity_registry import PersistentIdentityRegistry
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
 
 
 class TestIdentitySnapshotBridge(unittest.TestCase):
@@ -167,7 +167,7 @@ class TestIdentitySnapshotBridge(unittest.TestCase):
                 "identity_count": 0,
                 "identities": [],
             }
-            with patch("agents.dashboard.identity_snapshot_bridge.os.replace") as replace_mock:
+            with patch("camera_tracker.dashboard.identity_snapshot_bridge.os.replace") as replace_mock:
                 publish_identity_snapshot(path, payload)
                 replace_mock.assert_called_once()
 

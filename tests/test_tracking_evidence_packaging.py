@@ -8,13 +8,13 @@ from pathlib import Path
 
 import numpy as np
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.coordinator import AgentCoordinator
-from agents.observation.evidence_consumption import ObservationEvidenceRequest, consume_tracking_evidence_by_message_id
-from agents.tracking.evidence_packaging import TrackingEvidencePackager
-from agents.tracking.evidence_store import TrackingEvidenceResolver, TrackingEvidenceStore
-from agents.tracking.state_publisher import publish_tracking_radar_state
-from agents.tracking.tracking_types import GroundPosition, RadarTrackSnapshot
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+from camera_tracker.agents.observation.evidence_consumption import ObservationEvidenceRequest, consume_tracking_evidence_by_message_id
+from camera_tracker.core.evidence.evidence_packaging import TrackingEvidencePackager
+from camera_tracker.core.evidence.evidence_store import TrackingEvidenceResolver, TrackingEvidenceStore
+from camera_tracker.core.observability.state_publisher import publish_tracking_radar_state
+from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
 
 
 class _InvalidCoordinator:

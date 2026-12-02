@@ -9,13 +9,13 @@ from unittest.mock import patch
 from pathlib import Path
 import tempfile
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.tracking.agent_tracking import (
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.agents.tracking.agent_tracking import (
     LLMVisualTrackingAgent,
     _normalize_compact_response_payload,
     _validate_tracking_decision_payload,
 )
-from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
+from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
 
 
 class _CaptureCompletions:

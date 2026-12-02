@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.orchestration.runtime.identity_reassociation_intents import (
+from camera_tracker.agents.orchestration.runtime.identity_reassociation_intents import (
     IdentityReassociationIntentPublisher,
 )
 

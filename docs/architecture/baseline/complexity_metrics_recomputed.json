@@ -1,0 +1,145 @@
+{
+  "measurement_definition": {
+    "production_module_scope": "['main.py','server.py'] + all '*.py' under agents/",
+    "loc_definition": "physical lines via splitlines() per file",
+    "mcp_decorator_definition": "literal occurrences of '@mcp.tool' in production module scope",
+    "test_inventory_definition": "files matching tests/test_*.py",
+    "artifact_footprint_definition": "captures/ directory size and file counts by extension"
+  },
+  "production_modules_count": 84,
+  "production_loc_total": 34101,
+  "modules_ge_500": 20,
+  "modules_ge_1000": 8,
+  "top_10_largest_modules": [
+    {
+      "path": "agents/dashboard/tracking_loop.py",
+      "lines": 4133
+    },
+    {
+      "path": "agents/tracking/agent_tracking.py",
+      "lines": 3108
+    },
+    {
+      "path": "agents/orchestration/tools/ops.py",
+      "lines": 1824
+    },
+    {
+      "path": "agents/orchestration/runtime/verification_queue.py",
+      "lines": 1697
+    },
+    {
+      "path": "agents/orchestration/runtime/tracking_decision_ipc.py",
+      "lines": 1619
+    },
+    {
+      "path": "agents/observation/agent_observation.py",
+      "lines": 1480
+    },
+    {
+      "path": "agents/orchestration/runtime/identity_reassociation_intents.py",
+      "lines": 1124
+    },
+    {
+      "path": "agents/contracts.py",
+      "lines": 1030
+    },
+    {
+      "path": "main.py",
+      "lines": 992
+    },
+    {
+      "path": "agents/coordinator.py",
+      "lines": 941
+    }
+  ],
+  "mcp_tool_decorator_count": 46,
+  "test_inventory_count": 73,
+  "test_inventory_files": [
+    "tests/test_agent_coordinator.py",
+    "tests/test_calibration.py",
+    "tests/test_dashboard_rendering.py",
+    "tests/test_dashboard_tracking_loop.py",
+    "tests/test_detect_objects_shutdown.py",
+    "tests/test_geometry.py",
+    "tests/test_historical_model_depth_evidence.py",
+    "tests/test_identity_reassociation_consumer.py",
+    "tests/test_identity_reassociation_intents.py",
+    "tests/test_identity_reassociation_offline_e2e.py",
+    "tests/test_identity_snapshot_bridge.py",
+    "tests/test_latency_instrumentation.py",
+    "tests/test_live_tracking_display.py",
+    "tests/test_llm_output_limits.py",
+    "tests/test_main_agent_ops.py",
+    "tests/test_main_cli.py",
+    "tests/test_model_depth_runtime.py",
+    "tests/test_non_reasoning_live_verification_adapter.py",
+    "tests/test_observation_autonomy_cycle.py",
+    "tests/test_observation_evidence_consumption.py",
+    "tests/test_observation_evidence_preflight.py",
+    "tests/test_observation_mcp_tools.py",
+    "tests/test_observation_provider_harness_preflight.py",
+    "tests/test_observation_scheduler_integration.py",
+    "tests/test_observation_visual_budget_integration.py",
+    "tests/test_observation_visual_verification.py",
+    "tests/test_orchestration_agent_ops.py",
+    "tests/test_orchestration_calibration.py",
+    "tests/test_orchestration_control.py",
+    "tests/test_orchestration_health.py",
+    "tests/test_orchestration_identity_snapshot_tool.py",
+    "tests/test_orchestration_metrics.py",
+    "tests/test_orchestration_process.py",
+    "tests/test_orchestration_reasoning.py",
+    "tests/test_orchestration_reasoning_live_llm.py",
+    "tests/test_orchestration_visual_tracking.py",
+    "tests/test_phase1_video_identity_continuity.py",
+    "tests/test_provider_call_budget.py",
+    "tests/test_reasoning_tool_wrappers.py",
+    "tests/test_stage_d_tracking_integration.py",
+    "tests/test_tracking_agent_baseline_runner.py",
+    "tests/test_tracking_agent_phase1_observation_collaboration.py",
+    "tests/test_tracking_decision_contract.py",
+    "tests/test_tracking_decision_followup.py",
+    "tests/test_tracking_decision_ipc_execution.py",
+    "tests/test_tracking_decision_ipc_transport.py",
+    "tests/test_tracking_decision_lifecycle_e2e.py",
+    "tests/test_tracking_estimate_proposals.py",
+    "tests/test_tracking_estimate_validation.py",
+    "tests/test_tracking_evidence_packaging.py",
+    "tests/test_tracking_evidence_protection_phase1.py",
+    "tests/test_tracking_frame_transformer.py",
+    "tests/test_tracking_identity_evidence_proposals.py",
+    "tests/test_tracking_identity_registry.py",
+    "tests/test_tracking_loop.py",
+    "tests/test_tracking_loop_missing_track_grace.py",
+    "tests/test_tracking_observation_feedback.py",
+    "tests/test_tracking_only_harness_controls.py",
+    "tests/test_tracking_prediction_detection_advisories.py",
+    "tests/test_tracking_prediction_evidence_runtime.py",
+    "tests/test_tracking_runtime_exception_sanitization.py",
+    "tests/test_tracking_runtime_support_metrics.py",
+    "tests/test_tracking_scheduler_benchmark_accounting.py",
+    "tests/test_tracking_scheduler_benchmark_deadlock_regression.py",
+    "tests/test_tracking_scheduler_canary_auth_resolution.py",
+    "tests/test_tracking_scheduler_canary_real_provider.py",
+    "tests/test_tracking_scheduler_lifecycle_integration.py",
+    "tests/test_tracking_vlm_attempt_diagnostics.py",
+    "tests/test_verification_queue_live_integration.py",
+    "tests/test_verification_queue_precheck_diagnostics.py",
+    "tests/test_verification_queue_runtime.py",
+    "tests/test_visual_tracking_runtime.py",
+    "tests/test_visual_verification_contracts.py"
+  ],
+  "captures_footprint": {
+    "size_human": "234M",
+    "files_total": 14063,
+    "json_files": 13307,
+    "jsonl_files": 192
+  },
+  "env_var_ownership_pairs_count": 39,
+  "env_var_unique_count": 31,
+  "compatibility_wrapper_candidates": {
+    "agents/orchestration/metrics.py": "\"\"\"Compatibility re-export for legacy orchestration metrics imports.\n\nCanonical implementation and MCP tool registration live in\n`agents.orchestration.tools.metrics`.\n\"\"\"\n\nfrom .tools.metrics import *  # noqa: F401,F403",
+    "agents/reasoning/reasoning_assessment_runtime.py": "\"\"\"Compatibility re-export for legacy reasoning runtime imports.\n\nCanonical shared reasoning runtime logic lives in\n`agents.reasoning.tools._shared`.\n\"\"\"\n\nfrom .tools._shared import *  # noqa: F401,F403",
+    "agents/orchestration/ops_orchestration.py": "\"\"\"Backward-compatibility shim for legacy orchestration imports.\"\"\"\n\nfrom agents.orchestration.runtime.core import *  # noqa: F403"
+  }
+}

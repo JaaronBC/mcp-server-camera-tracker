@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from agents.dashboard import rendering
+from camera_tracker.dashboard import rendering
 
 
 class TestDashboardRenderingAssessmentSummary(unittest.TestCase):

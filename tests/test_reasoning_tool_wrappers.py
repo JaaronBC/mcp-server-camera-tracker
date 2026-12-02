@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from agents.reasoning.tools import evidence_request, observation_summary, reasoning_assessment
+from camera_tracker.agents.reasoning.tools import evidence_request, observation_summary, reasoning_assessment
 
 
 class TestReasoningToolWrappers(unittest.TestCase):
@@ -19,7 +19,7 @@ class TestReasoningToolWrappers(unittest.TestCase):
         }
 
         with patch(
-            "agents.reasoning.tools._shared.simulate_reasoning_assessment",
+            "camera_tracker.agents.reasoning.tools._shared.simulate_reasoning_assessment",
             return_value=expected,
         ) as shared_mock:
             result = reasoning_assessment.simulate_reasoning_assessment(
@@ -43,7 +43,7 @@ class TestReasoningToolWrappers(unittest.TestCase):
         }
 
         with patch(
-            "agents.reasoning.tools._shared.simulate_observation_summary",
+            "camera_tracker.agents.reasoning.tools._shared.simulate_observation_summary",
             return_value=expected,
         ) as shared_mock:
             result = observation_summary.simulate_observation_summary("track-1")
@@ -61,7 +61,7 @@ class TestReasoningToolWrappers(unittest.TestCase):
         }
 
         with patch(
-            "agents.reasoning.tools._shared.simulate_evidence_request",
+            "camera_tracker.agents.reasoning.tools._shared.simulate_evidence_request",
             return_value=expected,
         ) as shared_mock:
             result = evidence_request.simulate_evidence_request("track-1", "need_more")

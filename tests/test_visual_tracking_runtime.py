@@ -11,10 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agents.contracts import BoundingBox, DetectionCandidate, VisualAssociationProposal
-from agents.coordinator import AgentCoordinator
-from agents.tracking import agent_tracking as tracking_module
-from agents.tracking.agent_tracking import AsyncVisualTrackingRuntime, LLMVisualTrackingAgent, VisualTrackingAgentResult
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate, VisualAssociationProposal
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+from camera_tracker.agents.tracking import agent_tracking as tracking_module
+from camera_tracker.agents.tracking.agent_tracking import AsyncVisualTrackingRuntime, LLMVisualTrackingAgent, VisualTrackingAgentResult
 
 
 class FakeVisualTrackingAgent:
@@ -275,13 +275,21 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "TRACKING_SKILL_PATH": "skills/object-identity-tracking/runtime.md",
+                "TRACKING_SKILL_PATH": "src/camera_tracker/core/skills/object-identity-tracking/runtime.md",
             },
             clear=False,
         ):
             resolved = tracking_module._resolve_tracking_skill_path()
 
-        expected = (tracking_module.PROJECT_ROOT / "skills" / "object-identity-tracking" / "runtime.md").resolve()
+        expected = (
+            tracking_module.PROJECT_ROOT
+            / "src"
+            / "camera_tracker"
+            / "core"
+            / "skills"
+            / "object-identity-tracking"
+            / "runtime.md"
+        ).resolve()
         self.assertEqual(resolved, expected)
 
     def test_tracking_skill_default_path_resolution(self) -> None:

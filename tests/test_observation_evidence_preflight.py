@@ -6,12 +6,12 @@ import time
 import unittest
 from pathlib import Path
 
-from agents.contracts import BoundingBox, GroundPoint, TrackingClaims, TrackingEvidenceEnvelope
-from agents.observation.evidence_preflight import (
+from camera_tracker.core.contracts import BoundingBox, GroundPoint, TrackingClaims, TrackingEvidenceEnvelope
+from camera_tracker.agents.observation.evidence_preflight import (
     build_measurement_provenance,
     preflight_tracking_evidence_for_observation,
 )
-from agents.tracking.evidence_store import TrackingEvidenceResolver
+from camera_tracker.core.evidence.evidence_store import TrackingEvidenceResolver
 
 
 def _write_json(path: Path, payload: dict) -> None:

@@ -4,9 +4,9 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from agents.tracking.tools import visual_tracking as orchestration_visual_tracking
-from agents.contracts import VisualAssociationProposal
-from agents.tracking.agent_tracking import VisualTrackingAgentResult
+from camera_tracker.agents.tracking.tools import visual_tracking as orchestration_visual_tracking
+from camera_tracker.core.contracts import VisualAssociationProposal
+from camera_tracker.agents.tracking.agent_tracking import VisualTrackingAgentResult
 
 
 class FakeAgent:
@@ -57,7 +57,7 @@ class TestOrchestrationVisualTracking(unittest.TestCase):
             }
         ]
 
-        with patch("agents.tracking.tools.visual_tracking.LLMVisualTrackingAgent", FakeAgent):
+        with patch("camera_tracker.agents.tracking.visual_tracking_runtime.LLMVisualTrackingAgent", FakeAgent):
             result = orchestration_visual_tracking.simulate_visual_tracking_association(
                 detections=detections,
                 frame_reference="data:image/jpeg;base64,abc",

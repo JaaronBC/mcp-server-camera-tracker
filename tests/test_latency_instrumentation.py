@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents import latency_instrumentation
+from camera_tracker.core.observability import latency_instrumentation
 
 
 class TestLatencyInstrumentation(unittest.TestCase):

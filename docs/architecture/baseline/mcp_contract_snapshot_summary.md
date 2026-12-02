@@ -1,0 +1,352 @@
+# MCP Contract Snapshot Summary
+
+- Registered tools: 46
+- Source: import-time registration via `server.py` and `agents.registry.mcp`
+- Tool execution: not performed
+
+## Ownership Summary
+- `agents.observation.tools.evidence`: 2 tools
+- `agents.observation.tools.track_evidence_history`: 1 tools
+- `agents.orchestration.tools.calibration`: 4 tools
+- `agents.orchestration.tools.control`: 16 tools
+- `agents.orchestration.tools.detect_objects`: 1 tools
+- `agents.orchestration.tools.health`: 6 tools
+- `agents.orchestration.tools.identity_snapshot`: 1 tools
+- `agents.orchestration.tools.live_tracking`: 1 tools
+- `agents.orchestration.tools.metrics`: 6 tools
+- `agents.orchestration.tools.ops`: 4 tools
+- `agents.reasoning.tools.evidence_request`: 1 tools
+- `agents.reasoning.tools.observation_summary`: 1 tools
+- `agents.reasoning.tools.reasoning_assessment`: 1 tools
+- `agents.tracking.tools.visual_tracking`: 1 tools
+
+## Compatibility / Alias Notes
+- No same-function multi-name aliases detected in current registration set.
+- Known compatibility wrappers (non-registered re-export modules):
+  - `agents/orchestration/metrics.py`
+  - `agents/reasoning/reasoning_assessment_runtime.py`
+  - `agents/orchestration/ops_orchestration.py`
+
+## Tool Contracts (Condensed)
+- `clear_ground_plane_calibration`
+  - owner: `agents.orchestration.tools.calibration.clear_ground_plane_calibration`
+  - description: Delete dashboard ground-plane calibration file if present.
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['calibration_path', 'cleared']
+- `dashboard_bootstrap`
+  - owner: `agents.orchestration.tools.control.dashboard_bootstrap`
+  - description: Optionally apply calibration, start/restart dashboard, wait readiness, and return lifecycle status.
+  - required args: []
+  - optional args: ['calibration', 'restart_if_running', 'force_stop', 'stop_timeout_seconds', 'start_timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'calibration': None, 'restart_if_running': False, 'force_stop': False, 'stop_timeout_seconds': 5.0, 'start_timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): ['bootstrapped', 'calibration_result', 'lifecycle', 'orchestration', 'restart_if_running']
+- `dashboard_demo_status`
+  - owner: `agents.orchestration.tools.control.dashboard_demo_status`
+  - description: Return current dashboard process status including PID and exit code.
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `dashboard_depth_coverage_metrics`
+  - owner: `agents.orchestration.tools.metrics.dashboard_depth_coverage_metrics`
+  - description: Return latest relative-depth coverage and trend over recent radar snapshots.
+  - required args: []
+  - optional args: ['sample_limit']
+  - defaults: {'sample_limit': 50}
+  - representative response keys (static): ['available', 'errors', 'latest_coverage', 'sample_limit', 'source_files', 'timestamp', 'trend']
+- `dashboard_health_status`
+  - owner: `agents.orchestration.tools.health.dashboard_health_status`
+  - description: Return dashboard health summary derived from captures/latest_radar_state.json.
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['available', 'error', 'radar_state_path']
+- `dashboard_latency_continuity_metrics`
+  - owner: `agents.orchestration.tools.metrics.dashboard_latency_continuity_metrics`
+  - description: Return dashboard latency and continuity metrics from capture snapshots.
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['available', 'captures_dir', 'continuity', 'counts', 'errors', 'latency', 'source_files', 'timestamps']
+- `dashboard_lifecycle_status`
+  - owner: `agents.orchestration.tools.control.dashboard_lifecycle_status`
+  - description: Return merged lifecycle status across process, health, and calibration checks.
+  - required args: []
+  - optional args: ['max_observation_age_seconds']
+  - defaults: {'max_observation_age_seconds': 3.0}
+  - representative response keys (static): ['calibration', 'health', 'health_available', 'max_observation_age_seconds', 'observations_fresh', 'process', 'ready', 'running']
+- `dashboard_tracking_quality_report`
+  - owner: `agents.orchestration.tools.metrics.dashboard_tracking_quality_report`
+  - description: Return consolidated tracking quality report from latency, continuity, depth, and event health metrics.
+  - required args: []
+  - optional args: ['event_window_size', 'depth_sample_limit']
+  - defaults: {'event_window_size': 100, 'depth_sample_limit': 50}
+  - representative response keys (static): ['available', 'depth_coverage', 'errors', 'event_health', 'inputs', 'latency_continuity', 'quality_status', 'signals', 'summary']
+- `detect_objects`
+  - owner: `agents.orchestration.tools.detect_objects.detect_objects`
+  - description: Return the newest available tracking frame from a UDP address.
+  - required args: ['address']
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `get_ground_plane_calibration`
+  - owner: `agents.orchestration.tools.calibration.get_ground_plane_calibration`
+  - description: Return current dashboard ground-plane calibration file contents.
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['available', 'calibration', 'calibration_path', 'error']
+- `get_identity_snapshot`
+  - owner: `agents.orchestration.tools.identity_snapshot.get_identity_snapshot`
+  - description: <empty>
+  - required args: []
+  - optional args: ['app_identity_id', 'detection_reference', 'include_history', 'max_history_entries', 'max_candidates', 'min_source_generation', 'min_source_version', 'stale_after_seconds', 'investigation_id', 'correlation_id']
+  - defaults: {'app_identity_id': None, 'detection_reference': None, 'include_history': False, 'max_history_entries': 20, 'max_candidates': 8, 'min_source_generation': None, 'min_source_version': None, 'stale_after_seconds': None, 'investigation_id': None, 'correlation_id': None}
+  - representative response keys (static): []
+- `get_recent_agent_events`
+  - owner: `agents.orchestration.tools.ops.get_recent_agent_events`
+  - description: Return recent structured agent events from captures/agent_events.jsonl.
+  - required args: []
+  - optional args: ['limit']
+  - defaults: {'limit': 20}
+  - representative response keys (static): ['available', 'dropped_lines', 'error', 'event_log_path', 'events', 'requested_limit', 'returned_events']
+- `get_track_evidence_history`
+  - owner: `agents.observation.tools.track_evidence_history.get_track_evidence_history`
+  - description: <empty>
+  - required args: ['track_id']
+  - optional args: ['max_messages', 'max_history_records', 'max_scan_records', 'now_timestamp', 'investigation_id', 'correlation_id']
+  - defaults: {'max_messages': 5, 'max_history_records': 10, 'max_scan_records': 120, 'now_timestamp': None, 'investigation_id': None, 'correlation_id': None}
+  - representative response keys (static): ['available', 'envelopes_dir', 'error', 'evidence_root_dir', 'mutation_authorization_reason', 'mutation_authorized', 'state', 'track_id']
+- `get_tracking_visual_evidence`
+  - owner: `agents.observation.tools.evidence.get_tracking_visual_evidence`
+  - description: <empty>
+  - required args: ['message_id']
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['available', 'bounded_history', 'frame_reference', 'image_evidence', 'measurement_provenance', 'message_id', 'preflight', 'source_references', 'timestamp', 'track_id']
+- `live_tracking`
+  - owner: `agents.orchestration.tools.live_tracking.live_tracking`
+  - description: Start live YOLO tracking from a webcam or an optional video file.
+  - required args: []
+  - optional args: ['video_path']
+  - defaults: {'video_path': None}
+  - representative response keys (static): []
+- `orchestration_bootstrap`
+  - owner: `agents.orchestration.tools.control.orchestration_bootstrap`
+  - description: <empty>
+  - required args: []
+  - optional args: ['calibration', 'restart_if_running', 'force_stop', 'stop_timeout_seconds', 'start_timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'calibration': None, 'restart_if_running': False, 'force_stop': False, 'stop_timeout_seconds': 5.0, 'start_timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): []
+- `orchestration_demo_status`
+  - owner: `agents.orchestration.tools.control.orchestration_demo_status`
+  - description: <empty>
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `orchestration_depth_coverage_metrics`
+  - owner: `agents.orchestration.tools.metrics.orchestration_depth_coverage_metrics`
+  - description: <empty>
+  - required args: []
+  - optional args: ['sample_limit']
+  - defaults: {'sample_limit': 50}
+  - representative response keys (static): []
+- `orchestration_health_status`
+  - owner: `agents.orchestration.tools.health.orchestration_health_status`
+  - description: <empty>
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `orchestration_latency_continuity_metrics`
+  - owner: `agents.orchestration.tools.metrics.orchestration_latency_continuity_metrics`
+  - description: <empty>
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `orchestration_lifecycle_status`
+  - owner: `agents.orchestration.tools.control.orchestration_lifecycle_status`
+  - description: <empty>
+  - required args: []
+  - optional args: ['max_observation_age_seconds']
+  - defaults: {'max_observation_age_seconds': 3.0}
+  - representative response keys (static): []
+- `orchestration_tracking_quality_report`
+  - owner: `agents.orchestration.tools.metrics.orchestration_tracking_quality_report`
+  - description: <empty>
+  - required args: []
+  - optional args: ['event_window_size', 'depth_sample_limit']
+  - defaults: {'event_window_size': 100, 'depth_sample_limit': 50}
+  - representative response keys (static): []
+- `prune_agent_event_log`
+  - owner: `agents.orchestration.tools.ops.prune_agent_event_log`
+  - description: Prune old agent event log lines and optionally archive removed lines.
+  - required args: []
+  - optional args: ['max_events_keep', 'archive_removed_events']
+  - defaults: {'max_events_keep': 5000, 'archive_removed_events': True}
+  - representative response keys (static): ['archive_path', 'available', 'error', 'event_log_path', 'pruned', 'removed_lines', 'total_lines_after', 'total_lines_before']
+- `restart_dashboard_and_wait_ready`
+  - owner: `agents.orchestration.tools.control.restart_dashboard_and_wait_ready`
+  - description: Restart dashboard process and wait until fresh observations are available or timeout.
+  - required args: []
+  - optional args: ['force_stop', 'stop_timeout_seconds', 'start_timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'force_stop': False, 'stop_timeout_seconds': 5.0, 'start_timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): ['readiness', 'restarted', 'start', 'stop']
+- `restart_orchestration_and_wait_ready`
+  - owner: `agents.orchestration.tools.control.restart_orchestration_and_wait_ready`
+  - description: <empty>
+  - required args: []
+  - optional args: ['force_stop', 'stop_timeout_seconds', 'start_timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'force_stop': False, 'stop_timeout_seconds': 5.0, 'start_timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): []
+- `run_reasoning_cycle_and_log`
+  - owner: `agents.orchestration.tools.ops.run_reasoning_cycle_and_log`
+  - description: Run a bounded reasoning cycle for current tracks and append structured events.
+  - required args: []
+  - optional args: ['request_evidence_on_uncertainty', 'max_tracks', 'event_origin']
+  - defaults: {'request_evidence_on_uncertainty': True, 'max_tracks': 10, 'event_origin': 'production_monitor'}
+  - representative response keys (static): []
+- `set_ground_plane_calibration`
+  - owner: `agents.orchestration.tools.calibration.set_ground_plane_calibration`
+  - description: Save and validate dashboard ground-plane calibration JSON payload.
+  - required args: ['calibration']
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['calibration_path', 'ground_coordinate_unit', 'matrix_shape', 'saved']
+- `simulate_evidence_request`
+  - owner: `agents.reasoning.tools.evidence_request.simulate_evidence_request`
+  - description: <empty>
+  - required args: ['track_id', 'reason']
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `simulate_observation_summary`
+  - owner: `agents.reasoning.tools.observation_summary.simulate_observation_summary`
+  - description: <empty>
+  - required args: ['track_id']
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `simulate_reasoning_assessment`
+  - owner: `agents.reasoning.tools.reasoning_assessment.simulate_reasoning_assessment`
+  - description: <empty>
+  - required args: ['track_id']
+  - optional args: ['request_evidence_on_uncertainty']
+  - defaults: {'request_evidence_on_uncertainty': True}
+  - representative response keys (static): []
+- `simulate_visual_tracking_association`
+  - owner: `agents.tracking.tools.visual_tracking.simulate_visual_tracking_association`
+  - description: <empty>
+  - required args: ['detections']
+  - optional args: ['frame_reference', 'event_reasons', 'timeout_seconds']
+  - defaults: {'frame_reference': None, 'event_reasons': None, 'timeout_seconds': 1.0}
+  - representative response keys (static): ['available', 'detection_count', 'error', 'observation', 'proposal_count', 'vlm_model']
+- `start_dashboard_and_wait_ready`
+  - owner: `agents.orchestration.tools.control.start_dashboard_and_wait_ready`
+  - description: Start dashboard demo and block until observations are fresh or timeout is reached.
+  - required args: []
+  - optional args: ['timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): ['readiness', 'start_message', 'started']
+- `start_dashboard_demo`
+  - owner: `agents.orchestration.tools.control.start_dashboard_demo`
+  - description: Start the dashboard demo in the background and return immediately.
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `start_orchestration_and_wait_ready`
+  - owner: `agents.orchestration.tools.control.start_orchestration_and_wait_ready`
+  - description: <empty>
+  - required args: []
+  - optional args: ['timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): []
+- `start_orchestration_demo`
+  - owner: `agents.orchestration.tools.control.start_orchestration_demo`
+  - description: <empty>
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): []
+- `stop_dashboard_and_confirm`
+  - owner: `agents.orchestration.tools.control.stop_dashboard_and_confirm`
+  - description: Stop dashboard demo and poll until process is confirmed stopped or timeout occurs.
+  - required args: []
+  - optional args: ['force', 'timeout_seconds', 'poll_interval_seconds']
+  - defaults: {'force': False, 'timeout_seconds': 5.0, 'poll_interval_seconds': 0.1}
+  - representative response keys (static): ['attempts', 'status', 'stop_message', 'stopped', 'timeout_seconds']
+- `stop_dashboard_demo`
+  - owner: `agents.orchestration.tools.control.stop_dashboard_demo`
+  - description: Stop the running dashboard demo process.
+  - required args: []
+  - optional args: ['force']
+  - defaults: {'force': False}
+  - representative response keys (static): []
+- `stop_orchestration_and_confirm`
+  - owner: `agents.orchestration.tools.control.stop_orchestration_and_confirm`
+  - description: <empty>
+  - required args: []
+  - optional args: ['force', 'timeout_seconds', 'poll_interval_seconds']
+  - defaults: {'force': False, 'timeout_seconds': 5.0, 'poll_interval_seconds': 0.1}
+  - representative response keys (static): []
+- `stop_orchestration_demo`
+  - owner: `agents.orchestration.tools.control.stop_orchestration_demo`
+  - description: <empty>
+  - required args: []
+  - optional args: ['force']
+  - defaults: {'force': False}
+  - representative response keys (static): []
+- `summarize_agent_event_health`
+  - owner: `agents.orchestration.tools.ops.summarize_agent_event_health`
+  - description: Summarize recent agent event health from captures/agent_events.jsonl.
+  - required args: []
+  - optional args: ['window_size']
+  - defaults: {'window_size': 100}
+  - representative response keys (static): ['agent_error_code_counts', 'agent_error_trends', 'assessment_label_counts', 'available', 'collaboration_signals', 'dropped_lines', 'error', 'event_log_path', 'freshness', 'handoff_validation', 'latency', 'returned_events', 'status', 'time_window', 'window_size']
+- `validate_ground_plane_calibration`
+  - owner: `agents.orchestration.tools.calibration.validate_ground_plane_calibration`
+  - description: Validate current dashboard calibration file and return summary metadata.
+  - required args: []
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['calibration_path', 'error', 'ground_coordinate_unit', 'matrix_shape', 'valid']
+- `verify_dashboard_pipeline_contract`
+  - owner: `agents.orchestration.tools.health.verify_dashboard_pipeline_contract`
+  - description: Validate latest radar-state payload against critical connected-pipeline contract checks.
+  - required args: []
+  - optional args: ['max_observation_age_seconds', 'require_live_pipeline']
+  - defaults: {'max_observation_age_seconds': 3.0, 'require_live_pipeline': False}
+  - representative response keys (static): ['available', 'error', 'findings', 'radar_state_path', 'ready', 'status', 'summary']
+- `verify_orchestration_pipeline_contract`
+  - owner: `agents.orchestration.tools.health.verify_orchestration_pipeline_contract`
+  - description: <empty>
+  - required args: []
+  - optional args: ['max_observation_age_seconds', 'require_live_pipeline']
+  - defaults: {'max_observation_age_seconds': 3.0, 'require_live_pipeline': False}
+  - representative response keys (static): []
+- `verify_tracking_visual_evidence`
+  - owner: `agents.observation.tools.evidence.verify_tracking_visual_evidence`
+  - description: <empty>
+  - required args: ['message_id']
+  - optional args: []
+  - defaults: {}
+  - representative response keys (static): ['available', 'envelope', 'llm_meta', 'measurement_provenance', 'message_id', 'preflight', 'validation']
+- `wait_for_dashboard_ready`
+  - owner: `agents.orchestration.tools.health.wait_for_dashboard_ready`
+  - description: Poll dashboard health until fresh observations are available or timeout occurs.
+  - required args: []
+  - optional args: ['timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): ['attempts', 'ready', 'status', 'timeout_seconds']
+- `wait_for_orchestration_ready`
+  - owner: `agents.orchestration.tools.health.wait_for_orchestration_ready`
+  - description: <empty>
+  - required args: []
+  - optional args: ['timeout_seconds', 'max_observation_age_seconds', 'poll_interval_seconds']
+  - defaults: {'timeout_seconds': 10.0, 'max_observation_age_seconds': 3.0, 'poll_interval_seconds': 0.25}
+  - representative response keys (static): []

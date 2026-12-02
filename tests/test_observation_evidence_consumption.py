@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.observation.evidence_consumption import (
+from camera_tracker.agents.observation.evidence_consumption import (
     ObservationEvidenceConsumptionError,
     ObservationEvidenceRequest,
     consume_tracking_evidence_by_message_id,

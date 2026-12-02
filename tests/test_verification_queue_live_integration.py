@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agents.orchestration.runtime import flow as runtime_flow
-from agents.orchestration.runtime.verification_queue import (
+from camera_tracker.agents.orchestration.runtime import flow as runtime_flow
+from camera_tracker.agents.orchestration.runtime.verification_queue import (
     VerificationQueueManager,
     build_request_from_track_id,
     build_request_from_message_id,

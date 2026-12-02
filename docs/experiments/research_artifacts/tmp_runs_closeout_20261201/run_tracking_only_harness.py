@@ -16,8 +16,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import main
-from agents.orchestration.runtime import flow as runtime_flow
-from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
+from camera_tracker.agents.orchestration.runtime import flow as runtime_flow
+from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
 
 
 REPORT_PATH = Path('/tmp/mcp_camera_tracker_runs/tracking_only_harness_report.json')

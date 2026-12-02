@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.tracking_scheduler_benchmark_mocked import (
+from scripts.tracking_scheduler_benchmark_mocked import (
     RunSpec,
     SchedulerConfig,
     _build_fixture_map,

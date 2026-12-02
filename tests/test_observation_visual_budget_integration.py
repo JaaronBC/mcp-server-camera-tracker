@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from mcp.client import stdio as mcp_stdio
 
-from agents.observation.agent_observation import (
+from camera_tracker.agents.observation.agent_observation import (
     ObservationVisualVerificationError,
     ObservationVisualVerificationRequest,
     verify_tracking_evidence_for_observation,
@@ -289,7 +289,7 @@ class TestObservationVisualBudgetIntegration(unittest.TestCase):
                 call_state["client_factory_calls"] += 1
                 return _FakeClient(_FakeCompletionsSuccess(call_state))
 
-            with patch("agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
+            with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
                 first_result = verify_tracking_evidence_for_observation(
                     ObservationVisualVerificationRequest(message_id="msg-budget", now_timestamp=1001.0),
                     evidence_root_dir=evidence_root,
@@ -338,7 +338,7 @@ class TestObservationVisualBudgetIntegration(unittest.TestCase):
                 call_state["client_factory_calls"] += 1
                 return _FakeClient(_FakeCompletionsError(call_state))
 
-            with patch("agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
+            with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
                 with self.assertRaises(ObservationVisualVerificationError) as error:
                     verify_tracking_evidence_for_observation(
                         ObservationVisualVerificationRequest(message_id="msg-retry", now_timestamp=1001.0),
@@ -392,7 +392,7 @@ class TestObservationVisualBudgetIntegration(unittest.TestCase):
             state_path, _, log_path = self._set_budget_env(root, total_limit=1, visual_limit=1)
 
             with patch(
-                "agents.observation.agent_observation._create_openai_client",
+                "camera_tracker.agents.observation.agent_observation._create_openai_client",
                 side_effect=RuntimeError("client_bootstrap_failed"),
             ):
                 with self.assertRaises(ObservationVisualVerificationError) as error:
@@ -423,7 +423,7 @@ class TestObservationVisualBudgetIntegration(unittest.TestCase):
                 call_state["client_factory_calls"] += 1
                 return _FakeClient(_FakeCompletionsSuccess(call_state))
 
-            with patch("agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
+            with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
                 result = verify_tracking_evidence_for_observation(
                     ObservationVisualVerificationRequest(message_id="msg-success", now_timestamp=1001.0),
                     evidence_root_dir=evidence_root,
@@ -458,7 +458,7 @@ class TestObservationVisualBudgetIntegration(unittest.TestCase):
                 call_state["client_factory_calls"] += 1
                 return _FakeClient(_FakeCompletionsSlow(call_state, sleep_seconds=0.05))
 
-            with patch("agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
+            with patch("camera_tracker.agents.observation.agent_observation._create_openai_client", side_effect=_fake_client_factory):
                 with self.assertRaises(ObservationVisualVerificationError) as error:
                     verify_tracking_evidence_for_observation(
                         ObservationVisualVerificationRequest(message_id="msg-timeout", now_timestamp=1001.0),

@@ -1,0 +1,691 @@
+{
+  "measurement_note": "Sanitized effective configuration snapshot captured via import-time constants and pure resolver functions only; no provider/tool/webcam execution.",
+  "categories": {
+    "agent_models": [
+      {
+        "key": "tracking.agent_model",
+        "effective_value": "qwen-3.8-27b",
+        "default_value": "qwen-3.8-27b",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_AGENT_MODEL",
+          "present": true,
+          "value": "qwen-3.8-27b"
+        }
+      },
+      {
+        "key": "observation.text_model",
+        "effective_value": "gpt-oss-120b",
+        "default_value": "gpt-oss-120b",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_AGENT_MODEL",
+          "present": true,
+          "value": "gpt-oss-120b"
+        }
+      },
+      {
+        "key": "observation.visual_model",
+        "effective_value": "qwen-3.8-27b",
+        "default_value": "qwen-3.8-27b",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_VISUAL_AGENT_MODEL",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "reasoning.model",
+        "effective_value": "gpt-oss-120b",
+        "default_value": "gpt-oss-120b",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "REASONING_AGENT_MODEL",
+          "present": true,
+          "value": "gpt-oss-120b"
+        }
+      }
+    ],
+    "provider_configuration": [
+      {
+        "key": "provider.openai_base_url_tracking",
+        "effective_value": "https://128.171.10.83:9443/v1",
+        "default_value": "https://128.171.10.83:9443/v1",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OPENAI_BASE_URL",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "provider.openai_base_url_observation",
+        "effective_value": "https://128.171.10.83:9443/v1",
+        "default_value": "https://128.171.10.83:9443/v1",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OPENAI_BASE_URL",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "provider.openai_base_url_reasoning",
+        "effective_value": "https://128.171.10.83:9443/v1",
+        "default_value": "https://128.171.10.83:9443/v1",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OPENAI_BASE_URL",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "provider.api_key_configured",
+        "effective_value": true,
+        "default_value": false,
+        "precedence": "env var presence only (value redacted)",
+        "source": {
+          "env_var": "OPENROUTER_API_KEY",
+          "present": true,
+          "value": "[REDACTED_SET]"
+        }
+      }
+    ],
+    "timeouts": [
+      {
+        "key": "tracking.request_timeout_seconds",
+        "effective_value": 1.0,
+        "default_value": 1.0,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.llm_timeout_seconds",
+        "effective_value": 8.0,
+        "default_value": 8.0,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "DASHBOARD_AGENT_LLM_TIMEOUT_SECONDS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "reasoning.llm_timeout_seconds",
+        "effective_value": 8.0,
+        "default_value": 8.0,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "DASHBOARD_AGENT_LLM_TIMEOUT_SECONDS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "verification.request_timeout_seconds",
+        "effective_value": 8.0,
+        "default_value": 8.0,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "VERIFICATION_REQUEST_TIMEOUT_SECONDS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking_decision.ipc_tool_timeout_seconds",
+        "effective_value": 1.5,
+        "default_value": 1.5,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PHASE2D_TRACKING_DECISION_IPC_TOOL_TIMEOUT_SECONDS",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "output_token_limits": [
+      {
+        "key": "tracking.max_output_tokens",
+        "effective_value": 384,
+        "default_value": 384,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_AGENT_MAX_OUTPUT_TOKENS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.max_output_tokens",
+        "effective_value": 448,
+        "default_value": 448,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_AGENT_MAX_OUTPUT_TOKENS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "reasoning.max_output_tokens",
+        "effective_value": 512,
+        "default_value": 512,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "REASONING_AGENT_MAX_OUTPUT_TOKENS",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "retry_policies": [
+      {
+        "key": "observation.retry_limit",
+        "effective_value": 1,
+        "default_value": 1,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "DASHBOARD_AGENT_LLM_RETRY_LIMIT",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.retry_backoff_seconds",
+        "effective_value": 0.1,
+        "default_value": 0.1,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "DASHBOARD_AGENT_LLM_RETRY_BACKOFF_SECONDS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "reasoning.retry_limit",
+        "effective_value": 1,
+        "default_value": 1,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "DASHBOARD_AGENT_LLM_RETRY_LIMIT",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "reasoning.retry_backoff_seconds",
+        "effective_value": 0.1,
+        "default_value": 0.1,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "DASHBOARD_AGENT_LLM_RETRY_BACKOFF_SECONDS",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "ipc_and_batch_limits": [
+      {
+        "key": "tracking_decision.ipc_enabled_main_gate",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PHASE2D_TRACKING_DECISION_IPC_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking_decision.ipc_interval_seconds",
+        "effective_value": 0.5,
+        "default_value": 0.5,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PHASE2D_TRACKING_DECISION_IPC_INTERVAL_SECONDS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking_decision.ipc_max_requests_per_cycle",
+        "effective_value": 32,
+        "default_value": 32,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PHASE2D_TRACKING_DECISION_IPC_MAX_REQUESTS_PER_CYCLE",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking_decision.ipc_max_results_per_poll",
+        "effective_value": 8,
+        "default_value": 8,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PHASE2D_TRACKING_DECISION_IPC_MAX_RESULTS_PER_POLL",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "queue_and_concurrency_limits": [
+      {
+        "key": "verification.queue_capacity",
+        "effective_value": 32,
+        "default_value": 32,
+        "precedence": "constant in main.py"
+      },
+      {
+        "key": "verification.max_concurrency",
+        "effective_value": 2,
+        "default_value": 2,
+        "precedence": "constant in main.py"
+      },
+      {
+        "key": "verification.results_capacity",
+        "effective_value": 512,
+        "default_value": 512,
+        "precedence": "constant in main.py"
+      },
+      {
+        "key": "scheduler.max_concurrent_investigations",
+        "effective_value": 1,
+        "default_value": 1,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_MAX_CONCURRENT_INVESTIGATIONS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "scheduler.queue_capacity",
+        "effective_value": 64,
+        "default_value": 64,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_QUEUE_CAPACITY",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "scheduler.queue_ttl_seconds",
+        "effective_value": 8.0,
+        "default_value": 8.0,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_QUEUE_TTL_SECONDS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "scheduler.max_nonterminal_investigations",
+        "effective_value": 256,
+        "default_value": 256,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_MAX_NONTERMINAL_INVESTIGATIONS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "scheduler.max_follow_up_pending",
+        "effective_value": 128,
+        "default_value": 128,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_MAX_FOLLOW_UP_PENDING",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "feature_flags": [
+      {
+        "key": "tracking.experimental_scheduler_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.identity_registry_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "IDENTITY_REGISTRY_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.identity_reassociation_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PHASE2D_IDENTITY_REASSOCIATION_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.stable_identity_visualization_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PHASE2E_STABLE_IDENTITY_VISUALIZATION_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.model_depth_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_MODEL_DEPTH_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.identity_claim_verification_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_IDENTITY_CLAIM_VERIFICATION_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.identity_evidence_enabled_tracking",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_IDENTITY_EVIDENCE_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.identity_evidence_enabled_observation",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_IDENTITY_EVIDENCE_ENABLED",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "skill_activation": [
+      {
+        "key": "tracking.skill_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_SKILL_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.response_contract_skill_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_RESPONSE_CONTRACT_SKILL_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.text_skill_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_TEXT_SKILL_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.visual_response_contract_skill_enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_ENABLED",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "provider_budget": [
+      {
+        "key": "provider_budget.enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PROVIDER_CALL_BUDGET_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "provider_budget.total_limit",
+        "effective_value": 0,
+        "default_value": 0,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PROVIDER_CALL_BUDGET_TOTAL_LIMIT",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "provider_budget.per_role_limits",
+        "effective_value": {
+          "tracking_vlm": 0,
+          "observation_text": 0,
+          "reasoning_text": 0,
+          "observation_visual": 0
+        },
+        "default_value": {
+          "tracking_vlm": 0,
+          "observation_text": 0,
+          "reasoning_text": 0,
+          "observation_visual": 0
+        },
+        "precedence": "role env vars with non-negative integer fallback to 0"
+      },
+      {
+        "key": "provider_budget.state_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/provider_call_budget_state.json",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/provider_call_budget_state.json",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PROVIDER_CALL_BUDGET_STATE_PATH",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "provider_budget.lock_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/provider_call_budget_state.lock",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/provider_call_budget_state.lock",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PROVIDER_CALL_BUDGET_LOCK_PATH",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "provider_budget.log_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/provider_call_budget_events.jsonl",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/provider_call_budget_events.jsonl",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "PROVIDER_CALL_BUDGET_LOG_PATH",
+          "present": false,
+          "value": null
+        }
+      }
+    ],
+    "artifact_paths": [
+      {
+        "key": "tracking.identity_snapshot_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/latest_tracking_identity_snapshot.json",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/latest_tracking_identity_snapshot.json",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_IDENTITY_SNAPSHOT_PATH",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.identity_evidence_root_dir",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/tracking_evidence",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/tracking_evidence",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_IDENTITY_EVIDENCE_ROOT_DIR",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "tracking.vlm_diagnostics_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/diagnostics/tracking_vlm_attempt_diagnostics.jsonl",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/diagnostics/tracking_vlm_attempt_diagnostics.jsonl",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_VLM_ATTEMPT_DIAGNOSTICS_PATH",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.text_skill_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/agents/observation/skill/response_contract.md",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/agents/observation/skill/response_contract.md",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_TEXT_SKILL_PATH",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.visual_skill_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/skills/independent-track-verification/runtime.md",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/skills/independent-track-verification/runtime.md",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_VISUAL_SKILL_PATH",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "observation.visual_response_contract_skill_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/agents/observation/skill/response_contract.md",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/agents/observation/skill/response_contract.md",
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_PATH",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "dashboard.latest_tracking_frame_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/latest_tracking_frame.json",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/latest_tracking_frame.json",
+        "precedence": "module constant"
+      },
+      {
+        "key": "dashboard.latest_radar_state_path",
+        "effective_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/latest_radar_state.json",
+        "default_value": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/captures/latest_radar_state.json",
+        "precedence": "module constant"
+      }
+    ],
+    "experimental_scheduler": [
+      {
+        "key": "scheduler.enabled",
+        "effective_value": false,
+        "default_value": false,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "scheduler.max_concurrent_investigations",
+        "effective_value": 1,
+        "default_value": 1,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_MAX_CONCURRENT_INVESTIGATIONS",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "scheduler.queue_capacity",
+        "effective_value": 64,
+        "default_value": 64,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_QUEUE_CAPACITY",
+          "present": false,
+          "value": null
+        }
+      },
+      {
+        "key": "scheduler.queue_ttl_seconds",
+        "effective_value": 8.0,
+        "default_value": 8.0,
+        "precedence": "env var > module default",
+        "source": {
+          "env_var": "TRACKING_EXPERIMENTAL_QUEUE_TTL_SECONDS",
+          "present": false,
+          "value": null
+        }
+      }
+    ]
+  }
+}

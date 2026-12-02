@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 import torch
 
-from agents.tracking.model_depth_runtime import (
+from camera_tracker.perception.model_depth_runtime import (
     ModelDepthFrameMeasurement,
     ModelDepthRuntime,
     extract_depth_map_array,

@@ -7,14 +7,14 @@ from unittest.mock import patch
 
 import numpy as np
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.coordinator import AgentCoordinator
-from agents.dashboard import tracking_loop
-from agents.dashboard.state import SharedDashboardState
-from agents.observation.tools import track_evidence_history as track_evidence_history_tools
-from agents.tracking.evidence_packaging import TrackingEvidencePackager
-from agents.tracking.evidence_store import TrackingEvidenceStore
-from agents.tracking.model_depth_runtime import ModelDepthFrameMeasurement
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
+from camera_tracker.dashboard import tracking_loop
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.agents.observation.tools import track_evidence_history as track_evidence_history_tools
+from camera_tracker.core.evidence.evidence_packaging import TrackingEvidencePackager
+from camera_tracker.core.evidence.evidence_store import TrackingEvidenceStore
+from camera_tracker.perception.model_depth_runtime import ModelDepthFrameMeasurement
 
 
 class TestHistoricalModelDepthEvidence(unittest.TestCase):

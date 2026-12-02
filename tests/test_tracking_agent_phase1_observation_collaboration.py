@@ -6,8 +6,8 @@ import os
 import tempfile
 import unittest
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from tools import tracking_agent_phase1_validation as phase1
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from scripts import tracking_agent_phase1_validation as phase1
 
 
 class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
@@ -3619,7 +3619,7 @@ class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
                 ],
             }
 
-        with patch("tools.tracking_agent_phase1_validation._invoke_tracking_reconsideration_live", _mock_live_reconsideration):
+        with patch("scripts.tracking_agent_phase1_validation._invoke_tracking_reconsideration_live", _mock_live_reconsideration):
             result = asyncio.run(
                 phase1._run_observation_collaboration_diagnostic(
                     detections=[detection],
@@ -3740,7 +3740,7 @@ class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
 
         from unittest.mock import patch
 
-        with patch("tools.tracking_agent_phase1_validation._invoke_tracking_reconsideration_live", _never_called_tracking_live):
+        with patch("scripts.tracking_agent_phase1_validation._invoke_tracking_reconsideration_live", _never_called_tracking_live):
             result = asyncio.run(
                 phase1._run_observation_collaboration_diagnostic(
                     detections=[detection],
@@ -4051,7 +4051,7 @@ class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
         from unittest.mock import patch
 
         exhausted_state = {
-            "state_path": "captures/provider_call_budget_state.json",
+            "state_path": "data/captures/provider_call_budget_state.json",
             "available": True,
             "error": None,
             "limits": {
@@ -4070,7 +4070,7 @@ class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
             },
         }
 
-        with patch("tools.tracking_agent_phase1_validation._read_persisted_provider_budget_state", return_value=exhausted_state):
+        with patch("scripts.tracking_agent_phase1_validation._read_persisted_provider_budget_state", return_value=exhausted_state):
             preflight = phase1._compute_persisted_budget_preflight(
                 detection_count=2,
                 observation_verification_mode=phase1.OBSERVATION_VERIFICATION_MODE_LIVE,
@@ -4086,7 +4086,7 @@ class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
         self.assertEqual(preflight["shortfall"]["total"], 6)
 
         sufficient_state = {
-            "state_path": "captures/provider_call_budget_state.json",
+            "state_path": "data/captures/provider_call_budget_state.json",
             "available": True,
             "error": None,
             "limits": {
@@ -4105,7 +4105,7 @@ class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
             },
         }
 
-        with patch("tools.tracking_agent_phase1_validation._read_persisted_provider_budget_state", return_value=sufficient_state):
+        with patch("scripts.tracking_agent_phase1_validation._read_persisted_provider_budget_state", return_value=sufficient_state):
             preflight_ok = phase1._compute_persisted_budget_preflight(
                 detection_count=2,
                 observation_verification_mode=phase1.OBSERVATION_VERIFICATION_MODE_LIVE,
@@ -4311,7 +4311,10 @@ class TestTrackingAgentPhase1ObservationCollaboration(unittest.TestCase):
                 )
 
             with patch.dict(os.environ, env, clear=False):
-                with patch("agents.provider_call_budget.Path.read_text", side_effect=OSError("permission denied")):
+                with patch(
+                    "camera_tracker.core.providers.provider_call_budget.Path.read_text",
+                    side_effect=OSError("permission denied"),
+                ):
                     unreadable = phase1._compute_persisted_budget_preflight(
                         detection_count=2,
                         observation_verification_mode=phase1.OBSERVATION_VERIFICATION_MODE_LIVE,

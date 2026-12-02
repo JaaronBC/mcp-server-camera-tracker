@@ -11,16 +11,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import main
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.dashboard.state import SharedDashboardState
-from agents.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
-from agents.dashboard import tracking_loop as dashboard_tracking_loop
-from agents.dashboard.tracking_loop import _build_prediction_detection_advisories
-from agents.observation.tools import track_evidence_history as observation_track_evidence_history_tools
-from agents.orchestration.runtime import flow as runtime_flow
-from agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
-from agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
-from agents.tracking.identity_registry import PersistentIdentityRegistry
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.dashboard.state import SharedDashboardState
+from camera_tracker.dashboard.identity_reassociation_consumer import IdentityReassociationIntentConsumer
+from camera_tracker.dashboard import tracking_loop as dashboard_tracking_loop
+from camera_tracker.dashboard.tracking_loop import _build_prediction_detection_advisories
+from camera_tracker.agents.observation.tools import track_evidence_history as observation_track_evidence_history_tools
+from camera_tracker.agents.orchestration.runtime import flow as runtime_flow
+from camera_tracker.agents.orchestration.runtime.identity_reassociation_intents import IdentityReassociationIntentPublisher
+from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
+from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
 
 
 def _decision(
@@ -412,7 +412,7 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
             }
 
             with patch(
-                "agents.dashboard.tracking_loop.LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH",
+                "camera_tracker.dashboard.tracking_loop.LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH",
                 advisory_store_path,
             ):
                 _build_prediction_detection_advisories(
@@ -851,7 +851,7 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
             }
 
             with patch(
-                "agents.dashboard.tracking_loop.LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH",
+                "camera_tracker.dashboard.tracking_loop.LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH",
                 advisory_store_path,
             ):
                 _build_prediction_detection_advisories(

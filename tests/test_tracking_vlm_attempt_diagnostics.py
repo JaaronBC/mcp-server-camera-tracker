@@ -9,9 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agents.contracts import BoundingBox, DetectionCandidate
-from agents.provider_call_budget import ProviderCallReservation
-from agents.tracking.agent_tracking import LLMVisualTrackingAgent
+from camera_tracker.core.providers import llm_execution
+from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
+from camera_tracker.core.providers.provider_call_budget import ProviderCallReservation
+from camera_tracker.agents.tracking import agent_tracking as tracking_module
+from camera_tracker.agents.tracking.agent_tracking import LLMVisualTrackingAgent
+
+tracking_module.provider_call_budget = llm_execution.provider_call_budget
 
 
 class _FakeCompletions:
@@ -129,13 +133,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
             }
             with patch.dict(os.environ, env, clear=False), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-response-format"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-response-format",
             ):
                 result = asyncio.run(
@@ -163,13 +167,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
             }
             with patch.dict(os.environ, env, clear=False), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-compact-empty"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-compact-empty",
             ):
                 result = asyncio.run(
@@ -219,13 +223,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
             }
             with patch.dict(os.environ, env, clear=False), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-success"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-success",
             ):
                 result = asyncio.run(
@@ -324,13 +328,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-timeout"),
             ) as reserve_mock, patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ) as finalize_mock, patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-timeout",
             ):
                 result = asyncio.run(
@@ -390,13 +394,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-follow-up-metadata"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-follow-up-metadata",
             ):
                 result = asyncio.run(
@@ -463,13 +467,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-parse-fail"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-parse-fail",
             ):
                 result = asyncio.run(
@@ -505,13 +509,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-truncated"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-truncated",
             ):
                 result = asyncio.run(
@@ -543,13 +547,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-runtime-error"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-runtime-error",
             ):
                 result = asyncio.run(
@@ -604,13 +608,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-invalid-decision"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-invalid-decision",
             ):
                 result = asyncio.run(
@@ -655,13 +659,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-runtime-telemetry"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-runtime-telemetry",
             ):
                 result = asyncio.run(
@@ -725,13 +729,13 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
                 },
                 clear=False,
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
                 return_value=_reservation("attempt-rejection-semantics"),
             ), patch(
-                "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+                "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
                 return_value=None,
             ), patch(
-                "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+                "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
                 return_value="tracking-llm-correlation-rejection-semantics",
             ):
                 result = asyncio.run(
@@ -784,16 +788,16 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
             },
             clear=False,
         ), patch(
-            "agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
+            "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.reserve_or_raise",
             return_value=_reservation("attempt-diagnostics-failure"),
         ), patch(
-            "agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
+            "camera_tracker.agents.tracking.agent_tracking.provider_call_budget.finalize_provider_call_attempt",
             return_value=None,
         ), patch(
-            "agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
+            "camera_tracker.agents.tracking.agent_tracking.latency_instrumentation.new_correlation_id",
             return_value="tracking-llm-correlation-diagnostics-failure",
         ), patch(
-            "agents.tracking.agent_tracking._append_tracking_vlm_attempt_diagnostic_record",
+            "camera_tracker.core.observability.tracking_vlm_diagnostics.append_tracking_vlm_attempt_diagnostic_record",
             side_effect=OSError("disk full"),
         ):
             result = asyncio.run(
