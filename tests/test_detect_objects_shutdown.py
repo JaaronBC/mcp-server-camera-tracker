@@ -64,7 +64,7 @@ class TestDetectObjectsShutdownHandling(unittest.TestCase):
             patch("agents.orchestration.tools.detect_objects.socket.socket", return_value=fake_socket),
             patch(
                 "agents.orchestration.tools.detect_objects.dashboard_process_status",
-                return_value={"running": False},
+                return_value={"running": False, "return_code": 1},
             ),
         ):
             payload = json.loads(detect_objects(["127.0.0.1", 5005]))
@@ -72,6 +72,7 @@ class TestDetectObjectsShutdownHandling(unittest.TestCase):
         self.assertEqual(payload["status"], "dashboard_stopped")
         self.assertEqual(payload["error"], "dashboard_not_running")
         self.assertFalse(payload["dashboard_running"])
+        self.assertEqual(payload["dashboard_return_code"], 1)
 
     def test_detect_objects_returns_frame_timeout_when_dashboard_running(self) -> None:
         fake_socket = _FakeSocket(timeout_error=True)
@@ -98,6 +99,8 @@ class TestDetectObjectsShutdownHandling(unittest.TestCase):
                     "status": "dashboard_stopped",
                     "error": "dashboard_not_running",
                     "dashboard_running": False,
+                    "dashboard_return_code": -1073741819,
+                    "dashboard_stderr_tail": "RuntimeError: dashboard failed",
                 }
             )
         )
@@ -111,7 +114,14 @@ class TestDetectObjectsShutdownHandling(unittest.TestCase):
             )
         )
 
-        self.assertEqual(messages, ["Movement analysis stopped: dashboard not running."])
+        self.assertEqual(
+            messages,
+            [
+                "Movement analysis stopped: dashboard not running "
+                "(process exit code: -1073741819).\n"
+                "Dashboard stderr:\nRuntimeError: dashboard failed"
+            ],
+        )
 
     def test_run_tracking_cycle_emits_timeout_message_for_frame_timeout(self) -> None:
         messages: list[str] = []
