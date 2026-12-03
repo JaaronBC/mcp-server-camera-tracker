@@ -488,12 +488,12 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
                 udp_socket=None,
                 stable_identity_visualization_enabled=False,
                 display_identity_by_track={},
-                drone_labels_by_track={"12": "DJI Mini 4 Pro"},
+                drone_labels_by_track={"12": "DJI Mini 4 Pro (L 298 mm)"},
             )
 
         self.assertEqual(fake_result.plot_calls[0].get("labels"), False)
         drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
-        self.assertIn("person id:12 DJI Mini 4 Pro 0.90", drawn_texts)
+        self.assertIn("person id:12 DJI Mini 4 Pro (L 298 mm) 0.90", drawn_texts)
 
     def test_stable_overlay_formats_provisional_confirmed_and_fallback_labels(self) -> None:
         frame = np.zeros((120, 160, 3), dtype=np.uint8)

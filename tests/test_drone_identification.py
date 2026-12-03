@@ -6,17 +6,29 @@ import unittest
 from types import SimpleNamespace
 
 import numpy as np
+import torch
 
-from agents.drone_identification import AsyncDroneIdentificationRuntime
+from agents.drone_identification import (
+    AsyncDroneIdentificationRuntime,
+    DroneIdentifier,
+    _DRONE_CANDIDATES,
+    _format_drone_label,
+)
+from agents.drone_specifications import DRONE_SPECS, get_drone_specs
 
 
 class _FakeIdentifier:
     def __init__(self) -> None:
         self.crops: list[np.ndarray] = []
 
-    def identify(self, image_crop: np.ndarray) -> list[dict[str, object]]:
+    def identify(self, image_crop: np.ndarray) -> dict[str, object]:
         self.crops.append(image_crop)
-        return [{"drone_label": "DJI Mini 4 Pro", "score": 0.8}]
+        return {
+            "manufacturer": "DJI",
+            "model_id": "dji_mini_4_pro",
+            "identification_level": "exact_model",
+            "confidence": 0.8,
+        }
 
 
 class _BlockingIdentifier(_FakeIdentifier):
@@ -25,11 +37,99 @@ class _BlockingIdentifier(_FakeIdentifier):
         self.started = Event()
         self.release = Event()
 
-    def identify(self, image_crop: np.ndarray) -> list[dict[str, object]]:
+    def identify(self, image_crop: np.ndarray) -> dict[str, object]:
         self.crops.append(image_crop)
         self.started.set()
         self.release.wait(timeout=2.0)
-        return [{"drone_label": "DJI Mini 4 Pro", "score": 0.8}]
+        return {
+            "manufacturer": "DJI",
+            "model_id": "dji_mini_4_pro",
+            "identification_level": "exact_model",
+            "confidence": 0.8,
+        }
+
+
+class _FakeClipModel:
+    def __init__(self, feature: int) -> None:
+        self.feature = feature
+        self.logit_scale = torch.tensor(4.6)
+
+    def encode_image(self, image_tensor: torch.Tensor) -> torch.Tensor:
+        features = torch.zeros((image_tensor.shape[0], len(_DRONE_CANDIDATES)))
+        features[0, self.feature] = 10.0
+        return features
+
+
+class TestDroneIdentifier(unittest.TestCase):
+    def test_identification_returns_standard_model_id_fields(self) -> None:
+        identifier = DroneIdentifier.__new__(DroneIdentifier)
+        identifier.device = "cpu"
+        identifier.model = _FakeClipModel(2)
+        identifier.preprocess = lambda image: torch.zeros(
+            (3, image.height, image.width)
+        )
+        identifier.text_features = torch.eye(len(_DRONE_CANDIDATES))
+        identifier.drone_candidates = _DRONE_CANDIDATES
+
+        result = identifier.identify(np.zeros((8, 8, 3), dtype=np.uint8))
+
+        self.assertEqual(result["manufacturer"], "DJI")
+        self.assertEqual(result["model_id"], "dji_mavic_3")
+        self.assertEqual(result["identification_level"], "exact_model")
+        self.assertGreater(result["confidence"], 0.99)
+
+    def test_unknown_candidate_has_no_model_id(self) -> None:
+        identifier = DroneIdentifier.__new__(DroneIdentifier)
+        identifier.device = "cpu"
+        identifier.model = _FakeClipModel(len(_DRONE_CANDIDATES) - 1)
+        identifier.preprocess = lambda image: torch.zeros(
+            (3, image.height, image.width)
+        )
+        identifier.text_features = torch.eye(len(_DRONE_CANDIDATES))
+        identifier.drone_candidates = _DRONE_CANDIDATES
+
+        result = identifier.identify(np.zeros((8, 8, 3), dtype=np.uint8))
+
+        self.assertIsNone(result["manufacturer"])
+        self.assertIsNone(result["model_id"])
+        self.assertEqual(result["identification_level"], "unknown")
+
+
+class TestDroneSpecificationLookup(unittest.TestCase):
+    def test_specs_are_retrieved_by_model_id(self) -> None:
+        self.assertEqual(
+            get_drone_specs("dji_mavic_3"),
+            {
+                "length_mm": 347.5,
+                "width_mm": 283,
+                "height_mm": 107.7,
+                "flying_configuration": True,
+                "source": "official_manufacturer_specs",
+                "source_url": "https://www.dji.com/support/product/mavic-3",
+            },
+        )
+
+    def test_unknown_model_id_has_no_specification_record(self) -> None:
+        self.assertIsNone(get_drone_specs("unlisted_model"))
+
+    def test_every_identification_candidate_has_dimensions(self) -> None:
+        model_ids = {
+            candidate.model_id
+            for candidate in _DRONE_CANDIDATES
+            if candidate.model_id is not None
+        }
+        self.assertEqual(model_ids, set(DRONE_SPECS))
+        self.assertTrue(all(specs["length_mm"] > 0 for specs in DRONE_SPECS.values()))
+
+    def test_drone_label_includes_length_and_marks_folded_dimensions(self) -> None:
+        self.assertEqual(
+            _format_drone_label("DJI Mini 4 Pro", "dji_mini_4_pro", "exact_model"),
+            "DJI Mini 4 Pro (L 298 mm)",
+        )
+        self.assertEqual(
+            _format_drone_label("Parrot Anafi", "parrot_anafi", "model_family"),
+            "Parrot Anafi (L 244 mm folded; base-model dimensions)",
+        )
 
 
 class TestAsyncDroneIdentificationRuntime(unittest.TestCase):
@@ -56,7 +156,19 @@ class TestAsyncDroneIdentificationRuntime(unittest.TestCase):
 
             runtime.submit_new_tracks(frame, [detection])
 
-            self.assertEqual(labels, {"12": "DJI Mini 4 Pro"})
+            self.assertEqual(labels, {"12": "DJI Mini 4 Pro (L 298 mm)"})
+            self.assertEqual(
+                runtime.results_snapshot(),
+                {
+                    "12": {
+                        "track_id": "12",
+                        "manufacturer": "DJI",
+                        "model_id": "dji_mini_4_pro",
+                        "identification_level": "exact_model",
+                        "confidence": 0.8,
+                    }
+                },
+            )
             self.assertEqual(len(identifier.crops), 1)
             np.testing.assert_array_equal(identifier.crops[0], frame[3:8, 2:7])
         finally:
@@ -95,10 +207,13 @@ class TestAsyncDroneIdentificationRuntime(unittest.TestCase):
             while time.monotonic() < deadline and "13" not in runtime.labels_snapshot():
                 time.sleep(0.005)
 
-            self.assertEqual(runtime.labels_snapshot(), {
-                "12": "DJI Mini 4 Pro",
-                "13": "DJI Mini 4 Pro",
-            })
+            self.assertEqual(
+                runtime.labels_snapshot(),
+                {
+                    "12": "DJI Mini 4 Pro (L 298 mm)",
+                    "13": "DJI Mini 4 Pro (L 298 mm)",
+                },
+            )
             self.assertEqual(len(identifier.crops), 2)
         finally:
             identifier.release.set()
