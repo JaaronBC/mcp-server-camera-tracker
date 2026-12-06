@@ -127,7 +127,7 @@ class TestLlmOutputLimits(unittest.TestCase):
     def test_reasoning_invoke_raises_for_truncated_output(self) -> None:
         fake_client = _FakeClient(_make_response(content='{"summary":"x"}', finish_reason="length"))
 
-        with patch("camera_tracker.agents.reasoning.agent_reasoning._create_openai_client", return_value=fake_client):
+        with patch("camera_tracker.agents.reasoning.agent_reasoning.llm_call.create_openai_client", return_value=fake_client):
             with patch("camera_tracker.agents.reasoning.agent_reasoning.provider_call_budget.reserve_or_raise", return_value=object()):
                 with patch("camera_tracker.agents.reasoning.agent_reasoning.provider_call_budget.finalize_provider_call_attempt"):
                     with self.assertRaisesRegex(RuntimeError, "llm_output_truncated"):

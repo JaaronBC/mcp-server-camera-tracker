@@ -73,16 +73,11 @@ def _resolve_radar_state_max_age_seconds() -> float:
     return max_age
 
 
-def _normalize_track_coordinate_metadata(snapshot: dict[str, Any]) -> dict[str, Any]:
-    # Delegates coordinate metadata normalization to observation agent module.
-    return observation_agent_module.normalize_track_coordinate_metadata(snapshot)
-
-
 def _build_observation_llm_input(
     track_id: str,
     created_at: float,
     radar_state: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[str], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[Any], list[str], list[dict[str, Any]]]:
     # Delegates observation input construction to observation agent module.
     return observation_agent_module.build_observation_llm_input(
         track_id,
@@ -97,7 +92,6 @@ def _extract_latest_track_snapshot(
     radar_state: dict[str, Any] | None,
     track_id: str,
 ) -> dict[str, Any]:
-    # Delegates latest track extraction to observation agent module.
     return observation_agent_module.extract_latest_track_snapshot(radar_state, track_id)
 
 
@@ -105,12 +99,10 @@ def _extract_tracking_agent_context(
     radar_state: dict[str, Any] | None,
     track_id: str,
 ) -> dict[str, Any]:
-    # Delegates tracking agent context extraction to observation agent module.
     return observation_agent_module.extract_tracking_agent_context(radar_state, track_id)
 
 
 def _extract_coordinate_context(radar_state: dict[str, Any] | None) -> dict[str, Any]:
-    # Delegates coordinate context extraction to observation agent module.
     return observation_agent_module.extract_coordinate_context(radar_state)
 
 
@@ -226,6 +218,35 @@ def _fallback_reasoning_assessment(
     )
     request_more = bool(summary.get("needs_more_observations", False))
     return deterministic, request_more
+
+
+def _serialize_history_records(history_records: list[Any]) -> list[dict[str, Any]]:
+    return [record.to_dict() for record in history_records]
+
+
+def _build_observation_summary_with_meta(
+    track_id: str,
+    *,
+    created_at: float,
+    radar_state: dict[str, Any] | None,
+) -> tuple[dict[str, Any], list[Any], list[str], dict[str, Any], dict[str, Any] | None, dict[str, Any]]:
+    base_summary, history_records, supporting_ids, llm_inputs = _build_observation_llm_input(
+        track_id,
+        created_at=created_at,
+        radar_state=radar_state,
+    )
+    observation_payload, observation_meta = _call_observation_agent_with_retry(llm_inputs[0])
+    if observation_payload is None:
+        summary = _fallback_observation_summary(base_summary)
+    else:
+        summary = _validate_observation_llm_payload(
+            observation_payload,
+            fallback_summary=base_summary,
+            valid_observation_ids=set(supporting_ids),
+        )
+
+    _attach_llm_meta(summary, observation_payload, observation_meta)
+    return summary, history_records, supporting_ids, base_summary, observation_payload, observation_meta
 
 
 def _reset_reasoning_state() -> None:
@@ -431,22 +452,13 @@ def simulate_observation_summary(track_id: str) -> dict[str, Any]:
     radar_state = prepared["radar_state"]
     ingested_count = prepared["ingested_count"]
     now = prepared["now"]
-    base_summary, history_records, supporting_ids, llm_inputs = _build_observation_llm_input(
-        track_id,
-        created_at=now,
-        radar_state=radar_state,
-    )
-    observation_payload, observation_meta = _call_observation_agent_with_retry(llm_inputs[0])
-    if observation_payload is None:
-        summary = _fallback_observation_summary(base_summary)
-    else:
-        summary = _validate_observation_llm_payload(
-            observation_payload,
-            fallback_summary=base_summary,
-            valid_observation_ids=set(supporting_ids),
+    summary, history_records, _supporting_ids, _base_summary, _observation_payload, observation_meta = (
+        _build_observation_summary_with_meta(
+            track_id,
+            created_at=now,
+            radar_state=radar_state,
         )
-
-    _attach_llm_meta(summary, observation_payload, observation_meta)
+    )
 
     return {
         "available": True,
@@ -456,7 +468,7 @@ def simulate_observation_summary(track_id: str) -> dict[str, Any]:
         "agents": {
             "observation": observation_meta,
         },
-        "history_records": [record.to_dict() for record in history_records],
+        "history_records": _serialize_history_records(history_records),
     }
 
 
@@ -482,7 +494,14 @@ def simulate_reasoning_assessment(
         ingested_count = prepared["ingested_count"]
         now = prepared["now"]
         evidence_preparation_started = time.perf_counter()
-        base_summary, history_records, supporting_ids, llm_inputs = _build_observation_llm_input(
+        (
+            summary,
+            history_records,
+            supporting_ids,
+            _base_summary,
+            _observation_payload,
+            observation_meta,
+        ) = _build_observation_summary_with_meta(
             track_id,
             created_at=now,
             radar_state=radar_state,
@@ -496,25 +515,13 @@ def simulate_reasoning_assessment(
             history_record_count=len(history_records),
         )
 
-        observation_payload, observation_meta = _call_observation_agent_with_retry(llm_inputs[0])
-        if observation_payload is None:
-            summary = _fallback_observation_summary(base_summary)
-        else:
-            summary = _validate_observation_llm_payload(
-                observation_payload,
-                fallback_summary=base_summary,
-                valid_observation_ids=set(supporting_ids),
-            )
-
-        _attach_llm_meta(summary, observation_payload, observation_meta)
-
         handoff_validation = _default_handoff_validation()
         try:
             reasoning_input, handoff_validation = _build_reasoning_handoff_payload(
                 track_id=track_id,
                 created_at=now,
                 summary=summary,
-                history_records=[record.to_dict() for record in history_records],
+                history_records=_serialize_history_records(history_records),
             )
             reasoning_payload, reasoning_meta = _call_reasoning_agent_with_retry(reasoning_input)
         except ValueError as error:

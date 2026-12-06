@@ -528,3 +528,73 @@ Before moving to the next subsystem, inspect the destination modules created or 
 If they still contain obvious duplication, oversized multi-responsibility functions, unnecessary compatibility logic, or excessive shared-state coupling, continue simplifying them.
 
 Preserve behavior, external validation, contracts, and runtime safeguards throughout this process.
+
+## Code Reduction Mode
+
+When performing a code reduction pass, prioritize reducing the total amount of production code and unnecessary implementation complexity.
+
+### Restrictions
+
+- Do not create new files unless explicitly justified.
+- Do not relocate existing implementations.
+- Do not extract single-use helper functions merely to shorten their callers.
+- Do not introduce additional classes, wrappers, factories, or compatibility layers without demonstrated necessity.
+- Do not introduce additional parameters or return formats unnecessarily.
+- Do not replace straightforward inline operations with additional layers of indirection.
+- Do not repeatedly validate data whose invariants have already been established.
+
+### Required operations
+
+- Remove verified unused code.
+- Remove redundant validation.
+- Remove unnecessary assignments and conversions.
+- Consolidate duplicated algorithms.
+- Consolidate equivalent conditional branches.
+- Remove obsolete internal compatibility.
+- Remove unnecessary forwarding functions.
+- Simplify existing function signatures.
+- Simplify existing control flow.
+- Reuse existing utilities and validated data representations.
+
+### Acceptance criteria
+
+The combined production LOC across the affected subsystem should decrease during a code reduction pass.
+
+If the implementation grows, identify the exact reason and justify why the additional code is necessary.
+
+Do not report an increase in production LOC as successful code reduction merely because individual functions became shorter.
+
+Do not sacrifice readability, functionality, validation, or runtime safeguards to achieve a lower line count.
+
+If no further safe reduction is possible, report the remaining necessary complexity rather than introducing additional abstractions.
+
+## Subsystem-Level Execution
+
+The default unit of refactoring work is a complete subsystem, not an individual function.
+
+When substantial refactoring is authorized:
+
+- Consider replacing existing implementations rather than exclusively modifying them incrementally.
+- Make coordinated changes across related modules.
+- Migrate internal consumers rather than preserving unnecessary compatibility.
+- Complete implementation, consolidation, removal, and validation before declaring a subsystem complete.
+- Continue directly to the next subsystem without requesting routine approval.
+
+Small changes are acceptable as intermediate implementation steps but are not sufficient completion milestones.
+
+Prefer substantial, cohesive improvements over a long sequence of isolated adjustments.
+
+Do not repeatedly stop to report minor progress while meaningful implementation work remains.
+## Autonomous Task Continuation
+
+When authorized to perform a repository-wide task, continue autonomously until the complete task is finished or a genuine blocker requires user involvement.
+
+Successful patches, passing targeted tests, completed files, and completed subsystems are intermediate checkpoints, not reasons to terminate execution.
+
+Do not request routine permission to continue work that has already been authorized.
+
+After validating a change, immediately proceed to the next remaining task.
+
+Progress reporting must not replace implementation or unnecessarily terminate execution.
+
+If an execution limit is reached, record the remaining work and leave the repository in a validated state.

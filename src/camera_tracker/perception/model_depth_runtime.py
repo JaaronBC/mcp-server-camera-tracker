@@ -24,6 +24,8 @@ class ModelDepthFrameMeasurement:
     finite_ratio: float
     positive_ratio: float
     quality_flags: list[str]
+    requested_device: str | None = None
+    device_fallback_reason: str | None = None
     detection_snapshots: list[dict[str, Any]] = field(default_factory=list)
     historical_depth_samples: list[dict[str, Any]] = field(default_factory=list)
 
@@ -50,6 +52,15 @@ def resolve_model_depth_device(device_preference: str) -> str:
         if normalized == "cpu":
             return "cpu"
     return "mps" if _mps_available() else "cpu"
+
+
+def infer_depth_output_device(depth_output: Any) -> str | None:
+    candidate = depth_output
+    if not isinstance(candidate, torch.Tensor) and hasattr(candidate, "data"):
+        candidate = getattr(candidate, "data")
+    if isinstance(candidate, torch.Tensor):
+        return str(candidate.device.type).lower()
+    return None
 
 
 def extract_depth_map_array(depth_output: Any) -> np.ndarray:
@@ -125,7 +136,9 @@ class ModelDepthRuntime:
         self.max_frame_age_seconds = max(0.01, float(max_frame_age_seconds))
         self.min_finite_ratio = max(0.0, min(1.0, float(min_finite_ratio)))
         self.min_positive_ratio = max(0.0, min(1.0, float(min_positive_ratio)))
-        self.device = resolve_model_depth_device(device_preference)
+        self.requested_device = resolve_model_depth_device(device_preference)
+        self.device = self.requested_device
+        self._provenance = self.model_path.stem or "model-depth"
 
         self._lock = threading.Lock()
         self._executor: ThreadPoolExecutor | None = None
@@ -194,6 +207,9 @@ class ModelDepthRuntime:
             payload = pending.result()
             depth_map = extract_depth_map_array(payload["depth_output"])
             latency_ms = float(payload["latency_ms"])
+            requested_device = str(payload.get("requested_device") or self.requested_device)
+            inference_device = str(payload.get("actual_device") or requested_device)
+            fallback_reason = payload.get("fallback_reason")
 
             finite_ratio = float(np.mean(np.isfinite(depth_map)))
             positive_ratio = float(np.mean(depth_map > 0.0))
@@ -203,6 +219,10 @@ class ModelDepthRuntime:
                 quality_flags.append("model_depth_low_finite_ratio")
             if positive_ratio < self.min_positive_ratio:
                 quality_flags.append("model_depth_low_positive_ratio")
+            if isinstance(fallback_reason, str) and fallback_reason:
+                quality_flags.append("model_depth_device_fallback_cpu")
+            if requested_device != inference_device:
+                quality_flags.append("model_depth_device_mismatch")
 
             measurement = ModelDepthFrameMeasurement(
                 frame_reference=frame_reference,
@@ -210,11 +230,13 @@ class ModelDepthRuntime:
                 produced_at=produced_at,
                 inference_latency_ms=latency_ms,
                 depth_map=depth_map,
-                provenance="yolo26s-depth",
-                device=self.device,
+                provenance=self._provenance,
+                device=inference_device,
                 finite_ratio=finite_ratio,
                 positive_ratio=positive_ratio,
                 quality_flags=quality_flags,
+                requested_device=requested_device,
+                device_fallback_reason=(str(fallback_reason) if isinstance(fallback_reason, str) and fallback_reason else None),
                 detection_snapshots=detection_snapshots,
                 historical_depth_samples=self._extract_historical_depth_samples(
                     depth_map=depth_map,
@@ -223,6 +245,8 @@ class ModelDepthRuntime:
                     source_frame_timestamp=float(frame_timestamp),
                     produced_at=produced_at,
                     inference_latency_ms=latency_ms,
+                    provenance=self._provenance,
+                    inference_device=inference_device,
                 ),
             )
             self._latest_measurements[frame_reference] = measurement
@@ -290,6 +314,8 @@ class ModelDepthRuntime:
         source_frame_timestamp: float,
         produced_at: float,
         inference_latency_ms: float,
+        provenance: str,
+        inference_device: str,
     ) -> list[dict[str, Any]]:
         samples: list[dict[str, Any]] = []
         for snapshot in detection_snapshots:
@@ -329,8 +355,8 @@ class ModelDepthRuntime:
                 "source_frame_timestamp": float(source_frame_timestamp),
                 "produced_at": float(produced_at),
                 "inference_latency_ms": float(inference_latency_ms),
-                "provenance": "yolo26s-depth",
-                "device": self.device,
+                "provenance": provenance,
+                "device": inference_device,
                 "finite_ratio": float(np.mean(np.isfinite(depth_map))),
                 "positive_ratio": float(np.mean(depth_map > 0.0)),
                 "quality_flags": [],
@@ -428,16 +454,35 @@ class ModelDepthRuntime:
                 return {"submitted": False, "reason": "model_depth_throttled"}
 
             frame_copy = frame.copy()
+            requested_device = self.requested_device
 
             def _job() -> dict[str, Any]:
-                _synchronize_device(self.device)
                 started = time.perf_counter()
-                depth_output = self._infer_fn(frame_copy, self.device)
-                _synchronize_device(self.device)
+                fallback_reason: str | None = None
+                active_device = requested_device
+
+                try:
+                    _synchronize_device(requested_device)
+                    depth_output = self._infer_fn(frame_copy, requested_device)
+                except Exception:
+                    if requested_device == "cpu":
+                        raise
+                    fallback_reason = f"{requested_device}_inference_failed"
+                    active_device = "cpu"
+                    _synchronize_device(active_device)
+                    depth_output = self._infer_fn(frame_copy, active_device)
+
+                _synchronize_device(active_device)
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
+                actual_device = infer_depth_output_device(depth_output) or active_device
+                if requested_device != "cpu" and actual_device == "cpu" and fallback_reason is None:
+                    fallback_reason = f"{requested_device}_not_used"
                 return {
                     "depth_output": depth_output,
                     "latency_ms": elapsed_ms,
+                    "requested_device": requested_device,
+                    "actual_device": actual_device,
+                    "fallback_reason": fallback_reason,
                 }
 
             self._pending_future = self._executor.submit(_job)

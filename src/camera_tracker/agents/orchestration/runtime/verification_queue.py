@@ -260,23 +260,15 @@ class VerificationQueueManager:
             self._queued_message_ids.discard(pending_request.message_id or "")
             self._release_request_lease(pending_request.request_id)
             self._store_record(
-                VerificationQueueRecord(
-                    request_id=pending_request.request_id,
-                    source=pending_request.source,
-                    track_id=pending_request.track_id,
-                    evidence_message_id=pending_request.message_id or "",
+                self._build_record(
+                    request=pending_request,
+                    message_id=pending_request.message_id or "",
                     status="cancelled",
                     validation_outcome="not_executed",
-                    submitted_at=pending_request.requested_at,
                     started_at=None,
                     finished_at=time.time(),
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
                     error_code="shutdown_cancelled",
                     error="Request cancelled during shutdown",
-                    run_id=self._run_id,
-                    details={},
                 )
             )
             self._queue.task_done()
@@ -296,6 +288,33 @@ class VerificationQueueManager:
         self._retry_pending_lease_releases(max_passes=1)
         investigation_id = _normalized_optional_string(request.investigation_id)
         investigation_state = _normalized_investigation_state(request.investigation_state)
+        now = time.time()
+        message_id = request.message_id
+        track_id = request.track_id.strip() if isinstance(request.track_id, str) else ""
+
+        def _store_submission_status(
+            *,
+            status: str,
+            accepted: bool,
+            track_id_value: str,
+            message_id_value: str | None,
+            reason: str | None = None,
+        ) -> None:
+            self._store_submission(
+                VerificationSubmissionRecord(
+                    request_id=request.request_id,
+                    source=request.source,
+                    track_id=track_id_value,
+                    message_id=message_id_value,
+                    submitted_at=now,
+                    accepted=accepted,
+                    status=status,
+                    reason=reason,
+                    run_id=self._run_id,
+                    investigation_id=investigation_id,
+                    investigation_state=investigation_state,
+                )
+            )
 
         def _emit_submission(status: str, accepted: bool, reason: str | None = None, message_id: str | None = None) -> None:
             latency_instrumentation.emit_event(
@@ -315,42 +334,46 @@ class VerificationQueueManager:
             )
 
         if self._shutdown:
-            self._store_submission(
-                VerificationSubmissionRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=request.track_id,
-                    message_id=request.message_id,
-                    submitted_at=time.time(),
-                    accepted=False,
-                    status="manager_shutdown",
-                    reason="manager_shutdown",
-                    run_id=self._run_id,
-                    investigation_id=investigation_id,
-                    investigation_state=investigation_state,
-                )
+            _store_submission_status(
+                status="manager_shutdown",
+                accepted=False,
+                track_id_value=track_id,
+                message_id_value=message_id,
+                reason="manager_shutdown",
             )
             _emit_submission("manager_shutdown", False, "manager_shutdown", request.message_id)
             return {"accepted": False, "status": "manager_shutdown", "request_id": request.request_id}
 
-        now = time.time()
-        message_id = request.message_id
-        track_id = request.track_id.strip() if isinstance(request.track_id, str) else ""
-        if not track_id:
-            self._store_submission(
-                VerificationSubmissionRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id="",
-                    message_id=message_id,
-                    submitted_at=now,
-                    accepted=False,
-                    status="invalid_track_id",
-                    reason="invalid_track_id",
-                    run_id=self._run_id,
-                    investigation_id=investigation_id,
-                    investigation_state=investigation_state,
+        def _store_rejected_record(
+            *,
+            status: str,
+            validation_outcome: str,
+            error_code: str,
+            error: str,
+            details: dict[str, Any] | None = None,
+            evidence_message_id: str | None = None,
+        ) -> None:
+            self._store_record(
+                self._build_record(
+                    request=request,
+                    message_id=evidence_message_id or "",
+                    status=status,
+                    validation_outcome=validation_outcome,
+                    started_at=None,
+                    finished_at=now,
+                    error_code=error_code,
+                    error=error,
+                    details=details,
                 )
+            )
+
+        if not track_id:
+            _store_submission_status(
+                status="invalid_track_id",
+                accepted=False,
+                track_id_value="",
+                message_id_value=message_id,
+                reason="invalid_track_id",
             )
             _emit_submission("invalid_track_id", False, "invalid_track_id", message_id)
             return {"accepted": False, "status": "invalid_track_id", "request_id": request.request_id}
@@ -358,25 +381,11 @@ class VerificationQueueManager:
         if not isinstance(message_id, str) or not message_id.strip():
             resolved = self._resolve_latest_message_id_for_track(track_id)
             if resolved is None:
-                self._store_record(
-                    VerificationQueueRecord(
-                        request_id=request.request_id,
-                        source=request.source,
-                        track_id=track_id,
-                        evidence_message_id="",
-                        status="rejected",
-                        validation_outcome="resolve_failed",
-                        submitted_at=now,
-                        started_at=None,
-                        finished_at=now,
-                        current_applicability="unknown",
-                        stale_for_current_decisions=False,
-                        coordinator_valid=False,
-                        error_code="missing_or_invalid_evidence",
-                        error="Unable to resolve validated evidence message_id for track",
-                        run_id=self._run_id,
-                        details={},
-                    )
+                _store_rejected_record(
+                    status="rejected",
+                    validation_outcome="resolve_failed",
+                    error_code="missing_or_invalid_evidence",
+                    error="Unable to resolve validated evidence message_id for track",
                 )
                 _emit_submission("missing_or_invalid_evidence", False, "missing_or_invalid_evidence", None)
                 return {"accepted": False, "status": "missing_or_invalid_evidence"}
@@ -393,25 +402,13 @@ class VerificationQueueManager:
             return {"accepted": False, "status": "duplicate_inflight", "message_id": message_id}
 
         if self._queue.full():
-            self._store_record(
-                VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    evidence_message_id=message_id,
-                    status="rejected",
-                    validation_outcome="queue_saturated",
-                    submitted_at=now,
-                    started_at=None,
-                    finished_at=now,
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
-                    error_code="queue_saturated",
-                    error="Verification queue capacity reached",
-                    run_id=self._run_id,
-                    details={"queue_capacity": self._queue_capacity},
-                )
+            _store_rejected_record(
+                status="rejected",
+                validation_outcome="queue_saturated",
+                error_code="queue_saturated",
+                error="Verification queue capacity reached",
+                details={"queue_capacity": self._queue_capacity},
+                evidence_message_id=message_id,
             )
             _emit_submission("queue_saturated", False, "queue_saturated", message_id)
             return {"accepted": False, "status": "queue_saturated", "message_id": message_id}
@@ -441,40 +438,20 @@ class VerificationQueueManager:
                     "expires_at": now + self._lease_ttl_seconds,
                 }
             else:
-                self._store_submission(
-                    VerificationSubmissionRecord(
-                        request_id=request.request_id,
-                        source=request.source,
-                        track_id=track_id,
-                        message_id=message_id,
-                        submitted_at=now,
-                        accepted=False,
-                        status=status,
-                        reason=status,
-                        run_id=self._run_id,
-                        investigation_id=investigation_id,
-                        investigation_state=investigation_state,
-                    )
+                _store_submission_status(
+                    status=status,
+                    accepted=False,
+                    track_id_value=track_id,
+                    message_id_value=message_id,
+                    reason=status,
                 )
-                self._store_record(
-                    VerificationQueueRecord(
-                        request_id=request.request_id,
-                        source=request.source,
-                        track_id=track_id,
-                        evidence_message_id=message_id,
-                        status="rejected",
-                        validation_outcome="lease_acquire_failed",
-                        submitted_at=now,
-                        started_at=None,
-                        finished_at=now,
-                        current_applicability="unknown",
-                        stale_for_current_decisions=False,
-                        coordinator_valid=False,
-                        error_code=status,
-                        error="Unable to acquire evidence protection lease",
-                        run_id=self._run_id,
-                        details=self._sanitize_details(lease_result.get("details")),
-                    )
+                _store_rejected_record(
+                    status="rejected",
+                    validation_outcome="lease_acquire_failed",
+                    error_code=status,
+                    error="Unable to acquire evidence protection lease",
+                    details=self._sanitize_details(lease_result.get("details")),
+                    evidence_message_id=message_id,
                 )
                 _emit_submission(status, False, status, message_id)
                 return {"accepted": False, "status": status, "message_id": message_id, "request_id": request.request_id}
@@ -485,40 +462,19 @@ class VerificationQueueManager:
             status = "lease_payload_invalid"
             self._leases_by_request_id.setdefault(request.request_id, {"request_id": request.request_id})
             self._release_request_lease(request.request_id)
-            self._store_submission(
-                VerificationSubmissionRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    message_id=message_id,
-                    submitted_at=now,
-                    accepted=False,
-                    status=status,
-                    reason=status,
-                    run_id=self._run_id,
-                    investigation_id=investigation_id,
-                    investigation_state=investigation_state,
-                )
+            _store_submission_status(
+                status=status,
+                accepted=False,
+                track_id_value=track_id,
+                message_id_value=message_id,
+                reason=status,
             )
-            self._store_record(
-                VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    evidence_message_id=message_id,
-                    status="rejected",
-                    validation_outcome="lease_acquire_failed",
-                    submitted_at=now,
-                    started_at=None,
-                    finished_at=now,
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
-                    error_code=status,
-                    error="Lease acquisition returned invalid payload",
-                    run_id=self._run_id,
-                    details={},
-                )
+            _store_rejected_record(
+                status="rejected",
+                validation_outcome="lease_acquire_failed",
+                error_code=status,
+                error="Lease acquisition returned invalid payload",
+                evidence_message_id=message_id,
             )
             _emit_submission(status, False, status, message_id)
             return {"accepted": False, "status": status, "message_id": message_id, "request_id": request.request_id}
@@ -531,20 +487,12 @@ class VerificationQueueManager:
             self._lease_fallback_status_by_request_id.pop(request.request_id, None)
             self._release_request_lease(request.request_id)
             status = "lease_association_mismatch"
-            self._store_submission(
-                VerificationSubmissionRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    message_id=message_id,
-                    submitted_at=now,
-                    accepted=False,
-                    status=status,
-                    reason=status,
-                    run_id=self._run_id,
-                    investigation_id=investigation_id,
-                    investigation_state=investigation_state,
-                )
+            _store_submission_status(
+                status=status,
+                accepted=False,
+                track_id_value=track_id,
+                message_id_value=message_id,
+                reason=status,
             )
             _emit_submission(status, False, status, message_id)
             return {"accepted": False, "status": status, "message_id": message_id, "request_id": request.request_id}
@@ -569,38 +517,21 @@ class VerificationQueueManager:
             self._queue.put_nowait(queue_request)
         except Exception:
             self._release_request_lease(request.request_id)
-            self._store_submission(
-                VerificationSubmissionRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    message_id=message_id,
-                    submitted_at=now,
-                    accepted=False,
-                    status="queue_enqueue_failed",
-                    reason="queue_enqueue_failed",
-                    run_id=self._run_id,
-                    investigation_id=investigation_id,
-                    investigation_state=investigation_state,
-                )
+            _store_submission_status(
+                status="queue_enqueue_failed",
+                accepted=False,
+                track_id_value=track_id,
+                message_id_value=message_id,
+                reason="queue_enqueue_failed",
             )
             _emit_submission("queue_enqueue_failed", False, "queue_enqueue_failed", message_id)
             return {"accepted": False, "status": "queue_enqueue_failed", "message_id": message_id, "request_id": request.request_id}
         self._queued_message_ids.add(message_id)
-        self._store_submission(
-            VerificationSubmissionRecord(
-                request_id=request.request_id,
-                source=request.source,
-                track_id=track_id,
-                message_id=message_id,
-                submitted_at=now,
-                accepted=True,
-                status="queued",
-                reason=None,
-                run_id=self._run_id,
-                investigation_id=investigation_id,
-                investigation_state=investigation_state,
-            )
+        _store_submission_status(
+            status="queued",
+            accepted=True,
+            track_id_value=track_id,
+            message_id_value=message_id,
         )
         _emit_submission("queued", True, None, message_id)
         return {"accepted": True, "status": "queued", "message_id": message_id, "request_id": request.request_id}
@@ -664,23 +595,15 @@ class VerificationQueueManager:
                 record = await self._execute_request(session, request, started_at)
             except asyncio.CancelledError:
                 finished_at = time.time()
-                record = VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=request.track_id,
-                    evidence_message_id=message_id,
+                record = self._build_record(
+                    request=request,
+                    message_id=message_id,
                     status="cancelled",
                     validation_outcome="cancelled",
-                    submitted_at=request.requested_at,
                     started_at=started_at,
                     finished_at=finished_at,
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
                     error_code="cancelled",
                     error="Verification worker cancelled",
-                    run_id=self._run_id,
-                    details={},
                 )
                 self._store_record(record)
                 self._inflight_message_ids.discard(message_id)
@@ -689,23 +612,15 @@ class VerificationQueueManager:
                 raise
             except Exception as error:
                 finished_at = time.time()
-                record = VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=request.track_id,
-                    evidence_message_id=message_id,
+                record = self._build_record(
+                    request=request,
+                    message_id=message_id,
                     status="failed",
                     validation_outcome="runtime_error",
-                    submitted_at=request.requested_at,
                     started_at=started_at,
                     finished_at=finished_at,
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
                     error_code="runtime_error",
                     error=f"{type(error).__name__}:{error}",
-                    run_id=self._run_id,
-                    details={},
                 )
             processing_duration_ms = round(
                 (latency_instrumentation.now_perf_counter() - processing_started_perf) * 1000.0,
@@ -759,40 +674,19 @@ class VerificationQueueManager:
             if remaining <= 0:
                 if latest_pending_details is not None:
                     latest_pending_details["attempts"] = precheck_attempts
-                    return VerificationQueueRecord(
-                        request_id=request.request_id,
-                        source=request.source,
-                        track_id=track_id,
-                        evidence_message_id=message_id,
-                        status="rejected",
+                    return self._rejected_record(
+                        request,
+                        message_id,
+                        started_at,
+                        "missing_or_expired_evidence",
+                        "Evidence unavailable prior to verification",
                         validation_outcome="evidence_unavailable",
-                        submitted_at=request.requested_at,
-                        started_at=started_at,
-                        finished_at=time.time(),
-                        current_applicability="unknown",
-                        stale_for_current_decisions=False,
-                        coordinator_valid=False,
-                        error_code="missing_or_expired_evidence",
-                        error="Evidence unavailable prior to verification",
-                        run_id=self._run_id,
                         details=latest_pending_details,
                     )
-                return VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    evidence_message_id=message_id,
-                    status="timed_out",
-                    validation_outcome="operator_timeout",
-                    submitted_at=request.requested_at,
-                    started_at=started_at,
-                    finished_at=time.time(),
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
-                    error_code="operator_timeout",
-                    error="Operator request timeout exceeded",
-                    run_id=self._run_id,
+                return self._timed_out_record(
+                    request,
+                    message_id,
+                    started_at,
                     details={"timeout_seconds": self._request_timeout_seconds},
                 )
 
@@ -802,22 +696,13 @@ class VerificationQueueManager:
             )
             evidence_payload = self._extract_payload(evidence_precheck)
             if not isinstance(evidence_payload, dict):
-                return VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    evidence_message_id=message_id,
-                    status="rejected",
+                return self._rejected_record(
+                    request,
+                    message_id,
+                    started_at,
+                    "precheck_response_malformed",
+                    "Malformed precheck response prior to verification",
                     validation_outcome="evidence_unavailable",
-                    submitted_at=request.requested_at,
-                    started_at=started_at,
-                    finished_at=time.time(),
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
-                    error_code="precheck_response_malformed",
-                    error="Malformed precheck response prior to verification",
-                    run_id=self._run_id,
                     details=self._build_precheck_malformed_details(
                         precheck_response=evidence_precheck,
                         extracted_payload=evidence_payload,
@@ -836,22 +721,13 @@ class VerificationQueueManager:
                     details.setdefault(key, value)
 
             if not self._is_pending_visual_evidence(details):
-                return VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    evidence_message_id=message_id,
-                    status="rejected",
+                return self._rejected_record(
+                    request,
+                    message_id,
+                    started_at,
+                    "missing_or_expired_evidence",
+                    "Evidence unavailable prior to verification",
                     validation_outcome="evidence_unavailable",
-                    submitted_at=request.requested_at,
-                    started_at=started_at,
-                    finished_at=time.time(),
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
-                    error_code="missing_or_expired_evidence",
-                    error="Evidence unavailable prior to verification",
-                    run_id=self._run_id,
                     details=details,
                 )
 
@@ -860,44 +736,25 @@ class VerificationQueueManager:
             sleep_seconds = min(0.05, max(0.0, precheck_deadline - time.time()))
             if sleep_seconds <= 0:
                 details["attempts"] = precheck_attempts
-                return VerificationQueueRecord(
-                    request_id=request.request_id,
-                    source=request.source,
-                    track_id=track_id,
-                    evidence_message_id=message_id,
-                    status="rejected",
+                return self._rejected_record(
+                    request,
+                    message_id,
+                    started_at,
+                    "missing_or_expired_evidence",
+                    "Evidence unavailable prior to verification",
                     validation_outcome="evidence_unavailable",
-                    submitted_at=request.requested_at,
-                    started_at=started_at,
-                    finished_at=time.time(),
-                    current_applicability="unknown",
-                    stale_for_current_decisions=False,
-                    coordinator_valid=False,
-                    error_code="missing_or_expired_evidence",
-                    error="Evidence unavailable prior to verification",
-                    run_id=self._run_id,
                     details=details,
                 )
             await asyncio.sleep(sleep_seconds)
 
         if str(evidence_payload.get("track_id", "")) != track_id:
-            return VerificationQueueRecord(
-                request_id=request.request_id,
-                source=request.source,
-                track_id=track_id,
-                evidence_message_id=message_id,
-                status="rejected",
+            return self._rejected_record(
+                request,
+                message_id,
+                started_at,
+                "track_id_mismatch",
+                "Resolved evidence track_id does not match request track_id",
                 validation_outcome="track_mismatch",
-                submitted_at=request.requested_at,
-                started_at=started_at,
-                finished_at=time.time(),
-                current_applicability="unknown",
-                stale_for_current_decisions=False,
-                coordinator_valid=False,
-                error_code="track_id_mismatch",
-                error="Resolved evidence track_id does not match request track_id",
-                run_id=self._run_id,
-                details={},
             )
 
         try:
@@ -906,22 +763,10 @@ class VerificationQueueManager:
                 timeout=self._request_timeout_seconds,
             )
         except asyncio.TimeoutError:
-            return VerificationQueueRecord(
-                request_id=request.request_id,
-                source=request.source,
-                track_id=track_id,
-                evidence_message_id=message_id,
-                status="timed_out",
-                validation_outcome="operator_timeout",
-                submitted_at=request.requested_at,
-                started_at=started_at,
-                finished_at=time.time(),
-                current_applicability="unknown",
-                stale_for_current_decisions=False,
-                coordinator_valid=False,
-                error_code="operator_timeout",
-                error="Operator request timeout exceeded",
-                run_id=self._run_id,
+            return self._timed_out_record(
+                request,
+                message_id,
+                started_at,
                 details={"timeout_seconds": self._request_timeout_seconds},
             )
 
@@ -930,22 +775,14 @@ class VerificationQueueManager:
             return self._rejected_record(request, message_id, started_at, "malformed_response", "Malformed verification payload")
 
         if not bool(verify_payload.get("available", False)):
-            return VerificationQueueRecord(
-                request_id=request.request_id,
-                source=request.source,
-                track_id=track_id,
-                evidence_message_id=message_id,
+            return self._build_record(
+                request=request,
+                message_id=message_id,
                 status="failed",
                 validation_outcome="provider_failure",
-                submitted_at=request.requested_at,
                 started_at=started_at,
-                finished_at=time.time(),
-                current_applicability="unknown",
-                stale_for_current_decisions=False,
-                coordinator_valid=False,
                 error_code=str(verify_payload.get("error_code", "provider_failure")),
                 error=str(verify_payload.get("error", "Visual verification failed")),
-                run_id=self._run_id,
                 details=self._sanitize_details(verify_payload.get("details")),
             )
 
@@ -973,44 +810,27 @@ class VerificationQueueManager:
             evidence_by_message_id={message_id: evidence_record.envelope},
         )
         if not bool(validation.get("valid", False)):
-            return VerificationQueueRecord(
-                request_id=request.request_id,
-                source=request.source,
-                track_id=track_id,
-                evidence_message_id=message_id,
-                status="rejected",
-                validation_outcome="coordinator_validation_failed",
-                submitted_at=request.requested_at,
-                started_at=started_at,
-                finished_at=time.time(),
-                current_applicability="unknown",
-                stale_for_current_decisions=False,
-                coordinator_valid=False,
-                error_code="coordinator_validation_failed",
-                error="Coordinator rejected verification envelope",
-                run_id=self._run_id,
+            return self._rejected_record(
+                request,
+                message_id,
+                started_at,
+                "coordinator_validation_failed",
+                "Coordinator rejected verification envelope",
                 details=self._sanitize_details(validation),
             )
 
         latest_message_id = self._resolve_latest_message_id_for_track(track_id)
         is_historical = latest_message_id is not None and latest_message_id != message_id
 
-        return VerificationQueueRecord(
-            request_id=request.request_id,
-            source=request.source,
-            track_id=track_id,
-            evidence_message_id=message_id,
+        return self._build_record(
+            request=request,
+            message_id=message_id,
             status="completed",
             validation_outcome="accepted",
-            submitted_at=request.requested_at,
             started_at=started_at,
-            finished_at=time.time(),
             current_applicability=("historical" if is_historical else "current"),
             stale_for_current_decisions=is_historical,
             coordinator_valid=True,
-            error_code=None,
-            error=None,
-            run_id=self._run_id,
             details={
                 "verification_observation_id": envelope.observation_id,
                 "verification_referenced_message_id": envelope.referenced_message_id,
@@ -1253,6 +1073,41 @@ class VerificationQueueManager:
         if reason is not None:
             self._terminal_investigation_reason_by_id[investigation_id] = reason
 
+    def _build_record(
+        self,
+        *,
+        request: VerificationQueueRequest,
+        message_id: str,
+        status: str,
+        validation_outcome: str,
+        started_at: float | None,
+        finished_at: float | None = None,
+        current_applicability: str = "unknown",
+        stale_for_current_decisions: bool = False,
+        coordinator_valid: bool = False,
+        error_code: str | None = None,
+        error: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> VerificationQueueRecord:
+        return VerificationQueueRecord(
+            request_id=request.request_id,
+            source=request.source,
+            track_id=request.track_id,
+            evidence_message_id=message_id,
+            status=status,
+            validation_outcome=validation_outcome,
+            submitted_at=request.requested_at,
+            started_at=started_at,
+            finished_at=time.time() if finished_at is None else finished_at,
+            current_applicability=current_applicability,
+            stale_for_current_decisions=stale_for_current_decisions,
+            coordinator_valid=coordinator_valid,
+            error_code=error_code,
+            error=error,
+            run_id=self._run_id,
+            details=details or {},
+        )
+
     def _rejected_record(
         self,
         request: VerificationQueueRequest,
@@ -1260,24 +1115,38 @@ class VerificationQueueManager:
         started_at: float,
         code: str,
         error: str,
+        *,
+        validation_outcome: str | None = None,
+        details: dict[str, Any] | None = None,
     ) -> VerificationQueueRecord:
-        return VerificationQueueRecord(
-            request_id=request.request_id,
-            source=request.source,
-            track_id=request.track_id,
-            evidence_message_id=message_id,
+        return self._build_record(
+            request=request,
+            message_id=message_id,
             status="rejected",
-            validation_outcome=code,
-            submitted_at=request.requested_at,
+            validation_outcome=validation_outcome or code,
             started_at=started_at,
-            finished_at=time.time(),
-            current_applicability="unknown",
-            stale_for_current_decisions=False,
-            coordinator_valid=False,
             error_code=code,
             error=error,
-            run_id=self._run_id,
-            details={},
+            details=details,
+        )
+
+    def _timed_out_record(
+        self,
+        request: VerificationQueueRequest,
+        message_id: str,
+        started_at: float,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> VerificationQueueRecord:
+        return self._build_record(
+            request=request,
+            message_id=message_id,
+            status="timed_out",
+            validation_outcome="operator_timeout",
+            started_at=started_at,
+            error_code="operator_timeout",
+            error="Operator request timeout exceeded",
+            details=details,
         )
 
     def _sanitize_details(self, payload: Any) -> dict[str, Any]:

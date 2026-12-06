@@ -98,14 +98,6 @@ def _env_flag_enabled(name: str) -> bool:
     return raw_value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _identity_claim_verification_enabled() -> bool:
-    return _env_flag_enabled("OBSERVATION_IDENTITY_CLAIM_VERIFICATION_ENABLED")
-
-
-def _tracking_identity_evidence_enabled() -> bool:
-    return _env_flag_enabled("TRACKING_IDENTITY_EVIDENCE_ENABLED")
-
-
 def _resolve_observation_visual_max_verification_age_seconds() -> float:
     raw = os.getenv(OBSERVATION_VISUAL_MAX_VERIFICATION_AGE_ENV)
     if raw is None:
@@ -137,20 +129,6 @@ def _resolve_observation_visual_skill_path() -> Path:
     )
 
 
-def _resolve_observation_text_skill_path() -> Path:
-    return _resolve_observation_skill_path(
-        "OBSERVATION_TEXT_SKILL_PATH",
-        DEFAULT_OBSERVATION_RESPONSE_CONTRACT_SKILL_PATH,
-    )
-
-
-def _resolve_observation_visual_response_contract_skill_path() -> Path:
-    return _resolve_observation_skill_path(
-        "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_PATH",
-        DEFAULT_OBSERVATION_RESPONSE_CONTRACT_SKILL_PATH,
-    )
-
-
 def _load_skill_text_with_reason(path: Path) -> tuple[str | None, str | None]:
     try:
         if not path.is_file():
@@ -160,9 +138,6 @@ def _load_skill_text_with_reason(path: Path) -> tuple[str | None, str | None]:
         return None, "invalid_encoding"
     except OSError:
         return None, "read_error"
-
-    if not isinstance(loaded, str):
-        return None, "invalid_content"
 
     normalized = loaded.strip()
     if not normalized:
@@ -238,14 +213,49 @@ def _append_prompt_extension(base_prompt: str, extension: str, *, intro: str) ->
     return f"{base_prompt}\n\n{intro}\n\n{normalized_extension}"
 
 
+def _append_skill_prompt_from_path(
+    *,
+    base_prompt: str,
+    scope: str,
+    skill_path: Path,
+    intro: str,
+    unavailable_status: str,
+    loaded_status: str,
+    section_heading: str | None = None,
+    missing_section_status: str | None = None,
+) -> str:
+    loaded_text, reason = _load_skill_text_cached(skill_path)
+    if not isinstance(loaded_text, str):
+        _emit_observation_skill_prompt_diagnostic(
+            scope=scope,
+            status=unavailable_status,
+            path=skill_path,
+            detail=reason,
+        )
+        return base_prompt
+
+    extension = loaded_text
+    if isinstance(section_heading, str):
+        selected_section = _extract_markdown_section(loaded_text, section_heading)
+        if not isinstance(selected_section, str):
+            if isinstance(missing_section_status, str):
+                _emit_observation_skill_prompt_diagnostic(
+                    scope=scope,
+                    status=missing_section_status,
+                    path=skill_path,
+                )
+            return base_prompt
+        extension = selected_section
+
+    prompt = _append_prompt_extension(base_prompt, extension, intro=intro)
+    _emit_observation_skill_prompt_diagnostic(scope=scope, status=loaded_status, path=skill_path)
+    return prompt
+
+
 def _observation_text_skill_enabled() -> bool:
     return _env_flag_enabled("OBSERVATION_TEXT_SKILL_ENABLED") or _env_flag_enabled(
         "OBSERVATION_RESPONSE_CONTRACT_SKILL_ENABLED"
     )
-
-
-def _observation_visual_response_contract_skill_enabled() -> bool:
-    return _env_flag_enabled("OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_ENABLED")
 
 
 def _reset_observation_skill_prompt_cache_for_tests() -> None:
@@ -263,35 +273,29 @@ def _resolve_observation_text_system_prompt(system_prompt: str | None = None) ->
         _emit_observation_skill_prompt_diagnostic(scope="text", status="disabled", path=None)
         return base_prompt
 
-    skill_path = _resolve_observation_text_skill_path()
+    skill_path = _resolve_observation_skill_path(
+        "OBSERVATION_TEXT_SKILL_PATH",
+        DEFAULT_OBSERVATION_RESPONSE_CONTRACT_SKILL_PATH,
+    )
     cache_key = ("text", str(skill_path))
     cached = _OBSERVATION_PROMPT_CACHE.get(cache_key)
     if isinstance(cached, str):
         _emit_observation_skill_prompt_diagnostic(scope="text", status="cache_hit", path=skill_path)
         return cached
 
-    loaded_text, reason = _load_skill_text_cached(skill_path)
-    if not isinstance(loaded_text, str):
-        _emit_observation_skill_prompt_diagnostic(
-            scope="text",
-            status="skill_unavailable",
-            path=skill_path,
-            detail=reason,
-        )
-        _OBSERVATION_PROMPT_CACHE[cache_key] = base_prompt
-        return base_prompt
-
-    skill_section = _extract_markdown_section(loaded_text, "Text Contract") or loaded_text
-    assembled = _append_prompt_extension(
-        base_prompt,
-        skill_section,
+    assembled = _append_skill_prompt_from_path(
+        base_prompt=base_prompt,
+        scope="text",
+        skill_path=skill_path,
+        section_heading="Text Contract",
         intro=(
             "Additional response-contract guidance is provided below. "
             "If there is any conflict, follow the JSON keys and action/tool constraints above."
         ),
+        unavailable_status="skill_unavailable",
+        loaded_status="skill_loaded",
     )
     _OBSERVATION_PROMPT_CACHE[cache_key] = assembled
-    _emit_observation_skill_prompt_diagnostic(scope="text", status="skill_loaded", path=skill_path)
     return assembled
 
 
@@ -301,13 +305,16 @@ def _resolve_observation_visual_system_prompt(system_prompt: str | None = None) 
 
     base_prompt = DEFAULT_OBSERVATION_VISUAL_SYSTEM_PROMPT
     visual_skill_enabled = _env_flag_enabled("OBSERVATION_VISUAL_SKILL_ENABLED")
-    response_contract_enabled = _observation_visual_response_contract_skill_enabled()
+    response_contract_enabled = _env_flag_enabled("OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_ENABLED")
     if not visual_skill_enabled and not response_contract_enabled:
         _emit_observation_skill_prompt_diagnostic(scope="visual", status="disabled", path=None)
         return base_prompt
 
     visual_skill_path = _resolve_observation_visual_skill_path()
-    response_contract_path = _resolve_observation_visual_response_contract_skill_path()
+    response_contract_path = _resolve_observation_skill_path(
+        "OBSERVATION_VISUAL_RESPONSE_CONTRACT_SKILL_PATH",
+        DEFAULT_OBSERVATION_RESPONSE_CONTRACT_SKILL_PATH,
+    )
     cache_key = (
         "visual",
         str(visual_skill_enabled),
@@ -322,56 +329,32 @@ def _resolve_observation_visual_system_prompt(system_prompt: str | None = None) 
 
     prompt = base_prompt
     if visual_skill_enabled:
-        visual_skill_text, reason = _load_skill_text_cached(visual_skill_path)
-        if isinstance(visual_skill_text, str):
-            prompt = _append_prompt_extension(
-                prompt,
-                visual_skill_text,
-                intro=(
-                    "Additional behavioral skill guidance is provided below. "
-                    "If there is any conflict, follow the JSON key and response-format requirements above."
-                ),
-            )
-            _emit_observation_skill_prompt_diagnostic(scope="visual", status="skill_loaded", path=visual_skill_path)
-        else:
-            _emit_observation_skill_prompt_diagnostic(
-                scope="visual",
-                status="skill_unavailable",
-                path=visual_skill_path,
-                detail=reason,
-            )
+        prompt = _append_skill_prompt_from_path(
+            base_prompt=prompt,
+            scope="visual",
+            skill_path=visual_skill_path,
+            intro=(
+                "Additional behavioral skill guidance is provided below. "
+                "If there is any conflict, follow the JSON key and response-format requirements above."
+            ),
+            unavailable_status="skill_unavailable",
+            loaded_status="skill_loaded",
+        )
 
     if response_contract_enabled:
-        contract_text, reason = _load_skill_text_cached(response_contract_path)
-        if isinstance(contract_text, str):
-            visual_contract_section = _extract_markdown_section(contract_text, "Visual Contract")
-            if isinstance(visual_contract_section, str):
-                prompt = _append_prompt_extension(
-                    prompt,
-                    visual_contract_section,
-                    intro=(
-                        "Additional response-contract guidance is provided below. "
-                        "If there is any conflict, follow the visual response keys and constraints above."
-                    ),
-                )
-                _emit_observation_skill_prompt_diagnostic(
-                    scope="visual",
-                    status="response_contract_loaded",
-                    path=response_contract_path,
-                )
-            else:
-                _emit_observation_skill_prompt_diagnostic(
-                    scope="visual",
-                    status="response_contract_missing_visual_section",
-                    path=response_contract_path,
-                )
-        else:
-            _emit_observation_skill_prompt_diagnostic(
-                scope="visual",
-                status="response_contract_unavailable",
-                path=response_contract_path,
-                detail=reason,
-            )
+        prompt = _append_skill_prompt_from_path(
+            base_prompt=prompt,
+            scope="visual",
+            skill_path=response_contract_path,
+            section_heading="Visual Contract",
+            intro=(
+                "Additional response-contract guidance is provided below. "
+                "If there is any conflict, follow the visual response keys and constraints above."
+            ),
+            unavailable_status="response_contract_unavailable",
+            loaded_status="response_contract_loaded",
+            missing_section_status="response_contract_missing_visual_section",
+        )
 
     _OBSERVATION_PROMPT_CACHE[cache_key] = prompt
     return prompt
@@ -400,6 +383,28 @@ class ObservationVisualVerificationError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.details = {} if details is None else details
+
+
+@dataclass(slots=True)
+class _LLMRetryConfig:
+    timeout_seconds: float
+    retry_limit: int
+    retry_backoff_seconds: float
+    classify_error_fn: Callable[[Exception], str]
+
+
+@dataclass(slots=True)
+class IdentityClaimContext:
+    payload: dict[str, Any]
+    claim_id: str | None
+    claim_status: str | None
+    detection_reference: str | None
+    proposed_app_identity_id: str | None
+    snapshot_generation: int | None
+    snapshot_version: int | None
+    identity_evidence_refs: list[str]
+    alternatives: list[str]
+    provenance: dict[str, Any]
 
 
 def _resolve_visual_model() -> str:
@@ -432,6 +437,63 @@ def _derive_timeout_source(error: Exception) -> str | None:
         return "sdk_http_timeout"
 
     return "timeout_unknown_source"
+
+
+def _resolve_llm_retry_config(
+    *,
+    timeout_seconds: float | None,
+    retry_limit: int | None,
+    retry_backoff_seconds: float | None,
+    classify_error_fn: Callable[[Exception], str] | None,
+) -> _LLMRetryConfig:
+    return _LLMRetryConfig(
+        timeout_seconds=(
+            llm_call.resolve_timeout_seconds(DEFAULT_LLM_TIMEOUT_SECONDS)
+            if timeout_seconds is None
+            else float(timeout_seconds)
+        ),
+        retry_limit=(
+            llm_call.resolve_retry_limit(DEFAULT_LLM_RETRY_LIMIT)
+            if retry_limit is None
+            else int(retry_limit)
+        ),
+        retry_backoff_seconds=(
+            llm_call.resolve_retry_backoff_seconds(DEFAULT_LLM_RETRY_BACKOFF_SECONDS)
+            if retry_backoff_seconds is None
+            else float(retry_backoff_seconds)
+        ),
+        classify_error_fn=classify_error_fn or llm_call.classify_llm_error,
+    )
+
+
+def _coerce_nonempty_str(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
+def _build_identity_claim_context(identity_claim: dict[str, Any]) -> IdentityClaimContext:
+    claim_provenance = identity_claim.get("provenance")
+    return IdentityClaimContext(
+        payload=identity_claim,
+        claim_id=_coerce_nonempty_str(identity_claim.get("claim_id")),
+        claim_status=_coerce_nonempty_str(identity_claim.get("claim_status")),
+        detection_reference=_coerce_nonempty_str(identity_claim.get("detection_reference")),
+        proposed_app_identity_id=_coerce_nonempty_str(identity_claim.get("proposed_app_identity_id")),
+        snapshot_generation=(
+            identity_claim.get("identity_snapshot_generation")
+            if isinstance(identity_claim.get("identity_snapshot_generation"), int)
+            else None
+        ),
+        snapshot_version=(
+            identity_claim.get("identity_snapshot_version")
+            if isinstance(identity_claim.get("identity_snapshot_version"), int)
+            else None
+        ),
+        identity_evidence_refs=llm_call.coerce_str_list(identity_claim.get("identity_evidence_refs")),
+        alternatives=llm_call.coerce_str_list(identity_claim.get("alternative_app_identity_ids")),
+        provenance=dict(claim_provenance) if isinstance(claim_provenance, dict) else {},
+    )
 
 
 def _supports_vision_inputs(model: str) -> bool:
@@ -494,7 +556,7 @@ def _build_visual_verification_envelope(
     llm_payload: dict[str, Any],
     referenced_evidence: TrackingEvidenceEnvelope,
     source_evidence_refs: list[str],
-    identity_claim: dict[str, Any] | None = None,
+    identity_claim: IdentityClaimContext | None = None,
 ) -> VisualVerificationEnvelope:
     _require_visual_payload_shape(llm_payload)
 
@@ -524,45 +586,7 @@ def _build_visual_verification_envelope(
     supporting_refs = llm_call.coerce_str_list(llm_payload.get("supporting_evidence_refs"))
     contradicting_refs = llm_call.coerce_str_list(llm_payload.get("contradicting_evidence_refs"))
 
-    identity_claim_id = None
-    identity_claim_status = None
-    referenced_detection_reference = None
-    referenced_proposed_app_identity_id = None
-    referenced_identity_snapshot_generation = None
-    referenced_identity_snapshot_version = None
-    identity_claim_evidence_refs: list[str] = []
-    identity_claim_alternatives: list[str] = []
-    identity_claim_provenance: dict[str, Any] = {}
-    if isinstance(identity_claim, dict):
-        claim_id = identity_claim.get("claim_id")
-        if isinstance(claim_id, str) and claim_id.strip():
-            identity_claim_id = claim_id
-
-        claim_status = identity_claim.get("claim_status")
-        if isinstance(claim_status, str) and claim_status.strip():
-            identity_claim_status = claim_status
-
-        claim_detection_reference = identity_claim.get("detection_reference")
-        if isinstance(claim_detection_reference, str) and claim_detection_reference.strip():
-            referenced_detection_reference = claim_detection_reference
-
-        claim_proposed_identity = identity_claim.get("proposed_app_identity_id")
-        if isinstance(claim_proposed_identity, str) and claim_proposed_identity.strip():
-            referenced_proposed_app_identity_id = claim_proposed_identity
-
-        claim_generation = identity_claim.get("identity_snapshot_generation")
-        if isinstance(claim_generation, int):
-            referenced_identity_snapshot_generation = claim_generation
-
-        claim_version = identity_claim.get("identity_snapshot_version")
-        if isinstance(claim_version, int):
-            referenced_identity_snapshot_version = claim_version
-
-        identity_claim_evidence_refs = llm_call.coerce_str_list(identity_claim.get("identity_evidence_refs"))
-        identity_claim_alternatives = llm_call.coerce_str_list(identity_claim.get("alternative_app_identity_ids"))
-        claim_provenance = identity_claim.get("provenance")
-        if isinstance(claim_provenance, dict):
-            identity_claim_provenance = dict(claim_provenance)
+    claim_context = identity_claim
 
     return VisualVerificationEnvelope(
         schema_version=referenced_evidence.schema_version,
@@ -590,56 +614,50 @@ def _build_visual_verification_envelope(
             else None
         ),
         visual_content_inspected=llm_call.coerce_bool(llm_payload.get("visual_content_inspected"), default=True),
-        identity_claim_id=identity_claim_id,
-        identity_claim_status=identity_claim_status,
-        referenced_detection_reference=referenced_detection_reference,
-        referenced_proposed_app_identity_id=referenced_proposed_app_identity_id,
-        referenced_identity_snapshot_generation=referenced_identity_snapshot_generation,
-        referenced_identity_snapshot_version=referenced_identity_snapshot_version,
-        identity_claim_evidence_refs=identity_claim_evidence_refs,
-        identity_claim_alternatives=identity_claim_alternatives,
-        identity_claim_provenance=identity_claim_provenance,
+        identity_claim_id=(None if claim_context is None else claim_context.claim_id),
+        identity_claim_status=(None if claim_context is None else claim_context.claim_status),
+        referenced_detection_reference=(None if claim_context is None else claim_context.detection_reference),
+        referenced_proposed_app_identity_id=(None if claim_context is None else claim_context.proposed_app_identity_id),
+        referenced_identity_snapshot_generation=(None if claim_context is None else claim_context.snapshot_generation),
+        referenced_identity_snapshot_version=(None if claim_context is None else claim_context.snapshot_version),
+        identity_claim_evidence_refs=([] if claim_context is None else list(claim_context.identity_evidence_refs)),
+        identity_claim_alternatives=([] if claim_context is None else list(claim_context.alternatives)),
+        identity_claim_provenance=({} if claim_context is None else dict(claim_context.provenance)),
     )
 
 
 def _validate_identity_claim_for_visual_verification(
     *,
-    claim: dict[str, Any],
+    claim: IdentityClaimContext,
     referenced_evidence: TrackingEvidenceEnvelope,
 ) -> list[str]:
     reasons: list[str] = []
 
-    claim_id = claim.get("claim_id")
-    if not isinstance(claim_id, str) or not claim_id.strip():
+    if claim.claim_id is None:
         reasons.append("missing_claim_id")
 
-    proposed_app_identity_id = claim.get("proposed_app_identity_id")
-    if not isinstance(proposed_app_identity_id, str) or not proposed_app_identity_id.strip():
+    if claim.proposed_app_identity_id is None:
         reasons.append("missing_proposed_app_identity_id")
 
-    detection_reference = claim.get("detection_reference")
-    if not isinstance(detection_reference, str) or not detection_reference.strip():
+    if claim.detection_reference is None:
         reasons.append("missing_detection_reference")
-    elif detection_reference not in referenced_evidence.source_evidence_refs:
+    elif claim.detection_reference not in referenced_evidence.source_evidence_refs:
         reasons.append("detection_reference_not_bound_to_evidence")
 
-    snapshot_generation = claim.get("identity_snapshot_generation")
-    if not isinstance(snapshot_generation, int):
+    if claim.snapshot_generation is None:
         reasons.append("missing_identity_snapshot_generation")
 
-    snapshot_version = claim.get("identity_snapshot_version")
-    if not isinstance(snapshot_version, int):
+    if claim.snapshot_version is None:
         reasons.append("missing_identity_snapshot_version")
 
-    claim_status = claim.get("claim_status")
-    if isinstance(claim_status, str) and claim_status.startswith("unusable"):
+    if isinstance(claim.claim_status, str) and claim.claim_status.startswith("unusable"):
         reasons.append("claim_marked_unusable")
 
-    claim_usable = claim.get("claim_usable")
+    claim_usable = claim.payload.get("claim_usable")
     if claim_usable is False:
         reasons.append("claim_usable_false")
 
-    resolution_status = claim.get("identity_resolution_status")
+    resolution_status = claim.payload.get("identity_resolution_status")
     if isinstance(resolution_status, str) and resolution_status.startswith("unresolved_"):
         reasons.append("identity_resolution_unresolved")
 
@@ -663,7 +681,7 @@ def normalize_track_coordinate_metadata(snapshot: dict[str, Any]) -> dict[str, A
         ground_coordinate_unit = "relative_units"
         quality_flags.append("position_kind_normalized:unknown_kind")
 
-    if position_kind == "relative_ground_estimate":
+    if position_kind in {"relative_ground_estimate", "simulated_ground_track"}:
         if ground_coordinate_unit != "relative_units":
             ground_coordinate_unit = "relative_units"
             quality_flags.append("ground_unit_normalized:relative_units")
@@ -676,10 +694,6 @@ def normalize_track_coordinate_metadata(snapshot: dict[str, Any]) -> dict[str, A
             position_kind = "relative_ground_estimate"
             ground_coordinate_unit = "relative_units"
             quality_flags.append("position_kind_normalized:invalid_calibrated_unit")
-    elif position_kind == "simulated_ground_track":
-        if ground_coordinate_unit != "relative_units":
-            ground_coordinate_unit = "relative_units"
-            quality_flags.append("ground_unit_normalized:relative_units")
 
     normalized["position_kind"] = position_kind
     normalized["ground_coordinate_unit"] = ground_coordinate_unit
@@ -860,15 +874,18 @@ def validate_observation_llm_payload(
     decision_present = "decision" in payload
     if decision_present:
         summary["observation_decision_present"] = True
-        if not isinstance(decision_payload, dict):
-            summary["observation_decision_validation_error"] = "decision_not_object"
+
+        def fail_decision(error_code: str) -> dict[str, Any]:
+            summary["observation_decision_validation_error"] = error_code
             return summary
+
+        if not isinstance(decision_payload, dict):
+            return fail_decision("decision_not_object")
 
         action_raw = decision_payload.get("action")
         action = action_raw.strip() if isinstance(action_raw, str) else None
         if action not in OBSERVATION_DECISION_ACTIONS:
-            summary["observation_decision_validation_error"] = "decision_action_invalid"
-            return summary
+            return fail_decision("decision_action_invalid")
 
         normalized_decision = normalize_observation_decision(
             decision_payload,
@@ -880,23 +897,18 @@ def validate_observation_llm_payload(
             tool_requests = normalized_decision.get("tool_requests")
             tool_request = tool_requests[0] if isinstance(tool_requests, list) and tool_requests else None
             if not isinstance(tool_request, dict):
-                summary["observation_decision_validation_error"] = "decision_tool_request_required"
-                return summary
+                return fail_decision("decision_tool_request_required")
             tool_name = tool_request.get("tool_name")
             if not isinstance(tool_name, str):
-                summary["observation_decision_validation_error"] = "decision_tool_name_invalid"
-                return summary
+                return fail_decision("decision_tool_name_invalid")
             expected_tool_name = OBSERVATION_REQUEST_ACTION_TO_TOOL_NAME.get(action)
             if tool_name != expected_tool_name:
-                summary["observation_decision_validation_error"] = "decision_tool_name_mismatch_for_action"
-                return summary
+                return fail_decision("decision_tool_name_mismatch_for_action")
             arguments = tool_request.get("arguments")
             if not isinstance(arguments, dict):
-                summary["observation_decision_validation_error"] = "decision_tool_arguments_invalid"
-                return summary
+                return fail_decision("decision_tool_arguments_invalid")
             if tool_name != OBSERVATION_TOOL_GET_TRACK_EVIDENCE_HISTORY:
-                summary["observation_decision_validation_error"] = "decision_tool_name_not_allowed"
-                return summary
+                return fail_decision("decision_tool_name_not_allowed")
 
         summary["observation_decision"] = normalized_decision
     else:
@@ -942,10 +954,12 @@ def call_observation_agent_with_retry(
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     invoke = invoke_fn or invoke_llm_json_response
     selected_model = model or llm_call.resolve_model("OBSERVATION_AGENT_MODEL", DEFAULT_OBSERVATION_AGENT_MODEL)
-    selected_timeout = llm_call.resolve_timeout_seconds(DEFAULT_LLM_TIMEOUT_SECONDS) if timeout_seconds is None else float(timeout_seconds)
-    selected_retry_limit = llm_call.resolve_retry_limit(DEFAULT_LLM_RETRY_LIMIT) if retry_limit is None else int(retry_limit)
-    selected_backoff = llm_call.resolve_retry_backoff_seconds(DEFAULT_LLM_RETRY_BACKOFF_SECONDS) if retry_backoff_seconds is None else float(retry_backoff_seconds)
-    classify_error = classify_error_fn or llm_call.classify_llm_error
+    retry_config = _resolve_llm_retry_config(
+        timeout_seconds=timeout_seconds,
+        retry_limit=retry_limit,
+        retry_backoff_seconds=retry_backoff_seconds,
+        classify_error_fn=classify_error_fn,
+    )
     selected_prompt = _resolve_observation_text_system_prompt(system_prompt)
 
     payload, meta = llm_execution.run_llm_retry_loop(
@@ -953,13 +967,13 @@ def call_observation_agent_with_retry(
             model=selected_model,
             system_prompt=selected_prompt,
             user_payload=user_payload,
-            timeout_seconds=selected_timeout,
+            timeout_seconds=retry_config.timeout_seconds,
         ),
         model=selected_model,
-        timeout_seconds=selected_timeout,
-        retry_limit=selected_retry_limit,
-        retry_backoff_seconds=selected_backoff,
-        classify_error_fn=classify_error,
+        timeout_seconds=retry_config.timeout_seconds,
+        retry_limit=retry_config.retry_limit,
+        retry_backoff_seconds=retry_config.retry_backoff_seconds,
+        classify_error_fn=retry_config.classify_error_fn,
         telemetry_role="observation_agent",
         telemetry_stage="observation_agent_llm_attempt",
     )
@@ -1079,9 +1093,9 @@ def verify_tracking_evidence_for_observation(
         "source_evidence_refs": list(evidence_package.source_references),
     }
 
-    identity_claim: dict[str, Any] | None = None
-    if _identity_claim_verification_enabled():
-        if not _tracking_identity_evidence_enabled():
+    identity_claim: IdentityClaimContext | None = None
+    if _env_flag_enabled("OBSERVATION_IDENTITY_CLAIM_VERIFICATION_ENABLED"):
+        if not _env_flag_enabled("TRACKING_IDENTITY_EVIDENCE_ENABLED"):
             raise ObservationVisualVerificationError(
                 "identity_claim_flag_mismatch",
                 "Observation identity-claim verification requires tracking identity evidence to be enabled",
@@ -1104,7 +1118,7 @@ def verify_tracking_evidence_for_observation(
                     "unusable_reasons": ["missing_identity_claim"],
                 },
             )
-        identity_claim = dict(raw_identity_claim)
+        identity_claim = _build_identity_claim_context(dict(raw_identity_claim))
         unusable_reasons = _validate_identity_claim_for_visual_verification(
             claim=identity_claim,
             referenced_evidence=evidence_package.envelope,
@@ -1115,80 +1129,71 @@ def verify_tracking_evidence_for_observation(
                 "Identity claim is not usable for independent visual verification",
                 details={
                     "message_id": request.message_id,
-                    "identity_claim_id": identity_claim.get("claim_id"),
+                    "identity_claim_id": identity_claim.claim_id,
                     "unusable_reasons": unusable_reasons,
                 },
             )
 
-        visual_input["identity_claim"] = identity_claim
-        visual_input["identity_claim_alternatives"] = llm_call.coerce_str_list(
-            identity_claim.get("alternative_app_identity_ids")
-        )
-        visual_input["identity_claim_provenance"] = (
-            identity_claim.get("provenance")
-            if isinstance(identity_claim.get("provenance"), dict)
-            else {}
-        )
+        visual_input["identity_claim"] = dict(identity_claim.payload)
+        visual_input["identity_claim_alternatives"] = list(identity_claim.alternatives)
+        visual_input["identity_claim_provenance"] = dict(identity_claim.provenance)
 
     invoke = invoke_fn or invoke_visual_verification_llm_response
-    selected_timeout = llm_call.resolve_timeout_seconds(DEFAULT_LLM_TIMEOUT_SECONDS) if timeout_seconds is None else float(timeout_seconds)
-    selected_retry_limit = llm_call.resolve_retry_limit(DEFAULT_LLM_RETRY_LIMIT) if retry_limit is None else int(retry_limit)
-    selected_backoff = llm_call.resolve_retry_backoff_seconds(DEFAULT_LLM_RETRY_BACKOFF_SECONDS) if retry_backoff_seconds is None else float(retry_backoff_seconds)
-    classify_error = classify_error_fn or llm_call.classify_llm_error
+    retry_config = _resolve_llm_retry_config(
+        timeout_seconds=timeout_seconds,
+        retry_limit=retry_limit,
+        retry_backoff_seconds=retry_backoff_seconds,
+        classify_error_fn=classify_error_fn,
+    )
     selected_prompt = _resolve_observation_visual_system_prompt(system_prompt)
 
-    attempts = selected_retry_limit + 1
     last_error: str | None = None
-    last_error_code: str | None = None
     last_exception_class: str | None = None
     last_timeout_source: str | None = None
     last_attempt_latency_ms: float | None = None
-    llm_payload: dict[str, Any] | None = None
-    started = time.perf_counter()
-    for attempt_index in range(attempts):
+
+    async def _invoke_visual_with_failure_capture() -> dict[str, Any]:
+        nonlocal last_error, last_exception_class, last_timeout_source, last_attempt_latency_ms
         attempt_started = time.perf_counter()
         try:
-            llm_payload = asyncio.run(
-                invoke(
-                    model=selected_model,
-                    system_prompt=selected_prompt,
-                    user_payload=visual_input,
-                    image_data_url=image_data_url,
-                    timeout_seconds=selected_timeout,
-                )
+            return await invoke(
+                model=selected_model,
+                system_prompt=selected_prompt,
+                user_payload=visual_input,
+                image_data_url=image_data_url,
+                timeout_seconds=retry_config.timeout_seconds,
             )
-            llm_meta = {
-                "status": "ok",
-                "model": selected_model,
-                "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
-                "error": None,
-                "error_code": None,
-                "attempts": attempt_index + 1,
-                "retry_count": attempt_index,
-            }
-            break
         except Exception as error:
-            last_error_code = classify_error(error)
             last_error = f"{type(error).__name__}:{error}"
             last_exception_class = type(error).__name__
             last_timeout_source = _derive_timeout_source(error)
             last_attempt_latency_ms = round((time.perf_counter() - attempt_started) * 1000.0, 3)
-            if attempt_index < attempts - 1 and selected_backoff > 0:
-                time.sleep(selected_backoff * (2**attempt_index))
-    else:
-        latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            raise
+
+    llm_payload, llm_meta = llm_execution.run_llm_retry_loop(
+        invoke=_invoke_visual_with_failure_capture,
+        model=selected_model,
+        timeout_seconds=retry_config.timeout_seconds,
+        retry_limit=retry_config.retry_limit,
+        retry_backoff_seconds=retry_config.retry_backoff_seconds,
+        classify_error_fn=retry_config.classify_error_fn,
+        telemetry_role="observation_visual_agent",
+        telemetry_stage="observation_visual_agent_llm_attempt",
+    )
+
+    if llm_payload is None:
         raise ObservationVisualVerificationError(
             "provider_failure",
             "Visual verification provider invocation failed",
             details={
-                "error": last_error or "unknown_error",
-                "error_code": last_error_code or "runtime_error",
+                "error": llm_meta.get("error") or last_error or "unknown_error",
+                "error_code": llm_meta.get("error_code") or "runtime_error",
                 "model": selected_model,
-                "attempts": attempts,
-                "retry_count": max(0, attempts - 1),
-                "latency_ms": latency_ms,
+                "attempts": llm_meta.get("attempts"),
+                "retry_count": llm_meta.get("retry_count"),
+                "latency_ms": llm_meta.get("latency_ms"),
                 "attempt_latency_ms": last_attempt_latency_ms,
-                "configured_timeout_seconds": selected_timeout,
+                "configured_timeout_seconds": retry_config.timeout_seconds,
                 "exception_class": last_exception_class,
                 "timeout_source": last_timeout_source,
             },

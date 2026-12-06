@@ -26,9 +26,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from camera_tracker.perception.runtime_support import estimate_relative_depth_from_image_geometry
+from camera_tracker.perception.model_depth_runtime import extract_depth_map_array, infer_depth_output_device
 
 CAPTURES_DIR = resolve_captures_dir(Path(__file__))
-DEFAULT_DEPTH_MODEL_PATH = resolve_depth_models_dir(Path(__file__)) / "yolo26s-depth.pt"
+DEFAULT_DEPTH_MODEL_PATH = resolve_depth_models_dir(Path(__file__)) / "yolo26n-depth.pt"
 DEFAULT_DETECT_MODEL_PATH = resolve_detection_models_dir(Path(__file__)) / "yolo11n.pt"
 DEFAULT_FRAMES_DIR = CAPTURES_DIR / "tracking_evidence" / "frames"
 DEFAULT_OUTPUT_ROOT = CAPTURES_DIR / "diagnostics"
@@ -47,11 +48,12 @@ class DetectionSample:
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Isolated probe for yolo26s-depth checkpoint")
+    parser = argparse.ArgumentParser(description="Isolated probe for yolo26n-depth checkpoint")
     parser.add_argument("--depth-model", type=Path, default=DEFAULT_DEPTH_MODEL_PATH)
     parser.add_argument("--detect-model", type=Path, default=DEFAULT_DETECT_MODEL_PATH)
     parser.add_argument("--frames-dir", type=Path, default=DEFAULT_FRAMES_DIR)
     parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "mps", "cpu", "cuda"])
     parser.add_argument("--warmup-runs", type=int, default=5)
     parser.add_argument("--measured-runs", type=int, default=30)
     parser.add_argument("--repeat-runs", type=int, default=10)
@@ -62,7 +64,29 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _is_mps_available() -> bool:
-    return bool(getattr(torch.backends, "mps", None)) and torch.backends.mps.is_built() and torch.backends.mps.is_available()
+    return bool(getattr(torch.backends, "mps", None)) and torch.backends.mps.is_available()
+
+
+def _resolve_inference_device(device_preference: str) -> tuple[str, str | None]:
+    requested = str(device_preference).strip().lower() or "auto"
+    if requested == "auto":
+        if _is_mps_available():
+            return "mps", None
+        if torch.cuda.is_available():
+            return "cuda", None
+        return "cpu", None
+
+    if requested == "mps":
+        if _is_mps_available():
+            return "mps", None
+        return "cpu", "mps_unavailable"
+
+    if requested == "cuda":
+        if torch.cuda.is_available():
+            return "cuda", None
+        return "cpu", "cuda_unavailable"
+
+    return "cpu", None
 
 
 def _sync_device(device: str) -> None:
@@ -167,30 +191,31 @@ def _choose_sequence(frames: list[Path], seed: Path, sequence_length: int) -> li
     return frames[: min(len(frames), sequence_length)]
 
 
-def _to_numpy_depth(depth_obj: Any) -> np.ndarray:
-    if hasattr(depth_obj, "data"):
-        depth_obj = getattr(depth_obj, "data")
-    if isinstance(depth_obj, torch.Tensor):
-        depth_arr = depth_obj.detach().cpu().numpy()
-        if depth_arr.ndim == 3 and depth_arr.shape[0] == 1:
-            return depth_arr[0]
-        return depth_arr
-    if isinstance(depth_obj, np.ndarray):
-        if depth_obj.ndim == 3 and depth_obj.shape[0] == 1:
-            return depth_obj[0]
-        return depth_obj
-    raise TypeError(f"Unsupported depth output type: {type(depth_obj).__name__}")
-
-
-def _run_depth_once(model: YOLO, image_path: Path, device: str) -> tuple[Any, np.ndarray]:
+def _run_depth_once(model: YOLO, image_path: Path, device: str) -> tuple[Any, np.ndarray, str]:
     result = model.predict(source=str(image_path), verbose=False, device=device)[0]
     depth_obj = getattr(result, "depth", None)
     if depth_obj is None:
         raise RuntimeError("Depth output is missing in results[0].depth")
-    depth_map = _to_numpy_depth(depth_obj)
+    depth_map = extract_depth_map_array(depth_obj)
     if depth_map.ndim != 2:
         raise RuntimeError(f"Expected depth map ndim=2, got ndim={depth_map.ndim}")
-    return depth_obj, depth_map.astype(np.float32)
+    actual_device = infer_depth_output_device(depth_obj) or str(device)
+    return depth_obj, depth_map.astype(np.float32), actual_device
+
+
+def _run_depth_with_fallback(model: YOLO, image_path: Path, requested_device: str) -> tuple[Any, np.ndarray, str, str | None]:
+    try:
+        depth_obj, depth_map, actual_device = _run_depth_once(model, image_path, requested_device)
+        fallback_reason = None
+        if requested_device != "cpu" and actual_device == "cpu":
+            fallback_reason = f"{requested_device}_not_used"
+        return depth_obj, depth_map, actual_device, fallback_reason
+    except Exception:
+        if requested_device == "cpu":
+            raise
+
+    depth_obj, depth_map, actual_device = _run_depth_once(model, image_path, "cpu")
+    return depth_obj, depth_map, actual_device, f"{requested_device}_inference_failed"
 
 
 def _benchmark_latency(model: YOLO, image_path: Path, device: str, warmup_runs: int, measured_runs: int) -> dict[str, Any]:
@@ -395,7 +420,7 @@ def _evaluate_ordering(samples: list[DetectionSample]) -> dict[str, Any]:
 def _repeat_consistency(model: YOLO, image_path: Path, device: str, repeat_runs: int) -> dict[str, Any]:
     depth_maps: list[np.ndarray] = []
     for _ in range(max(2, repeat_runs)):
-        _, depth_map = _run_depth_once(model, image_path, device)
+        _, depth_map, _ = _run_depth_once(model, image_path, device)
         _sync_device(device)
         depth_maps.append(depth_map)
 
@@ -417,7 +442,7 @@ def _temporal_stability(model: YOLO, sequence: list[Path], device: str) -> dict[
     global_p95: list[float] = []
 
     for frame_path in sequence:
-        _, depth_map = _run_depth_once(model, frame_path, device)
+        _, depth_map, _ = _run_depth_once(model, frame_path, device)
         _sync_device(device)
         maps.append(depth_map)
         finite = depth_map[np.isfinite(depth_map)]
@@ -486,14 +511,19 @@ def main() -> None:
     sequence_paths = _choose_sequence(frame_paths, sample_path, args.sequence_length)
 
     depth_model = YOLO(str(depth_model_path))
-    primary_device = "mps" if _is_mps_available() else "cpu"
+    requested_device = str(args.device).strip().lower() or "auto"
+    resolved_device, resolve_fallback_reason = _resolve_inference_device(requested_device)
 
     sample_image = _read_image(sample_path)
     original_image_out = output_dir / "sample_original.jpg"
     cv2.imwrite(str(original_image_out), sample_image)
 
-    depth_obj, sample_depth = _run_depth_once(depth_model, sample_path, primary_device)
-    _sync_device(primary_device)
+    depth_obj, sample_depth, actual_device, inference_fallback_reason = _run_depth_with_fallback(
+        depth_model,
+        sample_path,
+        resolved_device,
+    )
+    _sync_device(actual_device)
 
     depth_raw_npy = output_dir / "sample_depth_raw.npy"
     np.save(depth_raw_npy, sample_depth)
@@ -506,6 +536,11 @@ def main() -> None:
         "results_depth_torch_device": str(depth_obj.device) if isinstance(depth_obj, torch.Tensor) else None,
         "results_depth_shape": list(sample_depth.shape),
         "results_depth_ndim": int(sample_depth.ndim),
+        "requested_device": requested_device,
+        "resolved_device": resolved_device,
+        "actual_inference_device": actual_device,
+        "resolve_fallback_reason": resolve_fallback_reason,
+        "inference_fallback_reason": inference_fallback_reason,
     }
 
     cpu_benchmark = _benchmark_latency(depth_model, sample_path, "cpu", args.warmup_runs, args.measured_runs)
@@ -513,8 +548,8 @@ def main() -> None:
     if _is_mps_available():
         mps_benchmark = _benchmark_latency(depth_model, sample_path, "mps", args.warmup_runs, args.measured_runs)
 
-    repeat_consistency = _repeat_consistency(depth_model, sample_path, primary_device, args.repeat_runs)
-    temporal = _temporal_stability(depth_model, sequence_paths, primary_device)
+    repeat_consistency = _repeat_consistency(depth_model, sample_path, actual_device, args.repeat_runs)
+    temporal = _temporal_stability(depth_model, sequence_paths, actual_device)
 
     detection_samples = _build_detection_samples(detector, sample_path, sample_depth, args.det_conf)
     ordering_eval = _evaluate_ordering(detection_samples)
@@ -526,6 +561,7 @@ def main() -> None:
             "detect_model_path": str(detect_model_path),
             "frames_dir": str(frames_dir),
             "output_dir": str(output_dir),
+            "physical_accuracy_status": "UNVERIFIED",
         },
         "input_selection": {
             "sample_image": str(sample_path),
@@ -541,6 +577,18 @@ def main() -> None:
             "cpu": cpu_benchmark,
             "mps": mps_benchmark,
             "mps_supported": _is_mps_available(),
+        },
+        "device_verification": {
+            "mps_backend_available": _is_mps_available(),
+            "requested_device": requested_device,
+            "resolved_device": resolved_device,
+            "actual_inference_device": actual_device,
+            "resolve_fallback_reason": resolve_fallback_reason,
+            "inference_fallback_reason": inference_fallback_reason,
+            "cpu_fallback_applied": bool(
+                (isinstance(resolve_fallback_reason, str) and resolve_fallback_reason)
+                or (isinstance(inference_fallback_reason, str) and inference_fallback_reason)
+            ),
         },
         "consistency": {
             "repeat_identical_frame": repeat_consistency,
@@ -566,6 +614,7 @@ def main() -> None:
         "sample_image": str(sample_path),
         "output_dir": str(output_dir),
         "output_structure": output_structure,
+        "device_verification": report["device_verification"],
         "cpu_latency_ms": cpu_benchmark["latency_ms"],
         "mps_latency_ms": None if mps_benchmark is None else mps_benchmark["latency_ms"],
         "ordering_interpretation": report["object_level_depth_sampling"]["ordering_analysis"],

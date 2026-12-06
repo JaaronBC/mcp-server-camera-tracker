@@ -68,11 +68,63 @@ async def execute_provider_chat_completion(
 
     active_client = client
     owns_client = False
-    if active_client is None:
-        if create_client_fn is None:
-            raise RuntimeError("create_client_fn_required_when_client_is_none")
-        active_client = create_client_fn()
-        owns_client = close_client
+    try:
+        if active_client is None:
+            if create_client_fn is None:
+                raise RuntimeError("create_client_fn_required_when_client_is_none")
+            active_client = create_client_fn()
+            owns_client = close_client
+    except Exception as error:
+        if isinstance(timing_markers, dict):
+            timing_markers["provider_error_at"] = time.time()
+
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        error_code = classify_error_code(error)
+        provider_call_budget.finalize_provider_call_attempt(
+            reservation,
+            outcome="error",
+            latency_ms=latency_ms,
+            usage=None,
+            finish_reason=None,
+            error_code=error_code,
+        )
+
+        exception_fields: dict[str, object] = {}
+        if callable(extract_exception_fields):
+            try:
+                candidate = extract_exception_fields(error)
+                if isinstance(candidate, dict):
+                    exception_fields = candidate
+            except Exception:
+                exception_fields = {}
+
+        latency_instrumentation.emit_event(
+            "llm_request_completed",
+            stage=telemetry_stage,
+            duration_ms=round((time.perf_counter() - invoke_started) * 1000.0, 3),
+            role=telemetry_role,
+            provider="openai_compatible",
+            model=model,
+            timeout_seconds=timeout_seconds,
+            attempt_number=attempt_context.get("attempt_number"),
+            attempts_total=attempt_context.get("attempts_total"),
+            retry_limit=attempt_context.get("retry_limit"),
+            correlation_id=correlation_id,
+            status="error",
+            usage=None,
+            finish_reason=None,
+            error_code=error_code,
+            error=f"{type(error).__name__}:{error}",
+            **exception_fields,
+        )
+
+        return ProviderExecutionFailure(
+            kind="runtime_error",
+            latency_ms=latency_ms,
+            attempt_id=attempt_id,
+            error=error,
+            exception_fields=exception_fields,
+        )
 
     latency_instrumentation.emit_event(
         "llm_request_started",

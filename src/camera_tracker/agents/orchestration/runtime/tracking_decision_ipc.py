@@ -153,21 +153,65 @@ class TrackingDecisionIpcTransport:
     def writer_role(self) -> str:
         return self._writer_role
 
-    def _writer_role_rejected_payload(self, *, operation: str, result_key: str) -> dict[str, Any]:
-        return {
-            result_key: False,
-            "duplicate": False,
-            "rejected": True,
-            "reason": "writer_role_violation",
-            "operation": operation,
-            "writer_role": self._writer_role,
+    def _outcome(
+        self,
+        *,
+        result_key: str,
+        result_value: bool,
+        duplicate: bool,
+        rejected: bool,
+        reason: str | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            result_key: bool(result_value),
+            "duplicate": bool(duplicate),
+            "rejected": bool(rejected),
         }
+        if reason is not None:
+            payload["reason"] = reason
+        payload.update(extra)
+        return payload
 
-    def _writer_role_rejected_response(self, *, operation: str) -> dict[str, Any]:
-        return self._writer_role_rejected_payload(operation=operation, result_key="accepted")
+    def _outcome_rejected(self, *, result_key: str, reason: str, **extra: Any) -> dict[str, Any]:
+        return self._outcome(
+            result_key=result_key,
+            result_value=False,
+            duplicate=False,
+            rejected=True,
+            reason=reason,
+            **extra,
+        )
 
-    def _result_writer_role_rejected_response(self, *, operation: str) -> dict[str, Any]:
-        return self._writer_role_rejected_payload(operation=operation, result_key="published")
+    def _outcome_duplicate(self, *, result_key: str, reason: str | None = None, **extra: Any) -> dict[str, Any]:
+        return self._outcome(
+            result_key=result_key,
+            result_value=False,
+            duplicate=True,
+            rejected=False,
+            reason=reason,
+            **extra,
+        )
+
+    def _outcome_success(self, *, result_key: str, **extra: Any) -> dict[str, Any]:
+        return self._outcome(
+            result_key=result_key,
+            result_value=True,
+            duplicate=False,
+            rejected=False,
+            **extra,
+        )
+
+    def _writer_role_rejected_payload(self, *, operation: str, result_key: str) -> dict[str, Any]:
+        return self._outcome(
+            result_key=result_key,
+            result_value=False,
+            duplicate=False,
+            rejected=True,
+            reason="writer_role_violation",
+            operation=operation,
+            writer_role=self._writer_role,
+        )
 
     def _is_writer_role_allowed(self, *, allowed_roles: set[str]) -> bool:
         return self._writer_role in allowed_roles
@@ -188,7 +232,10 @@ class TrackingDecisionIpcTransport:
         now_timestamp: float | None = None,
     ) -> dict[str, Any]:
         if not self._is_writer_role_allowed(allowed_roles={"shared", "dashboard"}):
-            return self._writer_role_rejected_response(operation="dashboard_submit_decision_request")
+            return self._writer_role_rejected_payload(
+                operation="dashboard_submit_decision_request",
+                result_key="accepted",
+            )
         now = time.time() if now_timestamp is None else float(now_timestamp)
         payload, errors = self._build_request_event_from_decision(
             decision=decision,
@@ -196,13 +243,7 @@ class TrackingDecisionIpcTransport:
             now_timestamp=now,
         )
         if payload is None:
-            return {
-                "accepted": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "invalid_decision_request",
-                "errors": errors,
-            }
+            return self._outcome_rejected(result_key="accepted", reason="invalid_decision_request", errors=errors)
         return self._append_request_event(payload, now_timestamp=now)
 
     def dashboard_poll_results(self, *, now_timestamp: float | None = None) -> dict[str, Any]:
@@ -300,8 +341,9 @@ class TrackingDecisionIpcTransport:
         now_timestamp: float | None = None,
     ) -> dict[str, Any]:
         if not self._is_writer_role_allowed(allowed_roles={"shared", "dashboard"}):
-            return self._writer_role_rejected_response(
-                operation="dashboard_register_observation_follow_up_assessment"
+            return self._writer_role_rejected_payload(
+                operation="dashboard_register_observation_follow_up_assessment",
+                result_key="accepted",
             )
 
         normalized_investigation_id = _nonempty_str(investigation_id)
@@ -316,12 +358,7 @@ class TrackingDecisionIpcTransport:
             or normalized_result_key is None
             or not isinstance(assessment, dict)
         ):
-            return {
-                "published": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "invalid_handoff_shape",
-            }
+            return self._outcome_rejected(result_key="published", reason="invalid_handoff_shape")
 
         now = time.time() if now_timestamp is None else float(now_timestamp)
         state = self._load_state(now_timestamp=now)
@@ -340,40 +377,20 @@ class TrackingDecisionIpcTransport:
             break
 
         if matched_result is None:
-            return {
-                "published": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "correlation_mismatch",
-            }
+            return self._outcome_rejected(result_key="published", reason="correlation_mismatch")
 
         finished_at = matched_result.get("finished_at")
         if isinstance(finished_at, (int, float)):
             if (float(now) - float(finished_at)) > OBSERVATION_FOLLOW_UP_HANDOFF_MAX_AGE_SECONDS:
-                return {
-                    "published": False,
-                    "duplicate": False,
-                    "rejected": True,
-                    "reason": "expired_assessment",
-                }
+                return self._outcome_rejected(result_key="published", reason="expired_assessment")
 
         handoffs = state["observation_follow_up_handoffs"]
         existing = handoffs.get(normalized_result_key)
         normalized_assessment = dict(assessment)
         if isinstance(existing, dict):
             if existing.get("assessment") == normalized_assessment:
-                return {
-                    "published": False,
-                    "duplicate": True,
-                    "rejected": False,
-                    "reason": "duplicate_handoff",
-                }
-            return {
-                "published": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "superseded_assessment_rejected",
-            }
+                return self._outcome_duplicate(result_key="published", reason="duplicate_handoff")
+            return self._outcome_rejected(result_key="published", reason="superseded_assessment_rejected")
 
         handoffs[normalized_result_key] = {
             "idempotency_key": normalized_result_key,
@@ -386,12 +403,7 @@ class TrackingDecisionIpcTransport:
         }
         self._bound_observation_follow_up_handoffs(handoffs)
         self._persist_indexes(state=state, now_timestamp=now)
-        return {
-            "published": True,
-            "duplicate": False,
-            "rejected": False,
-            "idempotency_key": normalized_result_key,
-        }
+        return self._outcome_success(result_key="published", idempotency_key=normalized_result_key)
 
     def orchestration_poll_pending_requests(
         self,
@@ -548,7 +560,10 @@ class TrackingDecisionIpcTransport:
         now_timestamp: float | None = None,
     ) -> dict[str, Any]:
         if not self._is_writer_role_allowed(allowed_roles={"shared", "orchestration"}):
-            return self._result_writer_role_rejected_response(operation="orchestration_publish_fixture_result")
+            return self._writer_role_rejected_payload(
+                operation="orchestration_publish_fixture_result",
+                result_key="published",
+            )
         now = time.time() if now_timestamp is None else float(now_timestamp)
         state = self._load_state(now_timestamp=now)
         if status not in VALID_RESULT_STATUSES:
@@ -572,10 +587,61 @@ class TrackingDecisionIpcTransport:
         now_timestamp: float | None = None,
     ) -> dict[str, Any]:
         if not self._is_writer_role_allowed(allowed_roles={"shared", "orchestration"}):
-            return self._result_writer_role_rejected_response(operation="orchestration_publish_result_event")
+            return self._writer_role_rejected_payload(
+                operation="orchestration_publish_result_event",
+                result_key="published",
+            )
         now = time.time() if now_timestamp is None else float(now_timestamp)
         state = self._load_state(now_timestamp=now)
         return self._append_result_event(payload=dict(result_event), state=state, now_timestamp=now)
+
+    def _updated_rejection(self, *, reason: str, operation: str | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "updated": False,
+            "reason": reason,
+        }
+        if operation is not None:
+            payload["operation"] = operation
+            payload["writer_role"] = self._writer_role
+        return payload
+
+    def _mark_investigation_state_entry(
+        self,
+        *,
+        operation: str,
+        investigation_id: str,
+        state_payload: dict[str, Any],
+        collection_key: str,
+        result_key: str,
+        result_value: str,
+        bound_terminal: bool,
+        now_timestamp: float | None,
+    ) -> dict[str, Any]:
+        if not self._is_writer_role_allowed(allowed_roles={"shared", "orchestration"}):
+            return self._updated_rejection(reason="writer_role_violation", operation=operation)
+
+        now = time.time() if now_timestamp is None else float(now_timestamp)
+        normalized_investigation_id = _nonempty_str(investigation_id)
+        if normalized_investigation_id is None:
+            return self._updated_rejection(reason="investigation_id_required")
+
+        loaded = self._load_state(now_timestamp=now)
+        collection = loaded[collection_key]
+        collection[normalized_investigation_id] = {
+            "investigation_id": normalized_investigation_id,
+            **state_payload,
+            "generated_at": now,
+        }
+        if bound_terminal:
+            self._bound_terminal_investigations(collection)
+        else:
+            self._bound_tool_budget_exhausted_investigations(collection)
+        self._persist_indexes(state=loaded, now_timestamp=now)
+        return {
+            "updated": True,
+            "investigation_id": normalized_investigation_id,
+            result_key: result_value,
+        }
 
     def mark_terminal_investigation(
         self,
@@ -585,40 +651,22 @@ class TrackingDecisionIpcTransport:
         reason: str | None = None,
         now_timestamp: float | None = None,
     ) -> dict[str, Any]:
-        if not self._is_writer_role_allowed(allowed_roles={"shared", "orchestration"}):
-            return {
-                "updated": False,
-                "reason": "writer_role_violation",
-                "operation": "mark_terminal_investigation",
-                "writer_role": self._writer_role,
-            }
-        now = time.time() if now_timestamp is None else float(now_timestamp)
-        normalized_investigation_id = _nonempty_str(investigation_id)
-        if normalized_investigation_id is None:
-            return {
-                "updated": False,
-                "reason": "investigation_id_required",
-            }
-
         normalized_state = _nonempty_str(state)
         if normalized_state not in TERMINAL_INVESTIGATION_STATES:
             normalized_state = "closed"
-
-        loaded = self._load_state(now_timestamp=now)
-        terminal_investigations = loaded["terminal_investigations"]
-        terminal_investigations[normalized_investigation_id] = {
-            "investigation_id": normalized_investigation_id,
-            "investigation_state": normalized_state,
-            "investigation_termination_reason": _nonempty_str(reason),
-            "generated_at": now,
-        }
-        self._bound_terminal_investigations(terminal_investigations)
-        self._persist_indexes(state=loaded, now_timestamp=now)
-        return {
-            "updated": True,
-            "investigation_id": normalized_investigation_id,
-            "investigation_state": normalized_state,
-        }
+        return self._mark_investigation_state_entry(
+            operation="mark_terminal_investigation",
+            investigation_id=investigation_id,
+            state_payload={
+                "investigation_state": normalized_state,
+                "investigation_termination_reason": _nonempty_str(reason),
+            },
+            collection_key="terminal_investigations",
+            result_key="investigation_state",
+            result_value=normalized_state,
+            bound_terminal=True,
+            now_timestamp=now_timestamp,
+        )
 
     def mark_tool_budget_exhausted_investigation(
         self,
@@ -627,36 +675,19 @@ class TrackingDecisionIpcTransport:
         reason: str | None = None,
         now_timestamp: float | None = None,
     ) -> dict[str, Any]:
-        if not self._is_writer_role_allowed(allowed_roles={"shared", "orchestration"}):
-            return {
-                "updated": False,
-                "reason": "writer_role_violation",
-                "operation": "mark_tool_budget_exhausted_investigation",
-                "writer_role": self._writer_role,
-            }
-        now = time.time() if now_timestamp is None else float(now_timestamp)
-        normalized_investigation_id = _nonempty_str(investigation_id)
-        if normalized_investigation_id is None:
-            return {
-                "updated": False,
-                "reason": "investigation_id_required",
-            }
-
-        loaded = self._load_state(now_timestamp=now)
-        exhausted = loaded["tool_budget_exhausted_investigations"]
-        exhausted[normalized_investigation_id] = {
-            "investigation_id": normalized_investigation_id,
-            "tool_budget_state": "exhausted",
-            "tool_budget_exhausted_reason": _nonempty_str(reason),
-            "generated_at": now,
-        }
-        self._bound_tool_budget_exhausted_investigations(exhausted)
-        self._persist_indexes(state=loaded, now_timestamp=now)
-        return {
-            "updated": True,
-            "investigation_id": normalized_investigation_id,
-            "tool_budget_state": "exhausted",
-        }
+        return self._mark_investigation_state_entry(
+            operation="mark_tool_budget_exhausted_investigation",
+            investigation_id=investigation_id,
+            state_payload={
+                "tool_budget_state": "exhausted",
+                "tool_budget_exhausted_reason": _nonempty_str(reason),
+            },
+            collection_key="tool_budget_exhausted_investigations",
+            result_key="tool_budget_state",
+            result_value="exhausted",
+            bound_terminal=False,
+            now_timestamp=now_timestamp,
+        )
 
     def run_fixture_orchestration_cycle(
         self,
@@ -730,20 +761,21 @@ class TrackingDecisionIpcTransport:
         expires_at = normalized.get("expires_at")
         arguments = normalized.get("arguments")
 
-        if request_id is None:
-            errors.append("request_id_required")
-        if investigation_id is None:
-            errors.append("investigation_id_required")
-        if tool_name not in ALLOWLISTED_TOOLS:
-            errors.append("tool_name_not_allowed")
-        if not isinstance(iteration_index, int) or iteration_index < 1 or iteration_index > 2:
-            errors.append("iteration_index_invalid")
-        if not isinstance(created_at, (int, float)):
-            errors.append("created_at_invalid")
-        if not isinstance(expires_at, (int, float)):
-            errors.append("expires_at_invalid")
-        if not isinstance(arguments, dict):
-            errors.append("arguments_invalid")
+        invalid_checks = (
+            (request_id is None, "request_id_required"),
+            (investigation_id is None, "investigation_id_required"),
+            (tool_name not in ALLOWLISTED_TOOLS, "tool_name_not_allowed"),
+            (
+                not isinstance(iteration_index, int) or iteration_index < 1 or iteration_index > 2,
+                "iteration_index_invalid",
+            ),
+            (not isinstance(created_at, (int, float)), "created_at_invalid"),
+            (not isinstance(expires_at, (int, float)), "expires_at_invalid"),
+            (not isinstance(arguments, dict), "arguments_invalid"),
+        )
+        for is_invalid, code in invalid_checks:
+            if is_invalid:
+                errors.append(code)
 
         dedupe_key = _nonempty_str(normalized.get("dedupe_key"))
         if request_id is not None and investigation_id is not None:
@@ -780,36 +812,16 @@ class TrackingDecisionIpcTransport:
         dedupe_key = _nonempty_str(payload.get("dedupe_key"))
         investigation_id = _nonempty_str(payload.get("investigation_id"))
         if dedupe_key is None or investigation_id is None:
-            return {
-                "accepted": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "invalid_request_shape",
-            }
+            return self._outcome_rejected(result_key="accepted", reason="invalid_request_shape")
 
         if investigation_id in state["terminal_investigations"]:
-            return {
-                "accepted": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "terminal_investigation",
-            }
+            return self._outcome_rejected(result_key="accepted", reason="terminal_investigation")
 
         if investigation_id in state["tool_budget_exhausted_investigations"]:
-            return {
-                "accepted": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "tool_budget_exhausted",
-            }
+            return self._outcome_rejected(result_key="accepted", reason="tool_budget_exhausted")
 
         if dedupe_key in state["request_by_dedupe"]:
-            return {
-                "accepted": False,
-                "duplicate": True,
-                "rejected": False,
-                "reason": "duplicate_request",
-            }
+            return self._outcome_duplicate(result_key="accepted", reason="duplicate_request")
 
         _fsync_append_jsonl(self._requests_path, payload)
         state["requests"].append(dict(payload))
@@ -820,12 +832,7 @@ class TrackingDecisionIpcTransport:
             self._compact_requests_file(state=state)
 
         self._persist_indexes(state=state, now_timestamp=now_timestamp)
-        return {
-            "accepted": True,
-            "duplicate": False,
-            "rejected": False,
-            "dedupe_key": dedupe_key,
-        }
+        return self._outcome_success(result_key="accepted", dedupe_key=dedupe_key)
 
     def _append_result_event(
         self,
@@ -836,23 +843,16 @@ class TrackingDecisionIpcTransport:
     ) -> dict[str, Any]:
         validation = self._validate_result_event(payload)
         if not bool(validation.get("valid", False)):
-            return {
-                "published": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "invalid_result_shape",
-                "errors": validation.get("errors", []),
-            }
+            return self._outcome_rejected(
+                result_key="published",
+                reason="invalid_result_shape",
+                errors=validation.get("errors", []),
+            )
 
         normalized = dict(validation["event"])
         result_key = _nonempty_str(normalized.get("idempotency_key"))
         if result_key is None:
-            return {
-                "published": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "invalid_result_shape",
-            }
+            return self._outcome_rejected(result_key="published", reason="invalid_result_shape")
 
         request_id = _nonempty_str(normalized.get("request_id"))
         investigation_id = _nonempty_str(normalized.get("investigation_id"))
@@ -864,27 +864,22 @@ class TrackingDecisionIpcTransport:
             or tool_name is None
             or not isinstance(iteration_index, int)
         ):
-            return {
-                "published": False,
-                "duplicate": False,
-                "rejected": True,
-                "reason": "invalid_result_shape",
-            }
+            return self._outcome_rejected(result_key="published", reason="invalid_result_shape")
 
         request_dedupe = _request_key(investigation_id=investigation_id, request_id=request_id)
         request_event = state["request_by_dedupe"].get(request_dedupe)
+        correlation_error: str | None = None
         if not isinstance(request_event, dict):
+            correlation_error = "unknown_request"
+        elif (
+            request_event.get("tool_name") != tool_name
+            or request_event.get("iteration_index") != iteration_index
+        ):
+            correlation_error = "request_result_shape_mismatch"
+        if correlation_error is not None:
             normalized["status"] = "rejected"
             normalized["error_code"] = "correlation_mismatch"
-            normalized["error"] = "unknown_request"
-        else:
-            if (
-                request_event.get("tool_name") != tool_name
-                or request_event.get("iteration_index") != iteration_index
-            ):
-                normalized["status"] = "rejected"
-                normalized["error_code"] = "correlation_mismatch"
-                normalized["error"] = "request_result_shape_mismatch"
+            normalized["error"] = correlation_error
 
         if investigation_id in state["terminal_investigations"] and normalized.get("status") != "terminal":
             normalized["status"] = "terminal"
@@ -902,33 +897,21 @@ class TrackingDecisionIpcTransport:
             if len(state["results"]) > self._max_result_records:
                 self._compact_results_file(state=state)
             self._persist_indexes(state=state, now_timestamp=now_timestamp)
-            return {
-                "published": False,
-                "duplicate": True,
-                "rejected": False,
-                "idempotency_key": result_key,
-            }
+            return self._outcome_duplicate(result_key="published", idempotency_key=result_key)
 
         _fsync_append_jsonl(self._results_path, normalized)
         state["results"].append(dict(normalized))
         state["terminal_result_keys"].add(result_key)
 
-        status = _nonempty_str(normalized.get("status")) or "rejected"
-        if status in {"terminal", "expired", "rejected", "ok", "timeout", "unavailable", "incompatible", "stale"}:
-            if investigation_id in state["terminal_investigations"]:
-                pass
-
         if len(state["results"]) > self._max_result_records:
             self._compact_results_file(state=state)
 
         self._persist_indexes(state=state, now_timestamp=now_timestamp)
-        return {
-            "published": True,
-            "duplicate": False,
-            "rejected": False,
-            "idempotency_key": result_key,
-            "status": normalized.get("status"),
-        }
+        return self._outcome_success(
+            result_key="published",
+            idempotency_key=result_key,
+            status=normalized.get("status"),
+        )
 
     def _build_request_event_from_decision(
         self,
@@ -1131,6 +1114,50 @@ class TrackingDecisionIpcTransport:
             "event": event,
         }
 
+    def _index_string_set(self, index_payload: dict[str, Any], key: str) -> set[str]:
+        values: set[str] = set()
+        raw = index_payload.get(key)
+        if not isinstance(raw, list):
+            return values
+        for item in raw:
+            normalized = _nonempty_str(item)
+            if normalized is not None:
+                values.add(normalized)
+        return values
+
+    def _index_investigation_state_map(
+        self,
+        *,
+        raw_entries: Any,
+        id_field: str,
+        state_field: str,
+        allowed_states: set[str],
+        reason_field: str,
+        generated_default: float,
+    ) -> dict[str, dict[str, Any]]:
+        entries: dict[str, dict[str, Any]] = {}
+        if not isinstance(raw_entries, list):
+            return entries
+        for item in raw_entries:
+            if not isinstance(item, dict):
+                continue
+            investigation_id = _nonempty_str(item.get(id_field))
+            state = _nonempty_str(item.get(state_field))
+            if investigation_id is None or state not in allowed_states:
+                continue
+            generated_at = item.get("generated_at")
+            entries[investigation_id] = {
+                id_field: investigation_id,
+                state_field: state,
+                reason_field: _nonempty_str(item.get(reason_field)),
+                "generated_at": (
+                    float(generated_at)
+                    if isinstance(generated_at, (int, float))
+                    else float(generated_default)
+                ),
+            }
+        return entries
+
     def _load_state(self, *, now_timestamp: float) -> dict[str, Any]:
         requests = self._load_request_events()
         results = self._load_result_events()
@@ -1161,53 +1188,30 @@ class TrackingDecisionIpcTransport:
             if status in VALID_RESULT_STATUSES:
                 terminal_result_keys.add(result_key)
 
-        delivered_result_keys: set[str] = set()
-        if isinstance(result_index.get("delivered_result_keys"), list):
-            for item in result_index["delivered_result_keys"]:
-                key = _nonempty_str(item)
-                if key is not None:
-                    delivered_result_keys.add(key)
+        delivered_result_keys = self._index_string_set(result_index, "delivered_result_keys")
 
-        terminal_investigations: dict[str, dict[str, Any]] = {}
-        raw_terminal = result_index.get("terminal_investigations")
-        if isinstance(raw_terminal, list):
-            for item in raw_terminal:
-                if not isinstance(item, dict):
-                    continue
-                investigation_id = _nonempty_str(item.get("investigation_id"))
-                state = _nonempty_str(item.get("investigation_state"))
-                if investigation_id is None or state not in TERMINAL_INVESTIGATION_STATES:
-                    continue
-                terminal_investigations[investigation_id] = {
-                    "investigation_id": investigation_id,
-                    "investigation_state": state,
-                    "investigation_termination_reason": _nonempty_str(item.get("investigation_termination_reason")),
-                    "generated_at": float(item.get("generated_at")) if isinstance(item.get("generated_at"), (int, float)) else float(now_timestamp),
-                }
+        terminal_investigations = self._index_investigation_state_map(
+            raw_entries=result_index.get("terminal_investigations"),
+            id_field="investigation_id",
+            state_field="investigation_state",
+            allowed_states=TERMINAL_INVESTIGATION_STATES,
+            reason_field="investigation_termination_reason",
+            generated_default=now_timestamp,
+        )
 
-        tool_budget_exhausted_investigations: dict[str, dict[str, Any]] = {}
-        raw_exhausted = result_index.get("tool_budget_exhausted_investigations")
-        if isinstance(raw_exhausted, list):
-            for item in raw_exhausted:
-                if not isinstance(item, dict):
-                    continue
-                investigation_id = _nonempty_str(item.get("investigation_id"))
-                state = _nonempty_str(item.get("tool_budget_state"))
-                if investigation_id is None or state not in TOOL_BUDGET_EXHAUSTED_STATES:
-                    continue
-                tool_budget_exhausted_investigations[investigation_id] = {
-                    "investigation_id": investigation_id,
-                    "tool_budget_state": state,
-                    "tool_budget_exhausted_reason": _nonempty_str(item.get("tool_budget_exhausted_reason")),
-                    "generated_at": float(item.get("generated_at")) if isinstance(item.get("generated_at"), (int, float)) else float(now_timestamp),
-                }
+        tool_budget_exhausted_investigations = self._index_investigation_state_map(
+            raw_entries=result_index.get("tool_budget_exhausted_investigations"),
+            id_field="investigation_id",
+            state_field="tool_budget_state",
+            allowed_states=TOOL_BUDGET_EXHAUSTED_STATES,
+            reason_field="tool_budget_exhausted_reason",
+            generated_default=now_timestamp,
+        )
 
-        delivered_observation_assessment_keys: set[str] = set()
-        if isinstance(result_index.get("delivered_observation_assessment_keys"), list):
-            for item in result_index["delivered_observation_assessment_keys"]:
-                key = _nonempty_str(item)
-                if key is not None:
-                    delivered_observation_assessment_keys.add(key)
+        delivered_observation_assessment_keys = self._index_string_set(
+            result_index,
+            "delivered_observation_assessment_keys",
+        )
 
         self._bound_terminal_investigations(terminal_investigations)
         self._bound_tool_budget_exhausted_investigations(tool_budget_exhausted_investigations)

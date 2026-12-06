@@ -92,7 +92,7 @@ class AgentCoordinator:
     ) -> ObservationBehaviorSummary:
         history = self.get_track_history(track_id)
 
-        if len(history) < 2:
+        def unresolved(uncertainty: str) -> ObservationBehaviorSummary:
             return ObservationBehaviorSummary(
                 track_id=track_id,
                 created_at=created_at,
@@ -101,36 +101,21 @@ class AgentCoordinator:
                 velocity_z=None,
                 speed=None,
                 confidence=None,
-                uncertainties=["insufficient_history"],
+                uncertainties=[uncertainty],
             )
+
+        if len(history) < 2:
+            return unresolved("insufficient_history")
 
         first = history[-2]
         second = history[-1]
         if first.ground_point is None or second.ground_point is None:
-            return ObservationBehaviorSummary(
-                track_id=track_id,
-                created_at=created_at,
-                sample_count=len(history),
-                velocity_x=None,
-                velocity_z=None,
-                speed=None,
-                confidence=None,
-                uncertainties=["missing_ground_coordinates"],
-            )
+            return unresolved("missing_ground_coordinates")
 
         delta_t = second.timestamp - first.timestamp
 
         if delta_t <= 0:
-            return ObservationBehaviorSummary(
-                track_id=track_id,
-                created_at=created_at,
-                sample_count=len(history),
-                velocity_x=None,
-                velocity_z=None,
-                speed=None,
-                confidence=None,
-                uncertainties=["invalid_timestamps"],
-            )
+            return unresolved("invalid_timestamps")
 
         velocity_x = (second.ground_point.x - first.ground_point.x) / delta_t
         velocity_z = (second.ground_point.z - first.ground_point.z) / delta_t
@@ -186,24 +171,18 @@ class AgentCoordinator:
         history = self.get_track_history(track_id)
         observation_ids = [obs.observation_id for obs in history[-5:]]
 
+        uncertainties = list(summary.uncertainties)
         if summary.speed is None:
-            return ReasoningAssessment(
-                track_id=track_id,
-                created_at=created_at,
-                assessment_label="requires_more_observation",
-                summary="Insufficient evidence for motion assessment.",
-                supporting_observation_ids=observation_ids,
-                uncertainties=summary.uncertainties or ["insufficient_history"],
-            )
-
-        if summary.speed > 2.0:
+            label = "requires_more_observation"
+            text = "Insufficient evidence for motion assessment."
+            uncertainties = uncertainties or ["insufficient_history"]
+        elif summary.speed > 2.0:
             label = "requires_review"
             text = "Track shows comparatively high planar speed and should be reviewed."
         else:
             label = "stable_motion"
             text = "Track motion appears stable in the current observation window."
 
-        uncertainties = list(summary.uncertainties)
         return ReasoningAssessment(
             track_id=track_id,
             created_at=created_at,
@@ -341,6 +320,31 @@ class AgentCoordinator:
     def _is_number(value: Any) -> bool:
         return isinstance(value, (int, float)) and math.isfinite(float(value))
 
+    @staticmethod
+    def _allowed_versions(supported_schema_versions: set[str] | None) -> set[str] | frozenset[str]:
+        return (
+            SUPPORTED_ENVELOPE_SCHEMA_VERSIONS
+            if supported_schema_versions is None
+            else supported_schema_versions
+        )
+
+    @staticmethod
+    def _validate_optional_unit_interval(
+        value: Any,
+        *,
+        errors: list[str],
+        invalid_error: str,
+        out_of_range_message: str,
+        out_of_range_target: list[str],
+    ) -> None:
+        if value is None:
+            return
+        if not AgentCoordinator._is_number(value):
+            errors.append(invalid_error)
+            return
+        if not 0.0 <= float(value) <= 1.0:
+            out_of_range_target.append(out_of_range_message)
+
     def _validate_tracking_claims(self, tracking_claims: TrackingClaims, errors: list[str]) -> None:
         if tracking_claims.association_status not in TRACKING_ASSOCIATION_STATUS_VALUES:
             errors.append("invalid_association_status")
@@ -388,11 +392,7 @@ class AgentCoordinator:
         supported_schema_versions: set[str] | None = None,
         known_message_ids: set[str] | None = None,
     ) -> dict[str, Any]:
-        allowed_versions = (
-            SUPPORTED_ENVELOPE_SCHEMA_VERSIONS
-            if supported_schema_versions is None
-            else supported_schema_versions
-        )
+        allowed_versions = self._allowed_versions(supported_schema_versions)
         errors: list[str] = []
         warnings: list[str] = []
 
@@ -411,17 +411,21 @@ class AgentCoordinator:
         if not self._is_number(envelope.timestamp):
             errors.append("invalid_timestamp")
 
-        if envelope.tracking_confidence is not None:
-            if not self._is_number(envelope.tracking_confidence):
-                errors.append("invalid_tracking_confidence")
-            elif not 0.0 <= float(envelope.tracking_confidence) <= 1.0:
-                errors.append("tracking_confidence_out_of_range")
+        self._validate_optional_unit_interval(
+            envelope.tracking_confidence,
+            errors=errors,
+            invalid_error="invalid_tracking_confidence",
+            out_of_range_message="tracking_confidence_out_of_range",
+            out_of_range_target=errors,
+        )
 
-        if envelope.relative_depth is not None:
-            if not self._is_number(envelope.relative_depth):
-                errors.append("invalid_relative_depth")
-            elif not 0.0 <= float(envelope.relative_depth) <= 1.0:
-                warnings.append("relative_depth_outside_expected_range")
+        self._validate_optional_unit_interval(
+            envelope.relative_depth,
+            errors=errors,
+            invalid_error="invalid_relative_depth",
+            out_of_range_message="relative_depth_outside_expected_range",
+            out_of_range_target=warnings,
+        )
 
         if envelope.pixel_bbox is not None:
             if envelope.pixel_bbox.x2 < envelope.pixel_bbox.x1:
@@ -480,11 +484,7 @@ class AgentCoordinator:
         max_positive_skew_seconds: float | None = None,
         newer_message_policy: Literal["ignore", "warn", "reject"] = "warn",
     ) -> dict[str, Any]:
-        allowed_versions = (
-            SUPPORTED_ENVELOPE_SCHEMA_VERSIONS
-            if supported_schema_versions is None
-            else supported_schema_versions
-        )
+        allowed_versions = self._allowed_versions(supported_schema_versions)
         errors: list[str] = []
         warnings: list[str] = []
 
@@ -515,11 +515,13 @@ class AgentCoordinator:
         if envelope.identity_consistency not in IDENTITY_CONSISTENCY_VALUES:
             errors.append("invalid_identity_consistency")
 
-        if envelope.confidence is not None:
-            if not self._is_number(envelope.confidence):
-                errors.append("invalid_confidence")
-            elif not 0.0 <= float(envelope.confidence) <= 1.0:
-                errors.append("confidence_out_of_range")
+        self._validate_optional_unit_interval(
+            envelope.confidence,
+            errors=errors,
+            invalid_error="invalid_confidence",
+            out_of_range_message="confidence_out_of_range",
+            out_of_range_target=errors,
+        )
 
         if envelope.verification_status in {"supported", "contradicted"} and not envelope.source_evidence_refs:
             errors.append("missing_source_evidence_refs_for_conclusive_verification")
@@ -657,11 +659,7 @@ class AgentCoordinator:
         max_plausible_speed_units_per_second: float = 25.0,
         temporal_tolerance_seconds: float = 1e-3,
     ) -> TrackingEstimateValidationResult:
-        allowed_versions = (
-            SUPPORTED_ENVELOPE_SCHEMA_VERSIONS
-            if supported_schema_versions is None
-            else supported_schema_versions
-        )
+        allowed_versions = self._allowed_versions(supported_schema_versions)
 
         errors: list[str] = []
         warnings: list[str] = []

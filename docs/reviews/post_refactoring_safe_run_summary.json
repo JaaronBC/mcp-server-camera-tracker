@@ -1,0 +1,12 @@
+{
+  "exit_code": 1,
+  "ran_tests": null,
+  "terminal_result": "unknown",
+  "detected_failures": 0,
+  "detected_errors": 1,
+  "detected_skips": 0,
+  "excluded_modules": [
+    "tests/test_orchestration_reasoning_live_llm.py",
+    "tests/test_tracking_scheduler_canary_real_provider.py"
+  ]
+}

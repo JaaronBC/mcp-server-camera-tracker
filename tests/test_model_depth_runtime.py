@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -27,6 +28,81 @@ class TestDepthExtraction(unittest.TestCase):
 
 
 class TestModelDepthRuntime(unittest.TestCase):
+    def test_measurement_tracks_actual_torch_device(self) -> None:
+        runtime = ModelDepthRuntime(
+            enabled=True,
+            model_path=__import__("pathlib").Path("/tmp/yolo26n-depth.pt"),
+            target_hz=500.0,
+            max_frame_age_seconds=1.0,
+            min_finite_ratio=0.95,
+            min_positive_ratio=0.95,
+            device_preference="cpu",
+            infer_fn=lambda _frame, _device: _DepthWrapper(torch.ones((1, 6, 6), dtype=torch.float32, device="cpu")),
+        )
+        frame = np.zeros((10, 10, 3), dtype=np.uint8)
+
+        submitted = runtime.maybe_submit_frame(
+            frame_reference="frame-device",
+            frame_timestamp=time.time(),
+            frame=frame,
+        )
+        self.assertTrue(submitted["submitted"])
+
+        for _ in range(50):
+            measurement, meta = runtime.pop_measurement_for_frame(frame_reference="frame-device")
+            if measurement is not None:
+                self.assertTrue(meta["available"])
+                self.assertEqual(measurement.device, "cpu")
+                self.assertEqual(measurement.requested_device, "cpu")
+                self.assertIsNone(measurement.device_fallback_reason)
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("Expected depth measurement for actual device verification")
+        runtime.shutdown()
+
+    def test_mps_failure_falls_back_to_cpu_explicitly(self) -> None:
+        def _infer_with_mps_failure(_frame: np.ndarray, device: str):
+            if device == "mps":
+                raise RuntimeError("synthetic_mps_failure")
+            return np.ones((6, 6), dtype=np.float32)
+
+        with patch("camera_tracker.perception.model_depth_runtime._mps_available", return_value=True):
+            runtime = ModelDepthRuntime(
+                enabled=True,
+                model_path=__import__("pathlib").Path("/tmp/yolo26n-depth.pt"),
+                target_hz=500.0,
+                max_frame_age_seconds=1.0,
+                min_finite_ratio=0.95,
+                min_positive_ratio=0.95,
+                device_preference="mps",
+                infer_fn=_infer_with_mps_failure,
+            )
+
+        frame = np.zeros((10, 10, 3), dtype=np.uint8)
+        submitted = runtime.maybe_submit_frame(
+            frame_reference="frame-fallback",
+            frame_timestamp=time.time(),
+            frame=frame,
+        )
+        self.assertTrue(submitted["submitted"])
+
+        for _ in range(50):
+            measurement, meta = runtime.pop_measurement_for_frame(frame_reference="frame-fallback")
+            if measurement is not None:
+                self.assertTrue(meta["available"])
+                self.assertEqual(measurement.requested_device, "mps")
+                self.assertEqual(measurement.device, "cpu")
+                self.assertEqual(measurement.device_fallback_reason, "mps_inference_failed")
+                self.assertIn("model_depth_device_fallback_cpu", measurement.quality_flags)
+                self.assertIn("model_depth_device_mismatch", measurement.quality_flags)
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("Expected depth measurement with explicit CPU fallback")
+
+        runtime.shutdown()
+
     def test_disabled_feature_returns_disabled_status(self) -> None:
         runtime = ModelDepthRuntime(
             enabled=False,

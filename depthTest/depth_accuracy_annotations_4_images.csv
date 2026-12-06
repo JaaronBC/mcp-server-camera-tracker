@@ -1,0 +1,5 @@
+fixture_id,stationary_object_id,frame_path,object_label,measured_distance_m,split,notes,bbox_x1,bbox_y1,bbox_x2,bbox_y2
+fixture_cal_001,obj_cal_001,/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/depthTest/images.jpeg,object_1,,calibration,fill measured_distance_m in meters,,,,
+fixture_cal_002,obj_cal_002,/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/depthTest/images (1).jpeg,object_2,,calibration,fill measured_distance_m in meters,,,,
+fixture_eval_001,obj_eval_001,/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/depthTest/images (2).jpeg,object_3,,evaluation,fill measured_distance_m in meters,,,,
+fixture_eval_002,obj_eval_002,/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/depthTest/images (3).jpeg,object_4,,evaluation,fill measured_distance_m in meters,,,,
