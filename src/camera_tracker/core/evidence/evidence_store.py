@@ -70,7 +70,9 @@ class TrackingEvidenceStore:
         self._lock = threading.Lock()
         self._pending_frames: set[str] = set()
         self._cleanup_tick = 0
+        self._cleanup_enqueued = False
         self._admission_capacity_evictions = 0
+        self._known_frame_count: int | None = None
 
         self._frame_ids = deque(maxlen=self._max_frame_records)
         self._detection_ids = deque(maxlen=self._max_detection_records)
@@ -425,7 +427,40 @@ class TrackingEvidenceStore:
         self._cleanup_tick += 1
         if self._cleanup_tick % 20 != 0:
             return
-        self.cleanup(now_timestamp=now)
+
+        with self._lock:
+            if self._cleanup_enqueued:
+                return
+            self._cleanup_enqueued = True
+
+        try:
+            self._tasks.put_nowait(("cleanup", {"now_timestamp": float(now)}))
+        except queue.Full:
+            with self._lock:
+                self._cleanup_enqueued = False
+
+    def _count_frame_records_on_disk(self) -> int:
+        count = 0
+        for path in self._refs_dir.glob("frame-*.json"):
+            if path.is_file():
+                count += 1
+        return count
+
+    def _known_frame_count_locked(self) -> int:
+        if self._known_frame_count is None:
+            try:
+                self._known_frame_count = max(0, int(self._count_frame_records_on_disk()))
+            except Exception:
+                self._known_frame_count = 0
+        return self._known_frame_count
+
+    def _increment_known_frame_count_locked(self, amount: int = 1) -> None:
+        current = self._known_frame_count_locked()
+        self._known_frame_count = max(0, current + max(0, int(amount)))
+
+    def _decrement_known_frame_count_locked(self, amount: int = 1) -> None:
+        current = self._known_frame_count_locked()
+        self._known_frame_count = max(0, current - max(0, int(amount)))
 
     def _admit_frame_slot(
         self,
@@ -435,6 +470,21 @@ class TrackingEvidenceStore:
         metadata: dict[str, Any],
         metadata_path: Path,
     ) -> dict[str, Any]:
+        with self._lock:
+            known_frame_count = self._known_frame_count_locked()
+
+        if known_frame_count < self._max_frame_records:
+            try:
+                _json_write(metadata_path, metadata)
+            except Exception:
+                return {"admitted": False, "status": "dropped_storage_error"}
+
+            with self._lock:
+                self._pending_frames.add(new_frame_id)
+                self._frame_ids.append(new_frame_id)
+                self._increment_known_frame_count_locked()
+            return {"admitted": True, "status": "ok"}
+
         protection_lock = EvidenceProtectionLock(self._root_dir)
         if not protection_lock.acquire(timeout_seconds=self._cleanup_lock_timeout_seconds):
             return {"admitted": False, "status": "dropped_storage_lock_unavailable"}
@@ -472,12 +522,14 @@ class TrackingEvidenceStore:
                     with self._lock:
                         self._pending_frames.discard(frame_id)
                 with self._lock:
+                    self._decrement_known_frame_count_locked()
                     self._admission_capacity_evictions += 1
 
             _json_write(metadata_path, metadata)
             with self._lock:
                 self._pending_frames.add(new_frame_id)
                 self._frame_ids.append(new_frame_id)
+                self._increment_known_frame_count_locked()
 
             return {"admitted": True, "status": "ok"}
         except Exception:
@@ -489,6 +541,7 @@ class TrackingEvidenceStore:
         now = float(self._clock()) if now_timestamp is None else float(now_timestamp)
         removed_expired = 0
         removed_capacity = 0
+        removed_frame_records = 0
         capacity_blocked_all_protected = 0
 
         protection_lock = EvidenceProtectionLock(self._root_dir)
@@ -549,6 +602,7 @@ class TrackingEvidenceStore:
                         with self._lock:
                             self._pending_frames.discard(frame_id)
                     removed_expired += 1
+                    removed_frame_records += 1
 
             frame_records = self._sorted_records(kind="frame")
             while len(frame_records) > self._max_frame_records:
@@ -577,6 +631,7 @@ class TrackingEvidenceStore:
                     with self._lock:
                         self._pending_frames.discard(frame_id)
                 removed_capacity += 1
+                removed_frame_records += 1
 
             detection_records = self._sorted_records(kind="detection")
             while len(detection_records) > self._max_detection_records:
@@ -596,6 +651,10 @@ class TrackingEvidenceStore:
                 _, path = envelope_records.pop(0)
                 path.unlink(missing_ok=True)
                 removed_capacity += 1
+
+            if removed_frame_records > 0:
+                with self._lock:
+                    self._decrement_known_frame_count_locked(removed_frame_records)
         finally:
             protection_lock.release()
 
@@ -644,6 +703,19 @@ class TrackingEvidenceStore:
 
             if task_type == "write_frame":
                 self._write_frame_payload(payload)
+            elif task_type == "cleanup":
+                try:
+                    now_timestamp = payload.get("now_timestamp") if isinstance(payload, dict) else None
+                    self.cleanup(
+                        now_timestamp=(
+                            float(now_timestamp)
+                            if isinstance(now_timestamp, (int, float))
+                            else float(self._clock())
+                        )
+                    )
+                finally:
+                    with self._lock:
+                        self._cleanup_enqueued = False
 
             self._tasks.task_done()
 

@@ -927,6 +927,214 @@ class TestTrackingEvidencePackaging(unittest.TestCase):
             ]
             self.assertEqual(len(matching_ids), 1)
 
+    def test_known_frame_count_consistent_after_admission_eviction_expiration_and_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(
+                evidence_root,
+                max_age_seconds=0.05,
+                max_frame_records=2,
+                max_detection_records=100,
+                max_envelope_records=100,
+            )
+            resolver = TrackingEvidenceResolver(evidence_root)
+
+            frame_a = store.register_frame(
+                frame=np.zeros((16, 16, 3), dtype=np.uint8),
+                timestamp=5100.0,
+                width=16,
+                height=16,
+            )
+            frame_b = store.register_frame(
+                frame=np.zeros((16, 16, 3), dtype=np.uint8),
+                timestamp=5100.1,
+                width=16,
+                height=16,
+            )
+            self.assertTrue(self._wait_for_frame_available(resolver, frame_a.frame_reference, timeout_seconds=1.5))
+            self.assertTrue(self._wait_for_frame_available(resolver, frame_b.frame_reference, timeout_seconds=1.5))
+
+            with store._lock:
+                self.assertEqual(store._known_frame_count_locked(), 2)
+
+            frame_c = store.register_frame(
+                frame=np.zeros((16, 16, 3), dtype=np.uint8),
+                timestamp=5100.2,
+                width=16,
+                height=16,
+            )
+            self.assertTrue(self._wait_for_frame_available(resolver, frame_c.frame_reference, timeout_seconds=1.5))
+
+            refs_dir = evidence_root / "refs"
+            frame_ref_count_after_eviction = len(list(refs_dir.glob("frame-*.json")))
+            with store._lock:
+                self.assertEqual(store._known_frame_count_locked(), frame_ref_count_after_eviction)
+                self.assertLessEqual(store._known_frame_count_locked(), 2)
+
+            time.sleep(0.07)
+            store.cleanup(now_timestamp=time.time())
+            frame_ref_count_after_cleanup = len(list(refs_dir.glob("frame-*.json")))
+            with store._lock:
+                self.assertEqual(store._known_frame_count_locked(), frame_ref_count_after_cleanup)
+
+            resolver.shutdown()
+            store.shutdown()
+
+            restarted_store = TrackingEvidenceStore(
+                evidence_root,
+                max_age_seconds=0.05,
+                max_frame_records=2,
+                max_detection_records=100,
+                max_envelope_records=100,
+            )
+            try:
+                expected_count = len(list(refs_dir.glob("frame-*.json")))
+                with restarted_store._lock:
+                    self.assertEqual(restarted_store._known_frame_count_locked(), expected_count)
+            finally:
+                restarted_store.shutdown()
+
+    def test_deferred_cleanup_keeps_expired_references_inaccessible_before_deletion(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(
+                evidence_root,
+                max_age_seconds=0.01,
+                max_frame_records=8,
+            )
+            resolver = TrackingEvidenceResolver(evidence_root)
+
+            record = store.register_frame(
+                frame=np.zeros((12, 12, 3), dtype=np.uint8),
+                timestamp=5200.0,
+                width=12,
+                height=12,
+            )
+            self.assertTrue(self._wait_for_frame_available(resolver, record.frame_reference, timeout_seconds=1.5))
+
+            future_now = time.time() + 1.5
+
+            expired_resolution = resolver.resolve_reference(record.frame_reference, now_timestamp=future_now)
+            self.assertFalse(expired_resolution["valid"])
+            self.assertEqual(expired_resolution["status"], "expired_reference")
+
+            store.cleanup(now_timestamp=future_now)
+            removed_resolution = resolver.resolve_reference(record.frame_reference, now_timestamp=future_now)
+            self.assertFalse(removed_resolution["valid"])
+            self.assertIn(removed_resolution["status"], {"missing_reference", "expired_reference"})
+
+            resolver.shutdown()
+            store.shutdown()
+
+    def test_cleanup_tasks_do_not_accumulate_when_cleanup_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            store = TrackingEvidenceStore(root / "tracking_evidence")
+
+            cleanup_started = threading.Event()
+            release_cleanup = threading.Event()
+            cleanup_put_count = 0
+
+            original_cleanup = store.cleanup
+            original_put_nowait = store._tasks.put_nowait
+
+            def _blocked_cleanup(*, now_timestamp=None):
+                cleanup_started.set()
+                release_cleanup.wait(timeout=1.0)
+                return original_cleanup(now_timestamp=now_timestamp)
+
+            def _counting_put_nowait(item):
+                nonlocal cleanup_put_count
+                if isinstance(item, tuple) and len(item) > 0 and item[0] == "cleanup":
+                    cleanup_put_count += 1
+                return original_put_nowait(item)
+
+            try:
+                with mock.patch.object(store, "cleanup", side_effect=_blocked_cleanup):
+                    with mock.patch.object(store._tasks, "put_nowait", side_effect=_counting_put_nowait):
+                        store._cleanup_tick = 19
+                        store._cleanup_maybe(time.time())
+                        self.assertTrue(cleanup_started.wait(timeout=1.0))
+
+                        for _ in range(200):
+                            store._cleanup_maybe(time.time())
+
+                        self.assertEqual(cleanup_put_count, 1)
+            finally:
+                release_cleanup.set()
+                store.shutdown()
+
+    def test_shutdown_handles_pending_cleanup_task_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            store = TrackingEvidenceStore(root / "tracking_evidence")
+
+            original_cleanup = store.cleanup
+
+            def _slow_cleanup(*, now_timestamp=None):
+                time.sleep(0.35)
+                return original_cleanup(now_timestamp=now_timestamp)
+
+            with mock.patch.object(store, "cleanup", side_effect=_slow_cleanup):
+                store._cleanup_tick = 19
+                store._cleanup_maybe(time.time())
+
+                started = time.perf_counter()
+                store.shutdown()
+                elapsed = time.perf_counter() - started
+
+            self.assertLess(elapsed, 1.5)
+
+    def test_sustained_synthetic_workload_keeps_queue_and_disk_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(
+                evidence_root,
+                max_age_seconds=120.0,
+                max_frame_records=120,
+                max_detection_records=1000,
+                max_envelope_records=1000,
+            )
+
+            max_observed_queue_size = 0
+            records = 1200
+            for index in range(records):
+                store.register_frame(
+                    frame=np.zeros((16, 16, 3), dtype=np.uint8),
+                    timestamp=5300.0 + (index * 0.001),
+                    width=16,
+                    height=16,
+                )
+                queue_size = store._tasks.qsize()
+                if queue_size > max_observed_queue_size:
+                    max_observed_queue_size = queue_size
+                if index % 120 == 0:
+                    time.sleep(0.002)
+
+            deadline = time.perf_counter() + 2.0
+            while time.perf_counter() < deadline:
+                with store._lock:
+                    pending_count = len(store._pending_frames)
+                if pending_count == 0:
+                    break
+                time.sleep(0.01)
+
+            store.cleanup(now_timestamp=time.time())
+
+            frame_refs = list((evidence_root / "refs").glob("frame-*.json"))
+            frame_payloads = list((evidence_root / "frames").glob("frame-*.jpg"))
+            self.assertLessEqual(max_observed_queue_size, 32)
+            self.assertLessEqual(len(frame_refs), 120)
+            self.assertLessEqual(len(frame_payloads), 120)
+
+            with store._lock:
+                self.assertLessEqual(len(store._pending_frames), 120)
+
+            store.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
