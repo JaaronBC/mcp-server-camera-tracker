@@ -117,19 +117,56 @@ def build_tracking_agent_status_from_state(state: Any) -> dict[str, Any]:
     }
 
 
+def resolve_coordinate_system(
+    *,
+    mapping_mode: Any,
+    calibration_status: Any,
+    tracks: list[RadarTrackSnapshot] | None = None,
+) -> str:
+    normalized_mode = (
+        mapping_mode.strip()
+        if isinstance(mapping_mode, str) and mapping_mode.strip()
+        else "relative_image_plane"
+    )
+    if normalized_mode == "simulation_fallback":
+        return "simulation_fallback"
+
+    observed_tracks = tracks if isinstance(tracks, list) else []
+    if observed_tracks:
+        all_calibrated = True
+        for snapshot in observed_tracks:
+            kind = getattr(snapshot, "position_kind", None)
+            unit = getattr(snapshot, "ground_coordinate_unit", None)
+            is_calibrated = (
+                kind == "calibrated_ground_plane"
+                and isinstance(unit, str)
+                and bool(unit.strip())
+                and unit != "relative_units"
+            )
+            if not is_calibrated:
+                all_calibrated = False
+                break
+        if all_calibrated:
+            return "calibrated_ground_plane"
+        return "relative_image_plane"
+
+    return normalized_mode if normalized_mode != "calibrated_ground_plane" else "relative_image_plane"
+
+
 def collect_radar_publish_snapshot(state: Any) -> dict[str, Any]:
     with state.lock:
         snapshot_tracks = list(state.active_tracks.values())
-        coordinate_system = state.mapping_mode
+        coordinate_system = resolve_coordinate_system(
+            mapping_mode=state.mapping_mode,
+            calibration_status=state.calibration_status,
+            tracks=snapshot_tracks,
+        )
         camera_status = state.camera_status
         detector_status = state.detector_status
         calibration_status = state.calibration_status
         last_observation_time = state.last_observation_time
         tracking_agent_observation = state.latest_tracking_agent_observation
         tracking_agent_status = build_tracking_agent_status_from_state(state)
-
-    if calibration_status == "loaded" and coordinate_system != "simulation_fallback":
-        coordinate_system = "calibrated_ground_plane"
 
     return {
         "tracks": snapshot_tracks,

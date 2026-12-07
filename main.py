@@ -394,6 +394,22 @@ async def _run_tracking_decision_ipc_mcp_cycle(
         except Exception:
             pass
 
+    def _mark_terminal_investigation_if_needed(
+        *,
+        investigation_id: str | None,
+        reason: str,
+    ) -> None:
+        if investigation_id is None:
+            return
+        try:
+            transport.mark_terminal_investigation(
+                investigation_id=investigation_id,
+                state="resolved",
+                reason=reason,
+            )
+        except Exception:
+            pass
+
     for request in requests:
         request_id = _nonempty_str(request.get("request_id"))
         investigation_id = _nonempty_str(request.get("investigation_id"))
@@ -574,10 +590,16 @@ async def _run_tracking_decision_ipc_mcp_cycle(
         elif bool(publish.get("published", False)):
             published_count += 1
             terminal_reason = error_code or status
-            _persist_tool_budget_exhaustion_if_needed(
-                investigation_id=investigation_id,
-                reason=terminal_reason,
-            )
+            if status == "ok":
+                _mark_terminal_investigation_if_needed(
+                    investigation_id=investigation_id,
+                    reason=terminal_reason,
+                )
+            else:
+                _persist_tool_budget_exhaustion_if_needed(
+                    investigation_id=investigation_id,
+                    reason=terminal_reason,
+                )
 
     return {
         "pending_count": int(pending.get("pending_count", 0)),

@@ -617,6 +617,23 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
             self.assertEqual(polled["result_count"], 1)
             self.assertEqual(polled["results"][0]["status"], "timeout")
 
+            second_submit = dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-timeout", request_id="req-timeout-2"),
+                now_timestamp=now + 0.3,
+            )
+            self.assertTrue(second_submit["rejected"])
+            self.assertEqual(second_submit["reason"], "tool_budget_exhausted")
+
+            result_index = json.loads((root / "latest_tracking_decision_result_index.json").read_text(encoding="utf-8"))
+            exhausted = result_index.get("tool_budget_exhausted_investigations")
+            self.assertIsInstance(exhausted, list)
+            self.assertEqual(len(exhausted), 1)
+            self.assertEqual(exhausted[0].get("investigation_id"), "inv-timeout")
+
+            terminal = result_index.get("terminal_investigations")
+            self.assertIsInstance(terminal, list)
+            self.assertEqual(len(terminal), 0)
+
     async def test_enforces_one_mcp_call_per_investigation_across_cycles_and_restart(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -644,7 +661,20 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
                 now_timestamp=now + 0.1,
             )
             self.assertTrue(second_submit["rejected"])
-            self.assertEqual(second_submit["reason"], "tool_budget_exhausted")
+            self.assertEqual(second_submit["reason"], "terminal_investigation")
+
+            result_index = json.loads((root / "latest_tracking_decision_result_index.json").read_text(encoding="utf-8"))
+            exhausted = result_index.get("tool_budget_exhausted_investigations")
+            self.assertIsInstance(exhausted, list)
+            self.assertEqual(len(exhausted), 0)
+
+            terminal = result_index.get("terminal_investigations")
+            self.assertIsInstance(terminal, list)
+            self.assertEqual(len(terminal), 1)
+            self.assertEqual(terminal[0].get("investigation_id"), "inv-once")
+
+            terminal_reason = terminal[0].get("investigation_termination_reason")
+            self.assertIn(terminal_reason, {"ok", None})
 
             restarted_orchestration_transport = _transport(root, role="orchestration")
             await main._run_tracking_decision_ipc_mcp_cycle(
@@ -654,6 +684,137 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
                 tool_timeout_seconds=0.5,
             )
             self.assertEqual(session.call_count, 1)
+
+    async def test_failed_request_validation_does_not_consume_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeSession(payload={"available": True, "state": "recorded_observation"})
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(
+                    investigation_id="inv-invalid-budget",
+                    request_id="req-invalid-budget",
+                    arguments={},
+                ),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            self.assertEqual(session.call_count, 0)
+
+            second_submit = dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(
+                    investigation_id="inv-invalid-budget",
+                    request_id="req-after-invalid",
+                    arguments={"track_id": "track-1"},
+                ),
+                now_timestamp=now + 0.2,
+            )
+            self.assertTrue(second_submit["accepted"])
+
+            result_index = json.loads((root / "latest_tracking_decision_result_index.json").read_text(encoding="utf-8"))
+            exhausted = result_index.get("tool_budget_exhausted_investigations")
+            self.assertIsInstance(exhausted, list)
+            self.assertEqual(len(exhausted), 0)
+
+            terminal = result_index.get("terminal_investigations")
+            self.assertIsInstance(terminal, list)
+            self.assertEqual(len(terminal), 0)
+
+    async def test_non_ok_tool_result_marks_budget_exhausted(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeSession(payload={"available": False, "error": "track_evidence_unavailable"})
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-unavailable", request_id="req-unavailable-1"),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.1)
+            self.assertEqual(polled["result_count"], 1)
+            self.assertEqual(polled["results"][0]["status"], "unavailable")
+
+            second_submit = dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-unavailable", request_id="req-unavailable-2"),
+                now_timestamp=now + 0.2,
+            )
+            self.assertTrue(second_submit["rejected"])
+            self.assertEqual(second_submit["reason"], "tool_budget_exhausted")
+
+            result_index = json.loads((root / "latest_tracking_decision_result_index.json").read_text(encoding="utf-8"))
+            exhausted = result_index.get("tool_budget_exhausted_investigations")
+            self.assertIsInstance(exhausted, list)
+            self.assertEqual(len(exhausted), 1)
+            self.assertEqual(exhausted[0].get("investigation_id"), "inv-unavailable")
+
+            terminal = result_index.get("terminal_investigations")
+            self.assertIsInstance(terminal, list)
+            self.assertEqual(len(terminal), 0)
+
+    async def test_terminal_state_blocks_dispatch_without_budget_exhaustion(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeSession(payload={"available": True, "state": "recorded_observation"})
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-terminal", request_id="req-terminal-1"),
+                now_timestamp=now,
+            )
+
+            orchestration_transport.mark_terminal_investigation(
+                investigation_id="inv-terminal",
+                state="closed",
+                reason="pre_closed",
+                now_timestamp=now + 0.01,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            self.assertEqual(session.call_count, 0)
+
+            polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.2)
+            self.assertEqual(polled["result_count"], 1)
+            self.assertEqual(polled["results"][0]["status"], "terminal")
+
+            second_submit = dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-terminal", request_id="req-terminal-2"),
+                now_timestamp=now + 0.3,
+            )
+            self.assertTrue(second_submit["rejected"])
+            self.assertEqual(second_submit["reason"], "terminal_investigation")
+
+            result_index = json.loads((root / "latest_tracking_decision_result_index.json").read_text(encoding="utf-8"))
+            exhausted = result_index.get("tool_budget_exhausted_investigations")
+            self.assertIsInstance(exhausted, list)
+            self.assertEqual(len(exhausted), 0)
 
     async def test_lookup_results_for_request_does_not_consume_dashboard_results(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

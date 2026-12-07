@@ -10,6 +10,7 @@ import cv2
 from camera_tracker.perception.geometry import ground_to_radar_screen
 from camera_tracker.perception.tracking_types import RadarTrackSnapshot
 from camera_tracker.perception.runtime_support import build_relative_depth_coverage_text, compute_relative_depth_coverage
+from camera_tracker.core.observability.state_publisher import resolve_coordinate_system
 
 from .config import (
     CAPTURES_DIR,
@@ -25,6 +26,43 @@ from .state import SharedDashboardState
 
 AGENT_EVENTS_PATH = CAPTURES_DIR / "agent_events.jsonl"
 AGENT_EVENT_FRESHNESS_SECONDS = 30.0
+
+
+def _format_ground_detail_line(selected: RadarTrackSnapshot) -> str:
+    unit = (
+        selected.ground_coordinate_unit
+        if isinstance(selected.ground_coordinate_unit, str) and selected.ground_coordinate_unit.strip()
+        else "unknown_units"
+    )
+    return f"ground [{unit}]: ({selected.ground_position.x:.2f}, {selected.ground_position.z:.2f})"
+
+
+def _build_radar_panel_title(
+    *,
+    mapping_mode: str,
+    tracks: dict[str, RadarTrackSnapshot],
+) -> str:
+    if mapping_mode == "simulation_fallback":
+        return "Ground-Plane Radar (simulation_fallback, unit=relative_units)"
+
+    if mapping_mode == "calibrated_ground_plane":
+        units = {
+            snapshot.ground_coordinate_unit.strip()
+            for snapshot in tracks.values()
+            if isinstance(snapshot.ground_coordinate_unit, str)
+            and snapshot.ground_coordinate_unit.strip()
+            and snapshot.position_kind == "calibrated_ground_plane"
+            and snapshot.ground_coordinate_unit != "relative_units"
+        }
+        if len(units) == 1:
+            unit_text = next(iter(units))
+        elif len(units) > 1:
+            unit_text = "mixed_units"
+        else:
+            unit_text = "unknown_units"
+        return f"Ground-Plane Radar (calibrated_ground_plane, unit={unit_text})"
+
+    return "Ground-Plane Radar (relative_image_plane, unit=relative_units)"
 
 
 def _load_latest_agent_event(
@@ -270,16 +308,23 @@ def draw_radar_panel(
 
 def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
     with state.lock:
+        calibration_status = state.calibration_status
+        tracks = dict(state.active_tracks)
+        mapping_mode = resolve_coordinate_system(
+            mapping_mode=state.mapping_mode,
+            calibration_status=calibration_status,
+            tracks=list(tracks.values()),
+        )
         return {
             "running": state.running,
             "camera_status": state.camera_status,
             "detector_status": state.detector_status,
             "video_path": state.video_path,
             "input_error": state.input_error,
-            "calibration_status": state.calibration_status,
-            "mapping_mode": state.mapping_mode,
+            "calibration_status": calibration_status,
+            "mapping_mode": mapping_mode,
             "latest_frame": state.latest_annotated_frame,
-            "tracks": dict(state.active_tracks),
+            "tracks": tracks,
             "trails": {
                 key: deque(value, maxlen=RADAR_TRAIL_LENGTH)
                 for key, value in state.track_trails.items()
@@ -494,7 +539,7 @@ def _render_selected_track_details(
             if selected.pixel_position is None
             else f"pixel: ({selected.pixel_position.x:.1f}, {selected.pixel_position.y:.1f})"
         ),
-        f"ground: ({selected.ground_position.x:.2f}, {selected.ground_position.z:.2f})",
+        _format_ground_detail_line(selected),
         (
             "relative_depth: n/a"
             if selected.relative_depth is None
@@ -612,7 +657,7 @@ def render_dashboard(state: SharedDashboardState) -> None:
         )
         cv2.putText(
             radar_panel,
-            "Ground-Plane Radar (relative units)",
+            _build_radar_panel_title(mapping_mode=mapping_mode, tracks=tracks),
             (18, 30),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.7,
