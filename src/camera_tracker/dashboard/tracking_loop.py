@@ -1089,6 +1089,40 @@ def _capture_frame_or_mark_error(state: SharedDashboardState, camera) -> tuple[b
     return True, frame
 
 
+def _read_video_source_timestamp_seconds(camera: Any) -> float | None:
+    try:
+        pos_msec = camera.get(cv2.CAP_PROP_POS_MSEC)
+    except Exception:
+        return None
+
+    if not isinstance(pos_msec, (int, float)):
+        return None
+    if pos_msec < 0.0:
+        return None
+    source_seconds = float(pos_msec) / 1000.0
+    if source_seconds != source_seconds:
+        return None
+    if source_seconds == float("inf") or source_seconds == float("-inf"):
+        return None
+    return source_seconds
+
+
+def _resolve_recorded_frame_timestamp_seconds(
+    *,
+    source_timestamp_seconds: float | None,
+    fallback_elapsed_seconds: float,
+    previous_timestamp_seconds: float | None,
+) -> float:
+    candidate = source_timestamp_seconds
+    if not isinstance(candidate, (int, float)):
+        candidate = float(max(0.0, fallback_elapsed_seconds))
+
+    resolved = float(candidate)
+    if isinstance(previous_timestamp_seconds, (int, float)):
+        resolved = max(float(previous_timestamp_seconds), resolved)
+    return resolved
+
+
 def _run_detection_or_mark_error(state: SharedDashboardState, model: YOLO, frame):
     try:
         result = model.track(
@@ -3034,6 +3068,8 @@ def run_live_tracking_loop(
     udp_socket = resources.udp_socket
     tracking_runtime = resources.tracking_runtime
     model_depth_runtime = resources.model_depth_runtime
+    recorded_fallback_monotonic_start: float | None = None
+    recorded_previous_timestamp: float | None = None
 
     try:
         while True:
@@ -3063,8 +3099,25 @@ def run_live_tracking_loop(
                     continue
             assert frame is not None
 
-            now = time.time()
-            frame_reference = f"frame-{int(now * 1_000_000)}"
+            wall_clock_now = time.time()
+            monotonic_now = time.perf_counter()
+
+            if is_video_file:
+                source_frame_timestamp = _read_video_source_timestamp_seconds(camera)
+                if recorded_fallback_monotonic_start is None:
+                    recorded_fallback_monotonic_start = monotonic_now
+                fallback_elapsed = monotonic_now - recorded_fallback_monotonic_start
+                frame_timestamp = _resolve_recorded_frame_timestamp_seconds(
+                    source_timestamp_seconds=source_frame_timestamp,
+                    fallback_elapsed_seconds=fallback_elapsed,
+                    previous_timestamp_seconds=recorded_previous_timestamp,
+                )
+                recorded_previous_timestamp = frame_timestamp
+            else:
+                frame_timestamp = wall_clock_now
+
+            now = wall_clock_now
+            frame_reference = f"frame-{int(wall_clock_now * 1_000_000)}"
             with state.lock:
                 state.camera_status = "connected"
                 state.detector_status = "running"
@@ -3090,10 +3143,12 @@ def run_live_tracking_loop(
             if model_depth_runtime is not None:
                 model_depth_measurement, model_depth_meta = model_depth_runtime.pop_measurement_for_frame(
                     frame_reference=frame_reference,
-                    now=now,
+                    now=frame_timestamp,
                 )
                 if model_depth_measurement is None:
-                    model_depth_measurement, model_depth_meta = model_depth_runtime.pop_latest_measurement(now=now)
+                    model_depth_measurement, model_depth_meta = model_depth_runtime.pop_latest_measurement(
+                        now=frame_timestamp,
+                    )
                 if isinstance(model_depth_meta, dict):
                     freshness_value = model_depth_meta.get("freshness_seconds")
                     if isinstance(freshness_value, (int, float)):
@@ -3114,6 +3169,8 @@ def run_live_tracking_loop(
                 model_depth_freshness_seconds=model_depth_freshness_seconds,
                 model_depth_sample_margin_ratio=TRACKING_MODEL_DEPTH_SAMPLE_MARGIN_RATIO,
             )
+            for candidate in tracking_candidates:
+                candidate.timestamp = float(frame_timestamp)
             if model_depth_measurement is None and isinstance(model_depth_meta, dict):
                 reason = model_depth_meta.get("reason")
                 if isinstance(reason, str) and reason:
@@ -3122,13 +3179,13 @@ def run_live_tracking_loop(
             if model_depth_runtime is not None:
                 model_depth_runtime.maybe_submit_frame(
                     frame_reference=frame_reference,
-                    frame_timestamp=now,
+                    frame_timestamp=frame_timestamp,
                     frame=frame,
                     detection_snapshots=[
                         {
                             "track_id": str(candidate.yolo_track_id),
                             "detection_id": str(candidate.detection_id),
-                            "timestamp": float(candidate.timestamp),
+                            "timestamp": float(frame_timestamp),
                             "pixel_bbox": candidate.pixel_bbox.to_dict(),
                             "detection_reference": candidate.detection_reference,
                             "app_identity_id": candidate.app_identity_id,

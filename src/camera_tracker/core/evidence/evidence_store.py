@@ -59,6 +59,10 @@ class TrackingEvidenceStore:
         self._max_detection_records = max(1, int(max_detection_records))
         self._max_envelope_records = max(1, int(max_envelope_records))
         self._cleanup_lock_timeout_seconds = max(0.0, float(cleanup_lock_timeout_seconds))
+        self._write_lock_retry_attempts = 5
+        self._write_lock_retry_backoff_seconds = 0.001
+        self._write_lock_acquire_timeout_seconds = max(self._cleanup_lock_timeout_seconds, 0.002)
+        self._write_lock_requeue_limit = 24
         self._clock = clock or time.time
 
         self._process_nonce = _safe_value(process_nonce, "") if process_nonce else uuid.uuid4().hex[:12]
@@ -74,6 +78,8 @@ class TrackingEvidenceStore:
 
         self._tasks: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=32)
         self._stop_event = threading.Event()
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_complete = False
         self._worker = threading.Thread(target=self._run_worker, daemon=True)
         self._worker.start()
 
@@ -82,12 +88,17 @@ class TrackingEvidenceStore:
         return self._process_nonce
 
     def shutdown(self) -> None:
-        self._stop_event.set()
-        try:
-            self._tasks.put_nowait(("shutdown", {}))
-        except queue.Full:
-            pass
-        self._worker.join(timeout=1.0)
+        with self._shutdown_lock:
+            if self._shutdown_complete:
+                return
+            self._stop_event.set()
+            try:
+                self._tasks.put_nowait(("shutdown", {}))
+            except queue.Full:
+                pass
+            self._worker.join(timeout=1.0)
+            self._finalize_pending_frames_on_shutdown()
+            self._shutdown_complete = True
 
     def _next_id(self, prefix: str, timestamp: float, *, track_id: str | None = None, detection_id: str | None = None) -> str:
         with self._lock:
@@ -103,6 +114,16 @@ class TrackingEvidenceStore:
         frame_reference = f"evidence://frame/{frame_id}"
         now = float(self._clock())
         expires_at = now + self._max_age_seconds
+
+        if self._stop_event.is_set():
+            return FrameEvidenceRecord(
+                frame_reference=frame_reference,
+                frame_id=frame_id,
+                timestamp=float(timestamp),
+                expires_at=expires_at,
+                status="dropped_store_shutdown",
+            )
+
         frame_path = self._frames_dir / f"{frame_id}.jpg"
         metadata_path = self._refs_dir / f"{frame_id}.json"
 
@@ -609,10 +630,12 @@ class TrackingEvidenceStore:
         return records
 
     def _run_worker(self) -> None:
-        while not self._stop_event.is_set():
+        while True:
             try:
                 task_type, payload = self._tasks.get(timeout=0.2)
             except queue.Empty:
+                if self._stop_event.is_set():
+                    break
                 continue
 
             if task_type == "shutdown":
@@ -673,13 +696,36 @@ class TrackingEvidenceStore:
             status = "write_failed"
 
         protection_lock = EvidenceProtectionLock(self._root_dir)
-        if not protection_lock.acquire(timeout_seconds=self._cleanup_lock_timeout_seconds):
-            try:
-                frame_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-            with self._lock:
-                self._pending_frames.discard(frame_id)
+        acquired = False
+        for attempt in range(max(1, int(self._write_lock_retry_attempts))):
+            if protection_lock.acquire(timeout_seconds=self._write_lock_acquire_timeout_seconds):
+                acquired = True
+                break
+            if attempt < int(self._write_lock_retry_attempts) - 1:
+                time.sleep(self._write_lock_retry_backoff_seconds)
+
+        if not acquired:
+            lock_retry_count = payload.get("lock_retry_count")
+            if isinstance(lock_retry_count, (int, float)):
+                retry_count = int(lock_retry_count)
+            else:
+                retry_count = 0
+
+            if retry_count < self._write_lock_requeue_limit and not self._stop_event.is_set():
+                retry_payload = dict(payload)
+                retry_payload["lock_retry_count"] = retry_count + 1
+                try:
+                    self._tasks.put_nowait(("write_frame", retry_payload))
+                    return
+                except queue.Full:
+                    pass
+
+            self._set_terminal_frame_status(
+                frame_id=frame_id,
+                metadata_path=metadata_path,
+                expected_frame_path=expected_frame_path,
+                status="write_failed_lock_unavailable",
+            )
             return
 
         try:
@@ -724,6 +770,68 @@ class TrackingEvidenceStore:
 
         with self._lock:
             self._pending_frames.discard(frame_id)
+
+    def _set_terminal_frame_status(
+        self,
+        *,
+        frame_id: str,
+        metadata_path: Path,
+        expected_frame_path: str,
+        status: str,
+    ) -> None:
+        if not metadata_path.is_file():
+            with self._lock:
+                self._pending_frames.discard(frame_id)
+            return
+
+        metadata = self._load_metadata(frame_id)
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("status") != "pending"
+            or metadata.get("frame_path") != expected_frame_path
+        ):
+            with self._lock:
+                self._pending_frames.discard(frame_id)
+            return
+
+        metadata["status"] = status
+        try:
+            _json_write(metadata_path, metadata)
+        except Exception:
+            pass
+
+        try:
+            Path(expected_frame_path).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+        with self._lock:
+            self._pending_frames.discard(frame_id)
+
+    def _finalize_pending_frames_on_shutdown(self) -> None:
+        for metadata_path in self._refs_dir.glob("*.json"):
+            try:
+                payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("kind") != "frame":
+                continue
+            if payload.get("status") != "pending":
+                continue
+            if payload.get("process_nonce") != self._process_nonce:
+                continue
+            frame_id = payload.get("id")
+            frame_path = payload.get("frame_path")
+            if not isinstance(frame_id, str) or not isinstance(frame_path, str):
+                continue
+            self._set_terminal_frame_status(
+                frame_id=frame_id,
+                metadata_path=metadata_path,
+                expected_frame_path=frame_path,
+                status="shutdown_interrupted",
+            )
 
 
 class TrackingEvidenceResolver:

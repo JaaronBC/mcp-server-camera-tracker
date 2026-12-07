@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +14,7 @@ from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
 from camera_tracker.agents.orchestration.coordinator import AgentCoordinator
 from camera_tracker.agents.observation.evidence_consumption import ObservationEvidenceRequest, consume_tracking_evidence_by_message_id
 from camera_tracker.core.evidence.evidence_packaging import TrackingEvidencePackager
+from camera_tracker.core.evidence.evidence_protection import EvidenceProtectionLock
 from camera_tracker.core.evidence.evidence_store import TrackingEvidenceResolver, TrackingEvidenceStore
 from camera_tracker.core.observability.state_publisher import publish_tracking_radar_state
 from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
@@ -509,6 +512,420 @@ class TestTrackingEvidencePackaging(unittest.TestCase):
 
             resolver.shutdown()
             store.shutdown()
+
+    def test_shutdown_marks_pending_frames_with_terminal_status(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(evidence_root)
+
+            original_write = store._write_frame_payload
+
+            def _slow_write(payload):
+                time.sleep(0.35)
+                return original_write(payload)
+
+            with mock.patch.object(store, "_write_frame_payload", side_effect=_slow_write):
+                for index in range(8):
+                    store.register_frame(
+                        frame=np.zeros((12, 12, 3), dtype=np.uint8),
+                        timestamp=2000.0 + (index * 0.01),
+                        width=12,
+                        height=12,
+                    )
+
+                store.shutdown()
+
+            frame_refs = list((evidence_root / "refs").glob("frame-*.json"))
+            self.assertGreaterEqual(len(frame_refs), 1)
+
+            statuses: list[str] = []
+            for ref_path in frame_refs:
+                payload = json.loads(ref_path.read_text(encoding="utf-8"))
+                status = payload.get("status")
+                self.assertIsInstance(status, str)
+                assert isinstance(status, str)
+                statuses.append(status)
+
+            self.assertNotIn("pending", statuses)
+            self.assertTrue(any(status == "shutdown_interrupted" for status in statuses))
+
+    def test_shutdown_is_idempotent_and_rejects_new_frame_registration(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            store = TrackingEvidenceStore(root / "tracking_evidence")
+            store.shutdown()
+            store.shutdown()
+
+            result = store.register_frame(
+                frame=np.zeros((8, 8, 3), dtype=np.uint8),
+                timestamp=3000.0,
+                width=8,
+                height=8,
+            )
+            self.assertEqual(result.status, "dropped_store_shutdown")
+
+    def test_shutdown_is_bounded_when_worker_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(evidence_root)
+
+            release_worker = threading.Event()
+            original_write = store._write_frame_payload
+
+            def _blocked_then_write(payload):
+                release_worker.wait(timeout=2.0)
+                return original_write(payload)
+
+            with mock.patch.object(store, "_write_frame_payload", side_effect=_blocked_then_write):
+                store.register_frame(
+                    frame=np.zeros((10, 10, 3), dtype=np.uint8),
+                    timestamp=4000.0,
+                    width=10,
+                    height=10,
+                )
+
+                start = time.perf_counter()
+                store.shutdown()
+                elapsed = time.perf_counter() - start
+
+            self.assertLess(elapsed, 1.5)
+            release_worker.set()
+
+    def test_queue_saturation_does_not_leave_pending_references(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(evidence_root)
+
+            release_worker = threading.Event()
+            original_write = store._write_frame_payload
+
+            def _blocked_then_write(payload):
+                release_worker.wait(timeout=2.0)
+                return original_write(payload)
+
+            with mock.patch.object(store, "_write_frame_payload", side_effect=_blocked_then_write):
+                for index in range(80):
+                    store.register_frame(
+                        frame=np.zeros((9, 9, 3), dtype=np.uint8),
+                        timestamp=4100.0 + (index * 0.001),
+                        width=9,
+                        height=9,
+                    )
+
+                store.shutdown()
+
+            release_worker.set()
+
+            statuses: list[str] = []
+            for ref_path in (evidence_root / "refs").glob("frame-*.json"):
+                payload = json.loads(ref_path.read_text(encoding="utf-8"))
+                status = payload.get("status")
+                if isinstance(status, str):
+                    statuses.append(status)
+
+            self.assertGreaterEqual(len(statuses), 1)
+            self.assertNotIn("pending", statuses)
+            self.assertTrue(any(status == "dropped_queue_full" for status in statuses))
+
+    def test_late_worker_completion_cannot_overwrite_shutdown_terminal_status(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(evidence_root)
+
+            release_worker = threading.Event()
+            original_write = store._write_frame_payload
+
+            def _blocked_then_write(payload):
+                release_worker.wait(timeout=2.0)
+                return original_write(payload)
+
+            with mock.patch.object(store, "_write_frame_payload", side_effect=_blocked_then_write):
+                frame_record = store.register_frame(
+                    frame=np.zeros((11, 11, 3), dtype=np.uint8),
+                    timestamp=4200.0,
+                    width=11,
+                    height=11,
+                )
+
+                store.shutdown()
+                release_worker.set()
+                time.sleep(0.25)
+
+            frame_id = frame_record.frame_id
+            metadata_path = evidence_root / "refs" / f"{frame_id}.json"
+            self.assertTrue(metadata_path.is_file())
+            payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload.get("status"), "shutdown_interrupted")
+
+    def test_shutdown_does_not_touch_previous_session_pending_references(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            refs_dir = evidence_root / "refs"
+            refs_dir.mkdir(parents=True, exist_ok=True)
+
+            legacy_frame_id = "frame-legacy-session"
+            legacy_reference = f"evidence://frame/{legacy_frame_id}"
+            legacy_metadata_path = refs_dir / f"{legacy_frame_id}.json"
+            legacy_payload = {
+                "kind": "frame",
+                "id": legacy_frame_id,
+                "reference": legacy_reference,
+                "timestamp": 4300.0,
+                "created_at": 4300.0,
+                "expires_at": 9999999999.0,
+                "status": "pending",
+                "frame_path": str(evidence_root / "frames" / f"{legacy_frame_id}.jpg"),
+                "width": 8,
+                "height": 8,
+                "process_nonce": "legacy_nonce",
+            }
+            legacy_metadata_path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+
+            store = TrackingEvidenceStore(evidence_root)
+            store.shutdown()
+
+            reloaded = json.loads(legacy_metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual(reloaded.get("status"), "pending")
+            self.assertEqual(reloaded.get("process_nonce"), "legacy_nonce")
+
+    def test_missing_frame_payload_is_never_valid_even_if_metadata_claims_available(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            refs_dir = evidence_root / "refs"
+            refs_dir.mkdir(parents=True, exist_ok=True)
+
+            frame_id = "frame-missing-file"
+            frame_reference = f"evidence://frame/{frame_id}"
+            metadata_path = refs_dir / f"{frame_id}.json"
+            metadata_path.write_text(
+                json.dumps(
+                    {
+                        "kind": "frame",
+                        "id": frame_id,
+                        "reference": frame_reference,
+                        "timestamp": 4400.0,
+                        "created_at": 4400.0,
+                        "expires_at": 9999999999.0,
+                        "status": "available",
+                        "frame_path": str(evidence_root / "frames" / f"{frame_id}.jpg"),
+                        "width": 16,
+                        "height": 16,
+                        "process_nonce": "manual",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            resolver = TrackingEvidenceResolver(evidence_root)
+            resolution = resolver.resolve_reference(frame_reference, now_timestamp=4400.1)
+            self.assertFalse(resolution["valid"])
+            self.assertEqual(resolution["status"], "missing_frame_payload")
+            resolver.shutdown()
+
+    def test_write_path_retries_transient_protection_lock_contention(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            store = TrackingEvidenceStore(root / "tracking_evidence")
+
+            frame_record = store.register_frame(
+                frame=np.zeros((12, 12, 3), dtype=np.uint8),
+                timestamp=4500.0,
+                width=12,
+                height=12,
+            )
+
+            frame_id = frame_record.frame_id
+            metadata_path = root / "tracking_evidence" / "refs" / f"{frame_id}.json"
+            frame_path = root / "tracking_evidence" / "frames" / f"{frame_id}.jpg"
+
+            deadline = time.time() + 1.0
+            while time.time() < deadline and frame_record.status == "pending":
+                payload = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
+                status = payload.get("status")
+                if status in {"available", "write_failed_lock_unavailable", "write_failed"}:
+                    break
+                time.sleep(0.01)
+
+            payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload.get("status"), "available")
+            self.assertTrue(frame_path.is_file())
+            store.shutdown()
+
+    def test_storage_only_workload_does_not_emit_write_failed_lock_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(
+                evidence_root,
+                max_age_seconds=60.0,
+                max_frame_records=5000,
+            )
+            resolver = TrackingEvidenceResolver(evidence_root)
+
+            failure_statuses: list[str] = []
+            for index in range(240):
+                record = store.register_frame(
+                    frame=np.zeros((64, 64, 3), dtype=np.uint8),
+                    timestamp=4600.0 + (index * 0.001),
+                    width=64,
+                    height=64,
+                )
+                if record.status != "pending":
+                    failure_statuses.append(record.status)
+                    continue
+
+                deadline = time.perf_counter() + 0.5
+                terminal_status: str | None = None
+                while time.perf_counter() < deadline:
+                    resolved = resolver.resolve_reference(record.frame_reference)
+                    if bool(resolved.get("valid")):
+                        terminal_status = "ok"
+                        break
+                    status = str(resolved.get("status") or "")
+                    if status in {
+                        "frame_unavailable",
+                        "missing_reference",
+                        "missing_frame_payload",
+                        "invalid_frame_metadata",
+                    }:
+                        metadata = resolved.get("metadata")
+                        if isinstance(metadata, dict):
+                            failure_statuses.append(str(metadata.get("status") or status))
+                        else:
+                            failure_statuses.append(status)
+                        terminal_status = status
+                        break
+                    time.sleep(0.001)
+
+                if terminal_status is None:
+                    failure_statuses.append("timeout")
+
+            resolver.shutdown()
+            store.shutdown()
+
+            self.assertFalse(any(status == "write_failed_lock_unavailable" for status in failure_statuses))
+
+    def test_persistent_lock_contention_is_bounded_and_terminalized(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(evidence_root)
+            resolver = TrackingEvidenceResolver(evidence_root)
+
+            write_started = threading.Event()
+            release_write = threading.Event()
+
+            def _gated_imwrite(path, image):
+                write_started.set()
+                release_write.wait(timeout=2.0)
+                return True
+
+            try:
+                with mock.patch("cv2.imwrite", side_effect=_gated_imwrite):
+                    frame_record = store.register_frame(
+                        frame=np.zeros((32, 32, 3), dtype=np.uint8),
+                        timestamp=4700.0,
+                        width=32,
+                        height=32,
+                    )
+                    self.assertEqual(frame_record.status, "pending")
+
+                    self.assertTrue(write_started.wait(timeout=1.0))
+
+                    contention_lock = EvidenceProtectionLock(evidence_root)
+                    self.assertTrue(contention_lock.acquire(timeout_seconds=0.0))
+                    try:
+                        release_write.set()
+
+                        terminal_status: str | None = None
+                        deadline = time.perf_counter() + 1.5
+                        while time.perf_counter() < deadline:
+                            resolved = resolver.resolve_reference(frame_record.frame_reference)
+                            status = str(resolved.get("status") or "")
+                            if status in {"frame_unavailable", "missing_reference", "missing_frame_payload"}:
+                                terminal_status = status
+                                break
+                            time.sleep(0.005)
+
+                        self.assertEqual(terminal_status, "frame_unavailable")
+                        metadata = resolver.resolve_reference(frame_record.frame_reference).get("metadata")
+                        self.assertIsInstance(metadata, dict)
+                        assert isinstance(metadata, dict)
+                        self.assertEqual(metadata.get("status"), "write_failed_lock_unavailable")
+                    finally:
+                        contention_lock.release()
+
+            finally:
+                release_write.set()
+                resolver.shutdown()
+                store.shutdown()
+
+            refs_dir = evidence_root / "refs"
+            statuses: list[str] = []
+            for path in refs_dir.glob("frame-*.json"):
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                status = payload.get("status")
+                if isinstance(status, str):
+                    statuses.append(status)
+            self.assertFalse(any(status == "pending" for status in statuses))
+
+    def test_requeue_path_does_not_create_duplicate_frame_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            evidence_root = root / "tracking_evidence"
+            store = TrackingEvidenceStore(evidence_root)
+            resolver = TrackingEvidenceResolver(evidence_root)
+
+            write_started = threading.Event()
+            release_write = threading.Event()
+
+            def _gated_imwrite(path, image):
+                write_started.set()
+                release_write.wait(timeout=2.0)
+                return True
+
+            try:
+                with mock.patch("cv2.imwrite", side_effect=_gated_imwrite):
+                    frame_record = store.register_frame(
+                        frame=np.zeros((24, 24, 3), dtype=np.uint8),
+                        timestamp=4800.0,
+                        width=24,
+                        height=24,
+                    )
+                    self.assertEqual(frame_record.status, "pending")
+                    self.assertTrue(write_started.wait(timeout=1.0))
+
+                    contention_lock = EvidenceProtectionLock(evidence_root)
+                    self.assertTrue(contention_lock.acquire(timeout_seconds=0.0))
+                    try:
+                        release_write.set()
+                        deadline = time.perf_counter() + 1.5
+                        while time.perf_counter() < deadline:
+                            resolved = resolver.resolve_reference(frame_record.frame_reference)
+                            status = str(resolved.get("status") or "")
+                            if status == "frame_unavailable":
+                                break
+                            time.sleep(0.005)
+                    finally:
+                        contention_lock.release()
+            finally:
+                release_write.set()
+                resolver.shutdown()
+                store.shutdown()
+
+            frame_refs = list((evidence_root / "refs").glob("frame-*.json"))
+            matching_ids = [
+                path
+                for path in frame_refs
+                if json.loads(path.read_text(encoding="utf-8")).get("id") == frame_record.frame_id
+            ]
+            self.assertEqual(len(matching_ids), 1)
 
 
 if __name__ == "__main__":
