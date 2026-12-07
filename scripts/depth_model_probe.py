@@ -25,8 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from camera_tracker.perception.runtime_support import estimate_relative_depth_from_image_geometry
-from camera_tracker.perception.model_depth_runtime import extract_depth_map_array, infer_depth_output_device
+from camera_tracker.perception.model_depth_runtime import ModelDepthRuntime
 
 CAPTURES_DIR = resolve_captures_dir(Path(__file__))
 DEFAULT_DEPTH_MODEL_PATH = resolve_depth_models_dir(Path(__file__)) / "yolo26n-depth.pt"
@@ -43,8 +42,9 @@ class DetectionSample:
     class_id: int
     area: float
     bottom_y: float
-    model_depth_median: float
-    geometric_depth: float | None
+    model_depth_value: float | None
+    depth_display: str
+    depth_unit: str
 
 
 def _parse_args() -> argparse.Namespace:
@@ -89,11 +89,10 @@ def _resolve_inference_device(device_preference: str) -> tuple[str, str | None]:
     return "cpu", None
 
 
-def _sync_device(device: str) -> None:
-    if device == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize()
-    if device == "mps" and _is_mps_available():
-        torch.mps.synchronize()
+def _format_model_depth_display(value: float | None) -> str:
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return "depth unavailable"
+    return f"{float(value):.5f} (native_unverified_units)"
 
 
 def _read_image(path: Path) -> np.ndarray:
@@ -191,54 +190,115 @@ def _choose_sequence(frames: list[Path], seed: Path, sequence_length: int) -> li
     return frames[: min(len(frames), sequence_length)]
 
 
-def _run_depth_once(model: YOLO, image_path: Path, device: str) -> tuple[Any, np.ndarray, str]:
-    result = model.predict(source=str(image_path), verbose=False, device=device)[0]
-    depth_obj = getattr(result, "depth", None)
-    if depth_obj is None:
-        raise RuntimeError("Depth output is missing in results[0].depth")
-    depth_map = extract_depth_map_array(depth_obj)
-    if depth_map.ndim != 2:
-        raise RuntimeError(f"Expected depth map ndim=2, got ndim={depth_map.ndim}")
-    actual_device = infer_depth_output_device(depth_obj) or str(device)
-    return depth_obj, depth_map.astype(np.float32), actual_device
+def _build_model_depth_runtime(*, enabled: bool, model_path: Path, device_preference: str) -> ModelDepthRuntime:
+    return ModelDepthRuntime(
+        enabled=enabled,
+        model_path=model_path,
+        target_hz=120.0,
+        max_frame_age_seconds=2.0,
+        min_finite_ratio=0.95,
+        min_positive_ratio=0.95,
+        device_preference=device_preference,
+    )
 
 
-def _run_depth_with_fallback(model: YOLO, image_path: Path, requested_device: str) -> tuple[Any, np.ndarray, str, str | None]:
-    try:
-        depth_obj, depth_map, actual_device = _run_depth_once(model, image_path, requested_device)
-        fallback_reason = None
-        if requested_device != "cpu" and actual_device == "cpu":
-            fallback_reason = f"{requested_device}_not_used"
-        return depth_obj, depth_map, actual_device, fallback_reason
-    except Exception:
-        if requested_device == "cpu":
-            raise
+def _collect_depth_measurement(
+    runtime: ModelDepthRuntime,
+    *,
+    frame_reference: str,
+    frame_timestamp: float,
+    frame: np.ndarray,
+    timeout_seconds: float = 6.0,
+) -> tuple[Any | None, dict[str, Any]]:
+    deadline = time.time() + max(0.1, float(timeout_seconds))
 
-    depth_obj, depth_map, actual_device = _run_depth_once(model, image_path, "cpu")
-    return depth_obj, depth_map, actual_device, f"{requested_device}_inference_failed"
+    submit_reason: str | None = None
+    while time.time() < deadline:
+        submit_result = runtime.maybe_submit_frame(
+            frame_reference=frame_reference,
+            frame_timestamp=frame_timestamp,
+            frame=frame,
+            detection_snapshots=None,
+            now=time.time(),
+        )
+        if bool(submit_result.get("submitted", False)):
+            submit_reason = None
+            break
+        submit_reason = str(submit_result.get("reason")) if submit_result.get("reason") is not None else None
+        if submit_reason not in {"model_depth_busy", "model_depth_throttled"}:
+            return None, {
+                "available": False,
+                "reason": submit_reason or "model_depth_submit_failed",
+            }
+        time.sleep(0.01)
+
+    if submit_reason is not None and time.time() >= deadline:
+        return None, {
+            "available": False,
+            "reason": "model_depth_submit_timeout",
+            "submit_reason": submit_reason,
+        }
+
+    while time.time() < deadline:
+        measurement, meta = runtime.pop_measurement_for_frame(
+            frame_reference=frame_reference,
+            now=time.time(),
+        )
+        reason = meta.get("reason") if isinstance(meta, dict) else None
+        if measurement is not None:
+            return measurement, meta if isinstance(meta, dict) else {"available": True, "reason": None}
+        if reason in {
+            "model_depth_unavailable_for_frame",
+            "model_depth_unavailable_historical",
+            "model_depth_busy",
+            None,
+        }:
+            time.sleep(0.01)
+            continue
+        return None, meta if isinstance(meta, dict) else {"available": False, "reason": "model_depth_unknown_error"}
+
+    return None, {
+        "available": False,
+        "reason": "model_depth_collection_timeout",
+    }
 
 
-def _benchmark_latency(model: YOLO, image_path: Path, device: str, warmup_runs: int, measured_runs: int) -> dict[str, Any]:
-    for _ in range(max(0, warmup_runs)):
-        _sync_device(device)
-        _run_depth_once(model, image_path, device)
-        _sync_device(device)
+def _benchmark_latency_with_runtime(
+    runtime: ModelDepthRuntime,
+    image_path: Path,
+    *,
+    warmup_runs: int,
+    measured_runs: int,
+) -> dict[str, Any]:
+    frame = _read_image(image_path)
+    for warmup_index in range(max(0, warmup_runs)):
+        _measurement, _meta = _collect_depth_measurement(
+            runtime,
+            frame_reference=f"warmup-{warmup_index}-{int(time.time() * 1_000_000)}",
+            frame_timestamp=time.time(),
+            frame=frame,
+        )
 
     latencies_ms: list[float] = []
-    for _ in range(max(1, measured_runs)):
-        _sync_device(device)
-        started = time.perf_counter()
-        _run_depth_once(model, image_path, device)
-        _sync_device(device)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        latencies_ms.append(float(elapsed_ms))
+    quality_flag_samples: list[list[str]] = []
+    for run_index in range(max(1, measured_runs)):
+        measurement, meta = _collect_depth_measurement(
+            runtime,
+            frame_reference=f"benchmark-{run_index}-{int(time.time() * 1_000_000)}",
+            frame_timestamp=time.time(),
+            frame=frame,
+        )
+        if measurement is None:
+            raise RuntimeError(f"Depth measurement unavailable during benchmark: {meta}")
+        latencies_ms.append(float(measurement.inference_latency_ms))
+        quality_flag_samples.append(list(measurement.quality_flags))
 
     lat = np.array(latencies_ms, dtype=np.float64)
     mean_ms = float(np.mean(lat))
     p50_ms = float(np.percentile(lat, 50))
     p95_ms = float(np.percentile(lat, 95))
     return {
-        "device": device,
+        "device": runtime.device,
         "warmup_runs": int(warmup_runs),
         "measured_runs": int(measured_runs),
         "latency_ms": {
@@ -254,6 +314,7 @@ def _benchmark_latency(model: YOLO, image_path: Path, device: str, warmup_runs: 
             "p95_based": round(1000.0 / p95_ms, 3) if p95_ms > 0 else None,
         },
         "samples_ms": [round(float(item), 3) for item in latencies_ms],
+        "quality_flags_samples": quality_flag_samples,
     }
 
 
@@ -303,7 +364,7 @@ def _save_heatmap(depth_map: np.ndarray, out_path: Path) -> dict[str, float]:
     return {"percentile_1": lo, "percentile_99": hi}
 
 
-def _median_depth_interior(depth_map: np.ndarray, bbox: tuple[float, float, float, float], margin_ratio: float = 0.15) -> float:
+def _median_depth_interior(depth_map: np.ndarray, bbox: tuple[float, float, float, float], margin_ratio: float = 0.15) -> float | None:
     x1, y1, x2, y2 = bbox
     h, w = depth_map.shape[:2]
     box_w = max(1.0, x2 - x1)
@@ -316,7 +377,7 @@ def _median_depth_interior(depth_map: np.ndarray, bbox: tuple[float, float, floa
     patch = depth_map[iy1:iy2, ix1:ix2]
     finite_patch = patch[np.isfinite(patch)]
     if finite_patch.size == 0:
-        return float("nan")
+        return None
     return float(np.median(finite_patch))
 
 
@@ -343,7 +404,6 @@ def _build_detection_samples(
         if area <= 0.0:
             continue
         median_depth = _median_depth_interior(depth_map, (x1, y1, x2, y2))
-        geometric = estimate_relative_depth_from_image_geometry(x1, y1, x2, y2, frame_w, frame_h)
         samples.append(
             DetectionSample(
                 index=idx,
@@ -352,8 +412,9 @@ def _build_detection_samples(
                 class_id=int(cls_value),
                 area=float(area),
                 bottom_y=float(y2),
-                model_depth_median=float(median_depth),
-                geometric_depth=(None if geometric is None else float(geometric)),
+                model_depth_value=(None if median_depth is None else float(median_depth)),
+                depth_display=_format_model_depth_display(median_depth),
+                depth_unit="native_unverified_units",
             )
         )
     return samples
@@ -366,14 +427,11 @@ def _evaluate_ordering(samples: list[DetectionSample]) -> dict[str, Any]:
     pair_count = 0
     near_larger_matches = 0
     far_larger_matches = 0
-    geometric_sign_matches = 0
-    geometric_sign_inverse_matches = 0
-
     for i in range(len(samples)):
         for j in range(i + 1, len(samples)):
             a = samples[i]
             b = samples[j]
-            if not np.isfinite(a.model_depth_median) or not np.isfinite(b.model_depth_median):
+            if a.model_depth_value is None or b.model_depth_value is None:
                 continue
             area_ratio = max(a.area, b.area) / max(1.0, min(a.area, b.area))
             if area_ratio < 1.3:
@@ -381,20 +439,12 @@ def _evaluate_ordering(samples: list[DetectionSample]) -> dict[str, Any]:
 
             pair_count += 1
             a_is_nearer_by_area = a.area > b.area
-            model_a_larger = a.model_depth_median > b.model_depth_median
+            model_a_larger = a.model_depth_value > b.model_depth_value
 
             if model_a_larger == a_is_nearer_by_area:
                 near_larger_matches += 1
             if model_a_larger != a_is_nearer_by_area:
                 far_larger_matches += 1
-
-            if a.geometric_depth is not None and b.geometric_depth is not None:
-                model_sign = np.sign(a.model_depth_median - b.model_depth_median)
-                geometric_sign = np.sign(a.geometric_depth - b.geometric_depth)
-                if model_sign == geometric_sign:
-                    geometric_sign_matches += 1
-                if model_sign == -geometric_sign:
-                    geometric_sign_inverse_matches += 1
 
     interpretation = "undetermined"
     if pair_count > 0:
@@ -411,18 +461,31 @@ def _evaluate_ordering(samples: list[DetectionSample]) -> dict[str, Any]:
         "far_larger_matches": far_larger_matches,
         "near_larger_ratio": (near_larger_matches / pair_count) if pair_count > 0 else None,
         "far_larger_ratio": (far_larger_matches / pair_count) if pair_count > 0 else None,
-        "geometric_sign_matches": geometric_sign_matches,
-        "geometric_sign_inverse_matches": geometric_sign_inverse_matches,
         "interpretation": interpretation,
     }
 
 
 def _repeat_consistency(model: YOLO, image_path: Path, device: str, repeat_runs: int) -> dict[str, Any]:
+    runtime = _build_model_depth_runtime(
+        enabled=True,
+        model_path=Path(str(model.ckpt_path)) if hasattr(model, "ckpt_path") else DEFAULT_DEPTH_MODEL_PATH,
+        device_preference=device,
+    )
     depth_maps: list[np.ndarray] = []
-    for _ in range(max(2, repeat_runs)):
-        _, depth_map, _ = _run_depth_once(model, image_path, device)
-        _sync_device(device)
-        depth_maps.append(depth_map)
+    frame = _read_image(image_path)
+    try:
+        for index in range(max(2, repeat_runs)):
+            measurement, meta = _collect_depth_measurement(
+                runtime,
+                frame_reference=f"repeat-{index}-{int(time.time() * 1_000_000)}",
+                frame_timestamp=time.time(),
+                frame=frame,
+            )
+            if measurement is None:
+                raise RuntimeError(f"repeat_consistency_unavailable: {meta}")
+            depth_maps.append(measurement.depth_map)
+    finally:
+        runtime.shutdown()
 
     stack = np.stack(depth_maps, axis=0)
     ref = stack[0]
@@ -437,17 +500,33 @@ def _repeat_consistency(model: YOLO, image_path: Path, device: str, repeat_runs:
 
 
 def _temporal_stability(model: YOLO, sequence: list[Path], device: str) -> dict[str, Any]:
+    runtime = _build_model_depth_runtime(
+        enabled=True,
+        model_path=Path(str(model.ckpt_path)) if hasattr(model, "ckpt_path") else DEFAULT_DEPTH_MODEL_PATH,
+        device_preference=device,
+    )
     maps: list[np.ndarray] = []
     global_medians: list[float] = []
     global_p95: list[float] = []
 
-    for frame_path in sequence:
-        _, depth_map, _ = _run_depth_once(model, frame_path, device)
-        _sync_device(device)
-        maps.append(depth_map)
-        finite = depth_map[np.isfinite(depth_map)]
-        global_medians.append(float(np.median(finite)))
-        global_p95.append(float(np.percentile(finite, 95)))
+    try:
+        for index, frame_path in enumerate(sequence):
+            frame = _read_image(frame_path)
+            measurement, meta = _collect_depth_measurement(
+                runtime,
+                frame_reference=f"temporal-{index}-{int(time.time() * 1_000_000)}",
+                frame_timestamp=time.time(),
+                frame=frame,
+            )
+            if measurement is None:
+                raise RuntimeError(f"temporal_measurement_unavailable: {meta}")
+            depth_map = measurement.depth_map
+            maps.append(depth_map)
+            finite = depth_map[np.isfinite(depth_map)]
+            global_medians.append(float(np.median(finite)))
+            global_p95.append(float(np.percentile(finite, 95)))
+    finally:
+        runtime.shutdown()
 
     pairwise_mae: list[float] = []
     for i in range(1, len(maps)):
@@ -476,8 +555,10 @@ def _serialize_detection_samples(samples: list[DetectionSample]) -> list[dict[st
                 "class_id": item.class_id,
                 "area": round(item.area, 3),
                 "bottom_y": round(item.bottom_y, 3),
-                "model_depth_median": item.model_depth_median,
-                "geometric_depth": item.geometric_depth,
+                "coordinate_frame": "pixel_bbox_xyxy",
+                "model_depth_value": item.model_depth_value,
+                "depth_display": item.depth_display,
+                "depth_unit": item.depth_unit,
             }
         )
     return payload
@@ -518,38 +599,89 @@ def main() -> None:
     original_image_out = output_dir / "sample_original.jpg"
     cv2.imwrite(str(original_image_out), sample_image)
 
-    depth_obj, sample_depth, actual_device, inference_fallback_reason = _run_depth_with_fallback(
-        depth_model,
-        sample_path,
-        resolved_device,
+    depth_runtime = _build_model_depth_runtime(
+        enabled=True,
+        model_path=depth_model_path,
+        device_preference=resolved_device,
     )
-    _sync_device(actual_device)
+
+    sample_depth: np.ndarray
+    output_structure: dict[str, Any]
+    inference_fallback_reason: str | None = None
+    actual_device = "unknown"
+    sample_measurement = None
+    sample_measurement_meta: dict[str, Any] = {}
+    try:
+        sample_measurement, sample_measurement_meta = _collect_depth_measurement(
+            depth_runtime,
+            frame_reference=f"sample-{int(time.time() * 1_000_000)}",
+            frame_timestamp=time.time(),
+            frame=sample_image,
+        )
+        if sample_measurement is None:
+            raise RuntimeError(f"Model depth unavailable for sample frame: {sample_measurement_meta}")
+        sample_depth = sample_measurement.depth_map.astype(np.float32)
+        actual_device = str(sample_measurement.device)
+        inference_fallback_reason = sample_measurement.device_fallback_reason
+
+        output_structure = {
+            "results_depth_python_type": type(sample_depth).__name__,
+            "results_depth_torch_dtype": None,
+            "results_depth_torch_device": None,
+            "results_depth_shape": list(sample_depth.shape),
+            "results_depth_ndim": int(sample_depth.ndim),
+            "requested_device": requested_device,
+            "resolved_device": resolved_device,
+            "actual_inference_device": actual_device,
+            "resolve_fallback_reason": resolve_fallback_reason,
+            "inference_fallback_reason": inference_fallback_reason,
+            "model_provenance": sample_measurement.provenance,
+            "quality_flags": list(sample_measurement.quality_flags),
+            "finite_ratio": float(sample_measurement.finite_ratio),
+            "positive_ratio": float(sample_measurement.positive_ratio),
+            "inference_latency_ms": float(sample_measurement.inference_latency_ms),
+        }
+
+        cpu_runtime = _build_model_depth_runtime(
+            enabled=True,
+            model_path=depth_model_path,
+            device_preference="cpu",
+        )
+        try:
+            cpu_benchmark = _benchmark_latency_with_runtime(
+                cpu_runtime,
+                sample_path,
+                warmup_runs=args.warmup_runs,
+                measured_runs=args.measured_runs,
+            )
+        finally:
+            cpu_runtime.shutdown()
+        mps_benchmark = None
+        if _is_mps_available():
+            mps_runtime = _build_model_depth_runtime(
+                enabled=True,
+                model_path=depth_model_path,
+                device_preference="mps",
+            )
+            try:
+                mps_benchmark = _benchmark_latency_with_runtime(
+                    mps_runtime,
+                    sample_path,
+                    warmup_runs=args.warmup_runs,
+                    measured_runs=args.measured_runs,
+                )
+            finally:
+                mps_runtime.shutdown()
+
+        repeat_consistency = _repeat_consistency(depth_model, sample_path, actual_device, args.repeat_runs)
+        temporal = _temporal_stability(depth_model, sequence_paths, actual_device)
+    finally:
+        depth_runtime.shutdown()
 
     depth_raw_npy = output_dir / "sample_depth_raw.npy"
     np.save(depth_raw_npy, sample_depth)
     heatmap_path = output_dir / "sample_depth_heatmap.png"
     heatmap_norm = _save_heatmap(sample_depth, heatmap_path)
-
-    output_structure = {
-        "results_depth_python_type": type(depth_obj).__name__,
-        "results_depth_torch_dtype": str(depth_obj.dtype) if isinstance(depth_obj, torch.Tensor) else None,
-        "results_depth_torch_device": str(depth_obj.device) if isinstance(depth_obj, torch.Tensor) else None,
-        "results_depth_shape": list(sample_depth.shape),
-        "results_depth_ndim": int(sample_depth.ndim),
-        "requested_device": requested_device,
-        "resolved_device": resolved_device,
-        "actual_inference_device": actual_device,
-        "resolve_fallback_reason": resolve_fallback_reason,
-        "inference_fallback_reason": inference_fallback_reason,
-    }
-
-    cpu_benchmark = _benchmark_latency(depth_model, sample_path, "cpu", args.warmup_runs, args.measured_runs)
-    mps_benchmark = None
-    if _is_mps_available():
-        mps_benchmark = _benchmark_latency(depth_model, sample_path, "mps", args.warmup_runs, args.measured_runs)
-
-    repeat_consistency = _repeat_consistency(depth_model, sample_path, actual_device, args.repeat_runs)
-    temporal = _temporal_stability(depth_model, sequence_paths, actual_device)
 
     detection_samples = _build_detection_samples(detector, sample_path, sample_depth, args.det_conf)
     ordering_eval = _evaluate_ordering(detection_samples)
@@ -572,6 +704,12 @@ def main() -> None:
             "output_structure": output_structure,
             "sample_depth_stats": _depth_stats(sample_depth),
             "heatmap_normalization": heatmap_norm,
+            "model_depth_availability": {
+                "available": sample_measurement is not None,
+                "reason": sample_measurement_meta.get("reason") if isinstance(sample_measurement_meta, dict) else None,
+                "display_if_missing": "depth unavailable",
+                "native_unit_representation": "native_unverified_units",
+            },
         },
         "latency": {
             "cpu": cpu_benchmark,
@@ -585,6 +723,7 @@ def main() -> None:
             "actual_inference_device": actual_device,
             "resolve_fallback_reason": resolve_fallback_reason,
             "inference_fallback_reason": inference_fallback_reason,
+            "quality_flags": output_structure.get("quality_flags"),
             "cpu_fallback_applied": bool(
                 (isinstance(resolve_fallback_reason, str) and resolve_fallback_reason)
                 or (isinstance(inference_fallback_reason, str) and inference_fallback_reason)

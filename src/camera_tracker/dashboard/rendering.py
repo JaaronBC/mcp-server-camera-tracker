@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections import deque
 from pathlib import Path
@@ -20,6 +21,7 @@ from .config import (
     RADAR_STALE_SECONDS,
     RADAR_TRAIL_LENGTH,
     RENDER_HZ,
+    TRACKING_MAX_EFFECTIVE_HORIZON_SECONDS,
     WINDOW_NAME,
 )
 from .state import SharedDashboardState
@@ -231,6 +233,11 @@ def draw_radar_panel(
     trails: dict[str, deque[tuple[float, float]]],
     now: float,
     display_identity_by_track: dict[str, dict] | None = None,
+    prediction_evidence_by_identity: dict[str, dict] | None = None,
+    prediction_detection_advisories: list[dict] | None = None,
+    synthetic_projection_fixtures: list[dict] | None = None,
+    mapping_mode: str = "relative_image_plane",
+    calibration_status: str = "unknown",
 ):
     panel = cv2.UMat(height, width, cv2.CV_8UC3).get()
     panel[:] = (15, 18, 22)
@@ -244,6 +251,12 @@ def draw_radar_panel(
     cv2.putText(panel, "X", (width - margin + 8, camera_y + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (180, 180, 180), 1)
     cv2.putText(panel, "Z", (center_x + 8, margin + 10), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (180, 180, 180), 1)
     cv2.putText(panel, "Camera", (center_x - 25, camera_y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (180, 180, 180), 1)
+
+    independent_track_ids = _collect_independent_detection_track_ids(
+        tracks=tracks,
+        advisories=prediction_detection_advisories,
+        now=now,
+    )
 
     for track_id, trail in trails.items():
         if len(trail) < 2:
@@ -303,7 +316,500 @@ def draw_radar_panel(
                 cv2.LINE_AA,
             )
 
+            if track_id in independent_track_ids:
+                cv2.circle(panel, marker_point, 10, (255, 0, 255), 1)
+                cv2.putText(
+                    panel,
+                    "IND",
+                    (marker_point[0] + 8, marker_point[1] + 10),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.38,
+                    (255, 180, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+    overlays = _collect_prediction_radar_overlays(
+        tracks=tracks,
+        trails=trails,
+        prediction_evidence_by_identity=prediction_evidence_by_identity,
+        now=now,
+        mapping_mode=mapping_mode,
+        calibration_status=calibration_status,
+    )
+    for overlay in overlays:
+        confirmed_point = overlay.get("confirmed_point")
+        estimated_point = overlay.get("estimated_point")
+        if not isinstance(confirmed_point, tuple) or not isinstance(estimated_point, tuple):
+            continue
+
+        confirmed_xy = ground_to_radar_screen(
+            float(confirmed_point[0]),
+            float(confirmed_point[1]),
+            width,
+            height,
+            MAX_GROUND_X,
+            MAX_GROUND_Z,
+            margin,
+        )
+        estimated_xy = ground_to_radar_screen(
+            float(estimated_point[0]),
+            float(estimated_point[1]),
+            width,
+            height,
+            MAX_GROUND_X,
+            MAX_GROUND_Z,
+            margin,
+        )
+
+        _draw_dashed_line(
+            panel,
+            confirmed_xy,
+            estimated_xy,
+            color=(0, 255, 255),
+            thickness=1,
+            dash_length=6,
+            gap_length=4,
+        )
+        cv2.circle(panel, confirmed_xy, 5, (255, 255, 0), 1)
+        _draw_estimated_diamond(panel, estimated_xy, color=(0, 255, 255), size=6)
+
+        label = overlay.get("label")
+        if isinstance(label, str) and label:
+            cv2.putText(
+                panel,
+                label,
+                (estimated_xy[0] + 8, estimated_xy[1] - 6),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.37,
+                (235, 235, 235),
+                1,
+                cv2.LINE_AA,
+            )
+
+    _draw_prediction_legend(panel)
+
+    synthetic_entries, _ = build_synthetic_horizontal_projection_entries(
+        fixtures=synthetic_projection_fixtures,
+        mapping_mode=mapping_mode,
+    )
+    if synthetic_entries:
+        _draw_synthetic_horizontal_projection_overlays(
+            panel,
+            synthetic_entries,
+            width=width,
+            height=height,
+            margin=margin,
+        )
+        _draw_synthetic_projection_legend(panel)
+
     return panel
+
+
+def _draw_dashed_line(
+    image,
+    start: tuple[int, int],
+    end: tuple[int, int],
+    *,
+    color: tuple[int, int, int],
+    thickness: int = 1,
+    dash_length: int = 6,
+    gap_length: int = 4,
+) -> None:
+    x1, y1 = start
+    x2, y2 = end
+    dx = x2 - x1
+    dy = y2 - y1
+    length = math.hypot(dx, dy)
+    if length <= 0.0:
+        return
+
+    dash = max(1, int(dash_length))
+    gap = max(1, int(gap_length))
+    ux = dx / length
+    uy = dy / length
+
+    cursor = 0.0
+    while cursor < length:
+        segment_start = cursor
+        segment_end = min(length, cursor + dash)
+        sx = int(round(x1 + ux * segment_start))
+        sy = int(round(y1 + uy * segment_start))
+        ex = int(round(x1 + ux * segment_end))
+        ey = int(round(y1 + uy * segment_end))
+        cv2.line(image, (sx, sy), (ex, ey), color, thickness)
+        cursor += dash + gap
+
+
+def _draw_estimated_diamond(
+    image,
+    center: tuple[int, int],
+    *,
+    color: tuple[int, int, int],
+    size: int = 6,
+) -> None:
+    cx, cy = center
+    radius = max(3, int(size))
+    points = [
+        (cx, cy - radius),
+        (cx + radius, cy),
+        (cx, cy + radius),
+        (cx - radius, cy),
+    ]
+    cv2.line(image, points[0], points[1], color, 1)
+    cv2.line(image, points[1], points[2], color, 1)
+    cv2.line(image, points[2], points[3], color, 1)
+    cv2.line(image, points[3], points[0], color, 1)
+
+
+def _draw_prediction_legend(panel) -> None:
+    x0, y0 = 14, 42
+    legend_w, legend_h = 280, 88
+    cv2.rectangle(panel, (x0, y0), (x0 + legend_w, y0 + legend_h), (38, 42, 52), -1)
+    cv2.rectangle(panel, (x0, y0), (x0 + legend_w, y0 + legend_h), (90, 90, 90), 1)
+
+    cv2.putText(panel, "Legend", (x0 + 8, y0 + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (240, 240, 240), 1, cv2.LINE_AA)
+
+    y = y0 + 32
+    cv2.circle(panel, (x0 + 16, y), 4, (70, 230, 70), -1)
+    cv2.putText(panel, "Confirmed observation", (x0 + 28, y + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (225, 225, 225), 1, cv2.LINE_AA)
+
+    y += 20
+    cv2.circle(panel, (x0 + 16, y), 4, (255, 255, 0), 1)
+    _draw_estimated_diamond(panel, (x0 + 36, y), color=(0, 255, 255), size=5)
+    cv2.putText(panel, "Estimated prediction", (x0 + 48, y + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (225, 225, 225), 1, cv2.LINE_AA)
+
+    y += 20
+    cv2.circle(panel, (x0 + 16, y), 4, (70, 230, 70), -1)
+    cv2.circle(panel, (x0 + 16, y), 8, (255, 0, 255), 1)
+    cv2.putText(panel, "Independent detection", (x0 + 28, y + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (225, 225, 225), 1, cv2.LINE_AA)
+
+
+def _draw_synthetic_projection_legend(panel) -> None:
+    x0, y0 = 14, 136
+    legend_w, legend_h = 375, 66
+    cv2.rectangle(panel, (x0, y0), (x0 + legend_w, y0 + legend_h), (34, 36, 44), -1)
+    cv2.rectangle(panel, (x0, y0), (x0 + legend_w, y0 + legend_h), (90, 90, 90), 1)
+    cv2.putText(
+        panel,
+        "Synthetic Horizontal Projection (relative_uncalibrated_units)",
+        (x0 + 8, y0 + 16),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.40,
+        (240, 240, 240),
+        1,
+        cv2.LINE_AA,
+    )
+
+    y = y0 + 36
+    cv2.rectangle(panel, (x0 + 13, y - 3), (x0 + 19, y + 3), (255, 210, 0), 1)
+    cv2.putText(
+        panel,
+        "Displayed marker: projected horizontal G",
+        (x0 + 28, y + 4),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.38,
+        (225, 225, 225),
+        1,
+        cv2.LINE_AA,
+    )
+
+
+def compute_relative_horizontal_distance(
+    *,
+    radial_distance: float,
+    elevation_degrees: float,
+) -> float:
+    if not isinstance(radial_distance, (int, float)) or not math.isfinite(float(radial_distance)):
+        raise ValueError("radial_distance_invalid")
+    if float(radial_distance) < 0.0:
+        raise ValueError("radial_distance_negative")
+    if not isinstance(elevation_degrees, (int, float)) or not math.isfinite(float(elevation_degrees)):
+        raise ValueError("elevation_degrees_invalid")
+
+    theta = float(elevation_degrees)
+    if theta < -90.0 or theta > 90.0:
+        raise ValueError("elevation_degrees_out_of_range")
+
+    radians = math.radians(theta)
+    projected = float(radial_distance) * math.cos(radians)
+    return max(0.0, projected)
+
+
+def build_synthetic_horizontal_projection_entries(
+    *,
+    fixtures: list[dict] | None,
+    mapping_mode: str = "relative_image_plane",
+) -> tuple[list[dict], list[dict]]:
+    normalized_mode = mapping_mode.strip() if isinstance(mapping_mode, str) else ""
+    if normalized_mode not in {"relative_image_plane", "simulation_fallback"}:
+        return [], [{"reason": "incompatible_coordinate_mode", "mapping_mode": normalized_mode or None}]
+
+    if not isinstance(fixtures, list):
+        return [], []
+
+    accepted: list[dict] = []
+    rejected: list[dict] = []
+    for fixture in fixtures:
+        if not isinstance(fixture, dict):
+            rejected.append({"reason": "fixture_invalid"})
+            continue
+
+        anchor_x = fixture.get("anchor_x")
+        anchor_z = fixture.get("anchor_z")
+        radial_distance = fixture.get("radial_distance")
+        elevation_degrees = fixture.get("elevation_degrees")
+        label = fixture.get("label")
+        coordinate_unit = fixture.get("coordinate_unit", "relative_uncalibrated_units")
+
+        if (
+            not isinstance(anchor_x, (int, float))
+            or not math.isfinite(float(anchor_x))
+            or not isinstance(anchor_z, (int, float))
+            or not math.isfinite(float(anchor_z))
+        ):
+            rejected.append({"reason": "anchor_invalid", "fixture": fixture})
+            continue
+
+        if not isinstance(coordinate_unit, str) or coordinate_unit.strip() != "relative_uncalibrated_units":
+            rejected.append({"reason": "incompatible_coordinate_unit", "fixture": fixture})
+            continue
+
+        try:
+            horizontal_distance = compute_relative_horizontal_distance(
+                radial_distance=float(radial_distance),
+                elevation_degrees=float(elevation_degrees),
+            )
+        except Exception as error:
+            rejected.append({
+                "reason": str(error),
+                "fixture": fixture,
+            })
+            continue
+
+        raw_point = (float(anchor_x), float(anchor_z) + float(radial_distance))
+        projected_point = (float(anchor_x), float(anchor_z) + float(horizontal_distance))
+        fixture_label = label.strip() if isinstance(label, str) and label.strip() else "synthetic_projection"
+        accepted.append(
+            {
+                "label": fixture_label,
+                "anchor": (float(anchor_x), float(anchor_z)),
+                "raw_point": raw_point,
+                "projected_point": projected_point,
+                "radial_distance": float(radial_distance),
+                "horizontal_distance": float(horizontal_distance),
+                "elevation_degrees": float(elevation_degrees),
+                "unit": "relative_uncalibrated_units",
+            }
+        )
+
+    return accepted, rejected
+
+
+def _draw_synthetic_horizontal_projection_overlays(
+    panel,
+    entries: list[dict],
+    *,
+    width: int,
+    height: int,
+    margin: int,
+) -> None:
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        raw_point = item.get("raw_point")
+        projected_point = item.get("projected_point")
+        label = item.get("label")
+        radial_distance = item.get("radial_distance")
+        horizontal_distance = item.get("horizontal_distance")
+        elevation_degrees = item.get("elevation_degrees")
+        unit = item.get("unit")
+
+        if (
+            not isinstance(raw_point, tuple)
+            or len(raw_point) != 2
+            or not isinstance(projected_point, tuple)
+            or len(projected_point) != 2
+        ):
+            continue
+
+        raw_xy = ground_to_radar_screen(
+            float(raw_point[0]),
+            float(raw_point[1]),
+            width,
+            height,
+            MAX_GROUND_X,
+            MAX_GROUND_Z,
+            margin,
+        )
+        projected_xy = ground_to_radar_screen(
+            float(projected_point[0]),
+            float(projected_point[1]),
+            width,
+            height,
+            MAX_GROUND_X,
+            MAX_GROUND_Z,
+            margin,
+        )
+
+        cv2.rectangle(
+            panel,
+            (projected_xy[0] - 4, projected_xy[1] - 4),
+            (projected_xy[0] + 4, projected_xy[1] + 4),
+            (255, 210, 0),
+            1,
+        )
+
+        cv2.line(panel, raw_xy, projected_xy, (120, 120, 120), 1)
+
+        if isinstance(label, str) and label:
+            if all(
+                isinstance(value, (int, float))
+                for value in (radial_distance, horizontal_distance, elevation_degrees)
+            ):
+                label_text = (
+                    f"{label}: G={float(horizontal_distance):.2f} primary, "
+                    f"raw D={float(radial_distance):.2f}, "
+                    f"theta={float(elevation_degrees):.1f}deg ({unit})"
+                )
+            else:
+                label_text = f"{label} ({unit})"
+            cv2.putText(
+                panel,
+                label_text,
+                (projected_xy[0] + 8, projected_xy[1] + 4),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.34,
+                (220, 220, 220),
+                1,
+                cv2.LINE_AA,
+            )
+
+
+def _collect_prediction_radar_overlays(
+    *,
+    tracks: dict[str, RadarTrackSnapshot],
+    trails: dict[str, deque[tuple[float, float]]],
+    prediction_evidence_by_identity: dict[str, dict] | None,
+    now: float,
+    mapping_mode: str,
+    calibration_status: str,
+) -> list[dict]:
+    if mapping_mode != "calibrated_ground_plane" or calibration_status != "loaded":
+        return []
+    if not isinstance(prediction_evidence_by_identity, dict):
+        return []
+
+    overlays: list[dict] = []
+    horizon_limit = max(0.1, float(TRACKING_MAX_EFFECTIVE_HORIZON_SECONDS))
+
+    for _identity_id, record in prediction_evidence_by_identity.items():
+        if not isinstance(record, dict):
+            continue
+
+        expires_at = record.get("expires_at")
+        predicted_for = record.get("predicted_for_timestamp")
+        estimated_at = record.get("source_estimated_at")
+        source_track_id = record.get("source_yolo_track_id")
+        coordinate_system = record.get("coordinate_system")
+        estimated_ground_position = record.get("estimated_ground_position")
+        coordinate_unit = record.get("coordinate_unit")
+
+        if (
+            not isinstance(expires_at, (int, float))
+            or float(expires_at) <= float(now)
+            or not isinstance(predicted_for, (int, float))
+            or not isinstance(estimated_at, (int, float))
+            or float(predicted_for) < float(estimated_at)
+            or abs(float(now) - float(predicted_for)) > horizon_limit
+            or not isinstance(source_track_id, str)
+            or not source_track_id.strip()
+            or coordinate_system != "calibrated_ground_plane"
+            or not isinstance(estimated_ground_position, dict)
+            or not isinstance(estimated_ground_position.get("x"), (int, float))
+            or not isinstance(estimated_ground_position.get("z"), (int, float))
+            or not isinstance(coordinate_unit, str)
+            or not coordinate_unit.strip()
+            or coordinate_unit == "relative_units"
+        ):
+            continue
+
+        confirmed_point: tuple[float, float] | None = None
+        source_track = tracks.get(source_track_id)
+        if isinstance(source_track, RadarTrackSnapshot):
+            confirmed_point = (
+                float(source_track.ground_position.x),
+                float(source_track.ground_position.z),
+            )
+        elif source_track_id in trails:
+            trail = trails[source_track_id]
+            if isinstance(trail, deque) and len(trail) > 0:
+                last = trail[-1]
+                if (
+                    isinstance(last, tuple)
+                    and len(last) == 2
+                    and isinstance(last[0], (int, float))
+                    and isinstance(last[1], (int, float))
+                ):
+                    confirmed_point = (float(last[0]), float(last[1]))
+        if confirmed_point is None:
+            continue
+
+        uncertainty = record.get("uncertainty")
+        uncertainty_items = [
+            str(item).strip()
+            for item in (uncertainty if isinstance(uncertainty, list) else [])
+            if isinstance(item, str) and item.strip()
+        ]
+        uncertainty_text = uncertainty_items[0] if uncertainty_items else "none"
+        age_seconds = max(0.0, float(now) - float(estimated_at))
+        label = f"EST age={age_seconds:.2f}s u={uncertainty_text}"
+
+        overlays.append(
+            {
+                "source_track_id": source_track_id,
+                "confirmed_point": confirmed_point,
+                "estimated_point": (
+                    float(estimated_ground_position.get("x")),
+                    float(estimated_ground_position.get("z")),
+                ),
+                "label": label,
+            }
+        )
+
+    return overlays
+
+
+def _collect_independent_detection_track_ids(
+    *,
+    tracks: dict[str, RadarTrackSnapshot],
+    advisories: list[dict] | None,
+    now: float,
+) -> set[str]:
+    if not isinstance(advisories, list):
+        return set()
+
+    highlighted: set[str] = set()
+    for advisory in advisories:
+        if not isinstance(advisory, dict):
+            continue
+        expires_at = advisory.get("expires_at")
+        if isinstance(expires_at, (int, float)) and float(expires_at) <= float(now):
+            continue
+        decision = advisory.get("decision")
+        if decision not in {"matched", "ambiguous"}:
+            continue
+        source_track_id = advisory.get("source_yolo_track_id")
+        candidate_track_id = advisory.get("candidate_yolo_track_id")
+        if (
+            not isinstance(candidate_track_id, str)
+            or not candidate_track_id.strip()
+            or candidate_track_id == source_track_id
+            or candidate_track_id not in tracks
+        ):
+            continue
+        highlighted.add(candidate_track_id)
+    return highlighted
 
 
 def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
@@ -335,6 +841,12 @@ def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
                 state.tracking_stable_identity_visualization_enabled
             ),
             "display_identity_by_track": dict(state.latest_tracking_display_identity_by_track),
+            "prediction_evidence_by_identity": dict(
+                state.latest_tracking_prediction_evidence_by_identity
+            ),
+            "prediction_detection_advisories": list(
+                state.latest_tracking_prediction_detection_advisories
+            ),
         }
 
 
@@ -612,6 +1124,8 @@ def render_dashboard(state: SharedDashboardState) -> None:
             "tracking_stable_identity_visualization_enabled"
         ]
         display_identity_by_track = snapshot["display_identity_by_track"]
+        prediction_evidence_by_identity = snapshot["prediction_evidence_by_identity"]
+        prediction_detection_advisories = snapshot["prediction_detection_advisories"]
 
         now = time.time()
         (
@@ -654,6 +1168,10 @@ def render_dashboard(state: SharedDashboardState) -> None:
                 if stable_identity_visualization_enabled
                 else None
             ),
+            prediction_evidence_by_identity=prediction_evidence_by_identity,
+            prediction_detection_advisories=prediction_detection_advisories,
+            mapping_mode=mapping_mode,
+            calibration_status=calibration_status,
         )
         cv2.putText(
             radar_panel,
