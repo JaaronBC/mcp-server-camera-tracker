@@ -711,6 +711,7 @@ class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
         state.track_trails = {
             "7": deque([(1.0, 2.0)], maxlen=20),
         }
+        original_track_trail = state.track_trails["7"]
 
         fake_camera = _FakeCamera(opened=True)
         fake_socket = _FakeSocket()
@@ -747,8 +748,9 @@ class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
         self.assertIn("value", captured_track_trails)
         snapshot = captured_track_trails["value"]
         self.assertIsNot(snapshot, state.track_trails)
-        self.assertEqual(snapshot.keys(), state.track_trails.keys())
-        self.assertIs(snapshot["7"], state.track_trails["7"])
+        self.assertEqual(set(snapshot.keys()), {"7"})
+        self.assertIs(snapshot["7"], original_track_trail)
+        self.assertEqual(state.track_trails, {})
 
 
 class TestTrackingFeedbackDecisionLogging(unittest.TestCase):
@@ -820,6 +822,35 @@ class TestTrackingFeedbackPathResolution(unittest.TestCase):
                 os.environ["PHASE16E_OPERATOR_FEEDBACK_PATH"] = original_env
             self._reload_dashboard_modules()
 
+
+    class TestDashboardRuntimeVisualStateReset(unittest.TestCase):
+        def test_reset_runtime_state_clears_active_tracks_and_trails(self) -> None:
+            state = SharedDashboardState(video_path="data/samples/OcclusionTest.mp4")
+            state.selected_track_id = "track-1"
+            state.active_tracks = {
+                "track-1": RadarTrackSnapshot(
+                    track_id="track-1",
+                    timestamp=1000.0,
+                    pixel_position=None,
+                    ground_position=GroundPosition(x=1.0, z=2.0),
+                    ground_coordinate_unit="relative_units",
+                    position_kind="relative_ground_estimate",
+                    quality_flags=[],
+                    confidence=0.9,
+                )
+            }
+            state.track_trails = {
+                "track-1": deque([(1.0, 2.0), (1.2, 2.2)], maxlen=20),
+                "stale-track": deque([(0.1, 0.3)], maxlen=20),
+            }
+
+            with state.lock:
+                tracking_loop._reset_tracking_runtime_state_locked(state)
+
+            self.assertEqual(state.active_tracks, {})
+            self.assertEqual(state.track_trails, {})
+            self.assertIsNone(state.selected_track_id)
+
     def test_env_feedback_path_used_when_set_before_import(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             run_local_path = Path(temp_dir) / "operator_tracking_feedback.json"
@@ -835,6 +866,466 @@ class TestTrackingFeedbackPathResolution(unittest.TestCase):
                 else:
                     os.environ["PHASE16E_OPERATOR_FEEDBACK_PATH"] = original_env
                 self._reload_dashboard_modules()
+
+
+class TestDepthSampleAndHoldCache(unittest.TestCase):
+    def _reload_dashboard_modules(self) -> tuple[object, object]:
+        config_module = importlib.import_module("camera_tracker.dashboard.config")
+        tracking_module = importlib.import_module("camera_tracker.dashboard.tracking_loop")
+        config_module = importlib.reload(config_module)
+        tracking_module = importlib.reload(tracking_module)
+        return config_module, tracking_module
+
+    @staticmethod
+    def _snapshot(
+        *,
+        track_id: str,
+        x: float,
+        z: float,
+        model_depth: dict | None,
+    ) -> RadarTrackSnapshot:
+        return RadarTrackSnapshot(
+            track_id=track_id,
+            timestamp=1000.0,
+            pixel_position=None,
+            ground_position=GroundPosition(x=x, z=z),
+            ground_coordinate_unit="relative_units",
+            position_kind="relative_ground_estimate",
+            quality_flags=[],
+            confidence=0.9,
+            relative_depth=None,
+            model_depth=model_depth,
+        )
+
+    @staticmethod
+    def _candidate(*, track_id: str, ground_x: float, ground_z: float, model_depth: dict | None) -> DetectionCandidate:
+        return DetectionCandidate(
+            detection_id=f"det-{track_id}",
+            timestamp=1000.0,
+            yolo_track_id=track_id,
+            label="person",
+            detection_confidence=0.9,
+            pixel_bbox=BoundingBox(x1=10.0, y1=20.0, x2=50.0, y2=80.0),
+            pixel_center_x=30.0,
+            pixel_center_y=80.0,
+            relative_depth=None,
+            ground_x=ground_x,
+            ground_z=ground_z,
+            ground_coordinate_unit="relative_units",
+            position_kind="relative_ground_estimate",
+            motion_history=[],
+            model_depth=model_depth,
+        )
+
+    @staticmethod
+    def _detection(*, track_id: str, model_depth: dict | None) -> dict:
+        return {
+            "id": int(track_id),
+            "label": "person",
+            "confidence": 0.9,
+            "x": 100.0,
+            "y": 200.0,
+            "relative_depth": None,
+            "model_depth": model_depth,
+            "position_kind": "relative_ground_estimate",
+            "ground_coordinate_unit": "relative_units",
+            "position_frame": "relative_ground_estimate",
+        }
+
+    @staticmethod
+    def _depth(*, value: float, frame_timestamp: float) -> dict:
+        return {
+            "value": value,
+            "provenance": "yolo26n-depth",
+            "frame_reference": f"frame-{int(frame_timestamp * 1_000_000)}",
+            "frame_timestamp": frame_timestamp,
+            "produced_at": frame_timestamp + 0.01,
+            "freshness_seconds": 0.05,
+            "device": "mps",
+            "requested_device": "mps",
+            "device_fallback_reason": None,
+            "inference_latency_ms": 40.0,
+            "finite_ratio": 1.0,
+            "positive_ratio": 1.0,
+            "quality_flags": [],
+        }
+
+    def test_intermittent_missing_depth_uses_cached_value(self) -> None:
+        state = SharedDashboardState()
+        tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=self._depth(value=2.0, frame_timestamp=1000.0))}
+        candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=tracks["1"].model_depth)]
+        detections = [self._detection(track_id="1", model_depth=tracks["1"].model_depth)]
+
+        with patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True):
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=tracks,
+                tracking_candidates=candidates,
+                detections_for_file=detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+            first_ground_z = tracks["1"].ground_position.z
+
+            tracks_missing = {"1": self._snapshot(track_id="1", x=1.3, z=7.8, model_depth=None)}
+            candidates_missing = [self._candidate(track_id="1", ground_x=1.3, ground_z=7.8, model_depth=None)]
+            detections_missing = [self._detection(track_id="1", model_depth=None)]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=tracks_missing,
+                tracking_candidates=candidates_missing,
+                detections_for_file=detections_missing,
+                frame_timestamp=1000.1,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        self.assertEqual(tracks_missing["1"].model_depth.get("tracking_depth_state"), "held")
+        self.assertAlmostEqual(tracks_missing["1"].ground_position.z, first_ground_z, places=6)
+        self.assertEqual(detections_missing[0].get("model_depth_state"), "held")
+
+    def test_consecutive_missing_depth_keeps_held_state(self) -> None:
+        state = SharedDashboardState()
+        tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=self._depth(value=3.0, frame_timestamp=1000.0))}
+        candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=tracks["1"].model_depth)]
+        detections = [self._detection(track_id="1", model_depth=tracks["1"].model_depth)]
+
+        with patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True):
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=tracks,
+                tracking_candidates=candidates,
+                detections_for_file=detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+            held_ground_z = tracks["1"].ground_position.z
+
+            for step in (1000.1, 1000.2, 1000.3):
+                missing_tracks = {"1": self._snapshot(track_id="1", x=1.2, z=9.9, model_depth=None)}
+                missing_candidates = [self._candidate(track_id="1", ground_x=1.2, ground_z=9.9, model_depth=None)]
+                missing_detections = [self._detection(track_id="1", model_depth=None)]
+                tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                    state=state,
+                    tracks=missing_tracks,
+                    tracking_candidates=missing_candidates,
+                    detections_for_file=missing_detections,
+                    frame_timestamp=step,
+                    max_ground_z=10.0,
+                    model_depth_display_max=8.0,
+                )
+                self.assertEqual(missing_tracks["1"].model_depth.get("tracking_depth_state"), "held")
+                self.assertAlmostEqual(missing_tracks["1"].ground_position.z, held_ground_z, places=6)
+
+    def test_out_of_order_depth_update_does_not_replace_newer_cached_depth(self) -> None:
+        state = SharedDashboardState()
+
+        with patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True):
+            latest_tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=self._depth(value=4.0, frame_timestamp=1000.5))}
+            latest_candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=latest_tracks["1"].model_depth)]
+            latest_detections = [self._detection(track_id="1", model_depth=latest_tracks["1"].model_depth)]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=latest_tracks,
+                tracking_candidates=latest_candidates,
+                detections_for_file=latest_detections,
+                frame_timestamp=1000.5,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+            stale_tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=self._depth(value=1.0, frame_timestamp=1000.1))}
+            stale_candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=stale_tracks["1"].model_depth)]
+            stale_detections = [self._detection(track_id="1", model_depth=stale_tracks["1"].model_depth)]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=stale_tracks,
+                tracking_candidates=stale_candidates,
+                detections_for_file=stale_detections,
+                frame_timestamp=1000.6,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        self.assertEqual(stale_tracks["1"].model_depth.get("tracking_depth_state"), "held")
+        self.assertEqual(stale_tracks["1"].model_depth.get("tracking_depth_rejected_update_reason"), "out_of_order_measurement")
+        self.assertAlmostEqual(stale_tracks["1"].model_depth.get("value"), 4.0, places=6)
+
+    def test_multiple_tracks_keep_independent_depth_caches(self) -> None:
+        state = SharedDashboardState()
+        tracks = {
+            "1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=self._depth(value=2.0, frame_timestamp=1000.0)),
+            "2": self._snapshot(track_id="2", x=2.0, z=3.0, model_depth=self._depth(value=6.0, frame_timestamp=1000.0)),
+        }
+        candidates = [
+            self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=tracks["1"].model_depth),
+            self._candidate(track_id="2", ground_x=2.0, ground_z=3.0, model_depth=tracks["2"].model_depth),
+        ]
+        detections = [
+            self._detection(track_id="1", model_depth=tracks["1"].model_depth),
+            self._detection(track_id="2", model_depth=tracks["2"].model_depth),
+        ]
+
+        with patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True):
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=tracks,
+                tracking_candidates=candidates,
+                detections_for_file=detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+            mixed_tracks = {
+                "1": self._snapshot(track_id="1", x=1.2, z=8.5, model_depth=None),
+                "2": self._snapshot(track_id="2", x=2.2, z=3.2, model_depth=self._depth(value=7.0, frame_timestamp=1000.2)),
+            }
+            mixed_candidates = [
+                self._candidate(track_id="1", ground_x=1.2, ground_z=8.5, model_depth=None),
+                self._candidate(track_id="2", ground_x=2.2, ground_z=3.2, model_depth=mixed_tracks["2"].model_depth),
+            ]
+            mixed_detections = [
+                self._detection(track_id="1", model_depth=None),
+                self._detection(track_id="2", model_depth=mixed_tracks["2"].model_depth),
+            ]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=mixed_tracks,
+                tracking_candidates=mixed_candidates,
+                detections_for_file=mixed_detections,
+                frame_timestamp=1000.2,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        self.assertEqual(mixed_tracks["1"].model_depth.get("tracking_depth_state"), "held")
+        self.assertEqual(mixed_tracks["2"].model_depth.get("tracking_depth_state"), "fresh")
+
+    def test_temporary_occlusion_and_recovery_preserves_cache(self) -> None:
+        state = SharedDashboardState()
+        with patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True):
+            present_tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=self._depth(value=5.0, frame_timestamp=1000.0))}
+            present_candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=present_tracks["1"].model_depth)]
+            present_detections = [self._detection(track_id="1", model_depth=present_tracks["1"].model_depth)]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=present_tracks,
+                tracking_candidates=present_candidates,
+                detections_for_file=present_detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks={},
+                tracking_candidates=[],
+                detections_for_file=[],
+                frame_timestamp=1000.6,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+            recovered_tracks = {"1": self._snapshot(track_id="1", x=1.4, z=9.1, model_depth=None)}
+            recovered_candidates = [self._candidate(track_id="1", ground_x=1.4, ground_z=9.1, model_depth=None)]
+            recovered_detections = [self._detection(track_id="1", model_depth=None)]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=recovered_tracks,
+                tracking_candidates=recovered_candidates,
+                detections_for_file=recovered_detections,
+                frame_timestamp=1000.9,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        self.assertEqual(recovered_tracks["1"].model_depth.get("tracking_depth_state"), "held")
+
+    def test_track_end_prunes_cache_and_reused_id_does_not_inherit_depth(self) -> None:
+        state = SharedDashboardState()
+        with patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True):
+            first_tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=self._depth(value=4.5, frame_timestamp=1000.0))}
+            first_candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=first_tracks["1"].model_depth)]
+            first_detections = [self._detection(track_id="1", model_depth=first_tracks["1"].model_depth)]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=first_tracks,
+                tracking_candidates=first_candidates,
+                detections_for_file=first_detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks={},
+                tracking_candidates=[],
+                detections_for_file=[],
+                frame_timestamp=1002.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+            reused_tracks = {"1": self._snapshot(track_id="1", x=4.0, z=7.0, model_depth=None)}
+            reused_candidates = [self._candidate(track_id="1", ground_x=4.0, ground_z=7.0, model_depth=None)]
+            reused_detections = [self._detection(track_id="1", model_depth=None)]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=reused_tracks,
+                tracking_candidates=reused_candidates,
+                detections_for_file=reused_detections,
+                frame_timestamp=1002.1,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        self.assertEqual(reused_tracks["1"].model_depth.get("tracking_depth_state"), "never_acquired")
+        self.assertEqual(reused_detections[0].get("model_depth_state"), "never_acquired")
+
+    def test_never_acquired_depth_is_graceful_without_fabricated_value(self) -> None:
+        state = SharedDashboardState()
+        tracks = {"1": self._snapshot(track_id="1", x=1.0, z=6.5, model_depth=None)}
+        candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=6.5, model_depth=None)]
+        detections = [self._detection(track_id="1", model_depth=None)]
+
+        with patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True):
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=tracks,
+                tracking_candidates=candidates,
+                detections_for_file=detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        self.assertEqual(tracks["1"].model_depth.get("tracking_depth_state"), "never_acquired")
+        self.assertIsNone(tracks["1"].model_depth.get("value"))
+
+    def test_fresh_depth_updates_use_ema_smoothed_effective_value(self) -> None:
+        state = SharedDashboardState()
+
+        first_tracks = {
+            "1": self._snapshot(
+                track_id="1",
+                x=1.0,
+                z=2.0,
+                model_depth=self._depth(value=2.0, frame_timestamp=1000.0),
+            )
+        }
+        first_candidates = [
+            self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=first_tracks["1"].model_depth)
+        ]
+        first_detections = [self._detection(track_id="1", model_depth=first_tracks["1"].model_depth)]
+
+        second_tracks = {
+            "1": self._snapshot(
+                track_id="1",
+                x=1.0,
+                z=2.0,
+                model_depth=self._depth(value=6.0, frame_timestamp=1000.2),
+            )
+        }
+        second_candidates = [
+            self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=second_tracks["1"].model_depth)
+        ]
+        second_detections = [self._detection(track_id="1", model_depth=second_tracks["1"].model_depth)]
+
+        with (
+            patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True),
+            patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_EMA_ALPHA", 0.2),
+            patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_TARGET_HZ", 5.0),
+        ):
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=first_tracks,
+                tracking_candidates=first_candidates,
+                detections_for_file=first_detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=second_tracks,
+                tracking_candidates=second_candidates,
+                detections_for_file=second_detections,
+                frame_timestamp=1000.2,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        expected_smoothed = 2.8
+        expected_ground_z = (expected_smoothed / 8.0) * 10.0
+        model_depth = second_tracks["1"].model_depth
+        self.assertEqual(model_depth.get("tracking_depth_state"), "fresh")
+        self.assertAlmostEqual(float(model_depth.get("tracking_depth_raw_value")), 6.0, places=6)
+        self.assertAlmostEqual(float(model_depth.get("tracking_depth_smoothed_value")), expected_smoothed, places=6)
+        self.assertAlmostEqual(float(model_depth.get("tracking_depth_effective_value")), expected_smoothed, places=6)
+        self.assertAlmostEqual(second_tracks["1"].ground_position.z, expected_ground_z, places=6)
+
+        diagnostics = second_detections[0].get("depth_diagnostics", {})
+        self.assertEqual(diagnostics.get("state"), "fresh")
+        self.assertAlmostEqual(float(diagnostics.get("raw_depth")), 6.0, places=6)
+        self.assertAlmostEqual(float(diagnostics.get("smoothed_depth")), expected_smoothed, places=6)
+        self.assertAlmostEqual(float(diagnostics.get("effective_depth")), expected_smoothed, places=6)
+        self.assertTrue(isinstance(diagnostics.get("measurement_key"), str) and diagnostics.get("measurement_key"))
+        self.assertAlmostEqual(float(diagnostics.get("detection_frame_timestamp")), 1000.2, places=6)
+        self.assertAlmostEqual(float(diagnostics.get("tracking_frame_timestamp")), 1000.2, places=6)
+        self.assertAlmostEqual(float(diagnostics.get("depth_measurement_timestamp")), 1000.2, places=6)
+        self.assertAlmostEqual(float(diagnostics.get("measurement_timestamp")), 1000.2, places=6)
+        self.assertAlmostEqual(float(diagnostics.get("depth_measurement_produced_at")), 1000.21, places=6)
+        self.assertIsNone(diagnostics.get("radar_state_timestamp"))
+        self.assertIsNone(diagnostics.get("render_timestamp"))
+        self.assertTrue(isinstance(diagnostics.get("wall_clock_timestamp"), float))
+
+    def test_repeated_measurement_key_is_idempotent_for_smoothing(self) -> None:
+        state = SharedDashboardState()
+        repeat_depth = self._depth(value=4.0, frame_timestamp=1000.0)
+        tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=repeat_depth)}
+        candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=repeat_depth)]
+        detections = [self._detection(track_id="1", model_depth=repeat_depth)]
+
+        with (
+            patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_ENABLED", True),
+            patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_EMA_ALPHA", 0.2),
+            patch.object(tracking_loop, "TRACKING_MODEL_DEPTH_TARGET_HZ", 5.0),
+        ):
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=tracks,
+                tracking_candidates=candidates,
+                detections_for_file=detections,
+                frame_timestamp=1000.0,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+            first_effective = float(tracks["1"].model_depth.get("tracking_depth_effective_value"))
+            first_key = tracks["1"].model_depth.get("tracking_depth_measurement_key")
+
+            replay_tracks = {"1": self._snapshot(track_id="1", x=1.0, z=2.0, model_depth=dict(repeat_depth))}
+            replay_candidates = [self._candidate(track_id="1", ground_x=1.0, ground_z=2.0, model_depth=dict(repeat_depth))]
+            replay_detections = [self._detection(track_id="1", model_depth=dict(repeat_depth))]
+            tracking_loop._apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=replay_tracks,
+                tracking_candidates=replay_candidates,
+                detections_for_file=replay_detections,
+                frame_timestamp=1000.1,
+                max_ground_z=10.0,
+                model_depth_display_max=8.0,
+            )
+
+        replay_model_depth = replay_tracks["1"].model_depth
+        self.assertEqual(replay_model_depth.get("tracking_depth_measurement_key"), first_key)
+        self.assertAlmostEqual(float(replay_model_depth.get("tracking_depth_smoothed_value")), first_effective, places=6)
+        self.assertAlmostEqual(float(replay_model_depth.get("tracking_depth_effective_value")), first_effective, places=6)
 
     def test_run_local_feedback_record_is_discovered_and_evaluated(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

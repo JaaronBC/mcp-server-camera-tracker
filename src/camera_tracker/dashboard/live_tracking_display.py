@@ -34,6 +34,7 @@ from .config import CAPTURES_DIR
 from .radar_loop import run_radar_loop
 from .rendering import render_dashboard
 from .state import SharedDashboardState
+from .timing_trace import timing_trace
 from .tracking_loop import resolve_model_path, run_live_tracking_loop
 
 __all__ = [
@@ -85,6 +86,12 @@ def main(video_path: str | None = None) -> None:
 
         tracking_thread.join(timeout=2.0)
         radar_thread.join(timeout=2.0)
+        timing_trace.finalize(
+            context={
+                "video_path": video_path,
+                "source": "live_tracking_display.main",
+            }
+        )
 
 
 if __name__ == "__main__":

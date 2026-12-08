@@ -12,17 +12,19 @@ This probe validates and benchmarks `yolo26n-depth.pt` in isolation from the pro
 - Saves artifacts:
   - sample image copy
   - raw depth map (`.npy`)
-  - normalized depth heatmap (`.png`)
+  - single in-place spatial depth graph (`.jpg`) with bbox annotations and model-only depth coordinates
   - full JSON report
 - Tests repeated identical-frame consistency.
 - Tests short consecutive-frame temporal stability (without per-frame normalization).
 - Samples median depth from interior YOLO person boxes and reports native unverified model depth values.
+- Uses model inference as the sole depth measurement pipeline in the spatial visualization.
 
 ## Depth semantics
 
 - The probe reports `model_depth.value` in model-native, unverified units.
 - The probe does not synthesize or backfill legacy normalized `relative_depth` values.
-- Missing values are explicitly reported as `depth unavailable`.
+- Missing model values are explicitly reported as unavailable with reason metadata.
+- Stale and out-of-range values are explicitly represented in serialized measurement metadata.
 
 ## Run
 
@@ -41,6 +43,9 @@ Optional flags:
 --scan-limit 120
 --det-conf 0.25
 --device auto
+--display-max-depth 8.0
+--max-freshness-seconds 2.0
+--synthetic-fixtures-json '[{"label":"fixture-a"},{"label":"fixture-b","value":6.2,"freshness_seconds":0.2}]'
 ```
 
 Output is written under `captures/diagnostics/depth_probe_<timestamp>/` unless `--output-dir` is provided.

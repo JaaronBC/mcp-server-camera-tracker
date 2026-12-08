@@ -244,6 +244,176 @@ class TestTrackingFrameTransformer(unittest.TestCase):
         self.assertIsNone(candidates[0].model_depth)
         self.assertIn("model_depth_historical_association_unavailable", tracks["9"].quality_flags)
 
+    def test_relative_depth_estimation_can_be_disabled_for_experimental_mode(self) -> None:
+        boxes = _FakeBoxes(
+            xyxy=[[100.0, 100.0, 220.0, 340.0]],
+            track_ids=[4],
+            classes=[0],
+            confidences=[0.8],
+        )
+
+        tracks, _detections_for_file, candidates, _reasons = build_tracking_frame_outputs(
+            boxes=boxes,
+            model_names={0: "person"},
+            now=1000.0,
+            frame_shape=(720, 1280, 3),
+            calibration=None,
+            track_trails={},
+            max_ground_x=10.0,
+            max_ground_z=20.0,
+            enable_relative_depth_estimation=False,
+        )
+
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(len(candidates), 1)
+        self.assertIsNone(tracks["4"].relative_depth)
+        self.assertIn("relative_depth_estimation_disabled", tracks["4"].quality_flags)
+        self.assertNotIn("estimated_ground_from_relative_depth", tracks["4"].quality_flags)
+
+    def test_model_depth_does_not_substitute_relative_depth_or_ground_position(self) -> None:
+        boxes = _FakeBoxes(
+            xyxy=[[100.0, 100.0, 220.0, 340.0]],
+            track_ids=[4],
+            classes=[0],
+            confidences=[0.8],
+        )
+        measurement_near = ModelDepthFrameMeasurement(
+            frame_reference="frame-123",
+            frame_timestamp=1000.0,
+            produced_at=1000.01,
+            inference_latency_ms=22.0,
+            depth_map=np.full((720, 1280), 1.0, dtype=np.float32),
+            provenance="yolo26n-depth",
+            device="cpu",
+            finite_ratio=1.0,
+            positive_ratio=1.0,
+            quality_flags=[],
+        )
+        measurement_far = ModelDepthFrameMeasurement(
+            frame_reference="frame-123",
+            frame_timestamp=1000.0,
+            produced_at=1000.01,
+            inference_latency_ms=22.0,
+            depth_map=np.full((720, 1280), 9.0, dtype=np.float32),
+            provenance="yolo26n-depth",
+            device="cpu",
+            finite_ratio=1.0,
+            positive_ratio=1.0,
+            quality_flags=[],
+        )
+
+        near_tracks, _near_detections, near_candidates, _near_reasons = build_tracking_frame_outputs(
+            boxes=boxes,
+            model_names={0: "person"},
+            now=1000.0,
+            frame_shape=(720, 1280, 3),
+            calibration=None,
+            track_trails={},
+            max_ground_x=10.0,
+            max_ground_z=20.0,
+            frame_reference="frame-123",
+            model_depth_measurement=measurement_near,
+            enable_relative_depth_estimation=False,
+        )
+        far_tracks, _far_detections, far_candidates, _far_reasons = build_tracking_frame_outputs(
+            boxes=boxes,
+            model_names={0: "person"},
+            now=1000.0,
+            frame_shape=(720, 1280, 3),
+            calibration=None,
+            track_trails={},
+            max_ground_x=10.0,
+            max_ground_z=20.0,
+            frame_reference="frame-123",
+            model_depth_measurement=measurement_far,
+            enable_relative_depth_estimation=False,
+        )
+
+        near_snapshot = near_tracks["4"]
+        far_snapshot = far_tracks["4"]
+        self.assertIsNone(near_snapshot.relative_depth)
+        self.assertIsNone(far_snapshot.relative_depth)
+        self.assertAlmostEqual(near_snapshot.ground_position.x, far_snapshot.ground_position.x, places=6)
+        self.assertAlmostEqual(near_snapshot.ground_position.z, far_snapshot.ground_position.z, places=6)
+        self.assertNotEqual(
+            near_candidates[0].model_depth.get("value") if near_candidates[0].model_depth else None,
+            far_candidates[0].model_depth.get("value") if far_candidates[0].model_depth else None,
+        )
+
+    def test_prefer_model_depth_for_ground_estimation_scales_from_display_max(self) -> None:
+        boxes = _FakeBoxes(
+            xyxy=[[100.0, 100.0, 220.0, 340.0]],
+            track_ids=[4],
+            classes=[0],
+            confidences=[0.8],
+        )
+        measurement = ModelDepthFrameMeasurement(
+            frame_reference="frame-123",
+            frame_timestamp=1000.0,
+            produced_at=1000.01,
+            inference_latency_ms=22.0,
+            depth_map=np.full((720, 1280), 4.0, dtype=np.float32),
+            provenance="yolo26n-depth",
+            device="cpu",
+            finite_ratio=1.0,
+            positive_ratio=1.0,
+            quality_flags=[],
+        )
+
+        tracks, _detections_for_file, candidates, _reasons = build_tracking_frame_outputs(
+            boxes=boxes,
+            model_names={0: "person"},
+            now=1000.0,
+            frame_shape=(720, 1280, 3),
+            calibration=None,
+            track_trails={},
+            max_ground_x=10.0,
+            max_ground_z=20.0,
+            frame_reference="frame-123",
+            model_depth_measurement=measurement,
+            enable_relative_depth_estimation=False,
+            prefer_model_depth_for_ground_estimation=True,
+            model_depth_display_max=8.0,
+        )
+
+        self.assertEqual(len(tracks), 1)
+        snapshot = tracks["4"]
+        self.assertAlmostEqual(snapshot.ground_position.z, 10.0, places=6)
+        self.assertIn("estimated_ground_from_model_depth_display_scaled", snapshot.quality_flags)
+        self.assertIsNone(snapshot.relative_depth)
+        self.assertIsNotNone(candidates[0].model_depth)
+        assert candidates[0].model_depth is not None
+        self.assertAlmostEqual(float(candidates[0].model_depth.get("value")), 4.0, places=6)
+
+    def test_prefer_model_depth_marks_unavailable_without_geometric_depth_substitution(self) -> None:
+        boxes = _FakeBoxes(
+            xyxy=[[100.0, 100.0, 220.0, 340.0]],
+            track_ids=[4],
+            classes=[0],
+            confidences=[0.8],
+        )
+
+        tracks, _detections_for_file, _candidates, _reasons = build_tracking_frame_outputs(
+            boxes=boxes,
+            model_names={0: "person"},
+            now=1000.0,
+            frame_shape=(720, 1280, 3),
+            calibration=None,
+            track_trails={},
+            max_ground_x=10.0,
+            max_ground_z=20.0,
+            frame_reference="frame-123",
+            model_depth_measurement=None,
+            enable_relative_depth_estimation=False,
+            prefer_model_depth_for_ground_estimation=True,
+            model_depth_display_max=8.0,
+        )
+
+        snapshot = tracks["4"]
+        self.assertIsNone(snapshot.relative_depth)
+        self.assertIn("model_depth_unavailable_for_ground_estimation", snapshot.quality_flags)
+        self.assertNotIn("estimated_ground_from_relative_depth", snapshot.quality_flags)
+
 
 if __name__ == "__main__":
     unittest.main()

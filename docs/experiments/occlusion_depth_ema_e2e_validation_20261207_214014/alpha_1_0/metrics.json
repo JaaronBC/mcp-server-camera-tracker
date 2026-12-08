@@ -1,0 +1,129 @@
+{
+  "run": "alpha_1_0",
+  "ema_alpha_configured": 1.0,
+  "ema_alpha_inferred_mean": null,
+  "ema_alpha_inferred_median": null,
+  "ema_alpha_inferred_samples": 0,
+  "command": [
+    "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/.venv/bin/python",
+    "main.py",
+    "--video-path",
+    "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/data/samples/OcclusionTest.mp4",
+    "--disable-agent-ops-heartbeat",
+    "--quiet-startup-banner"
+  ],
+  "video_metadata": {
+    "fps": 29.97002997002997,
+    "frame_count": 2699,
+    "duration_seconds": 90.05663333333334
+  },
+  "completion": {
+    "return_code": -15,
+    "completed_without_timeout": false,
+    "terminated_after_final_frame": true,
+    "observed_final_frame_timestamp": 1796715462.740038,
+    "observed_video_time_span": 0.0,
+    "reached_expected_video_end": true,
+    "full_video_completed": true
+  },
+  "counts": {
+    "tracks_observed": 3,
+    "samples_total": 117,
+    "fresh_samples": 0,
+    "held_samples": 117,
+    "fresh_to_held_transitions": 0,
+    "held_to_fresh_transitions": 0
+  },
+  "jitter_metrics": {
+    "ground_x_variance_all": 18.20047905342132,
+    "ground_z_variance_all": 0.39507229542176486,
+    "ground_x_rms_jitter_all": 4.266201947097831,
+    "ground_z_rms_jitter_all": 0.6285477670167677,
+    "ground_x_variance_stationary": 18.20047905342132,
+    "ground_z_variance_stationary": 0.39507229542176486,
+    "ground_x_rms_jitter_stationary": 4.26620194709783,
+    "ground_z_rms_jitter_stationary": 0.6285477670167677,
+    "ground_x_max_consecutive_displacement": 10.450016260147097,
+    "ground_z_max_consecutive_displacement": 1.5255731344223022
+  },
+  "depth_update_frequency_hz": 0.0,
+  "fps": {
+    "effective_fps_from_frame_span": null,
+    "effective_fps_wall_clock": 0.19510611277478884,
+    "wall_clock_seconds": 5.125416040420532
+  },
+  "validation_checks": {
+    "missing_depth_does_not_overwrite_cache": true,
+    "missing_depth_overwrite_violations": 0,
+    "held_repeated_measurement_no_resmooth": true,
+    "held_resmooth_violations": 0,
+    "recovery_preserves_smoothing_state_ratio": null,
+    "recovery_events": 0,
+    "multiple_tracks_independent_state": true,
+    "discontinuity_events": []
+  },
+  "occlusion_events": [
+    {
+      "track_id": "224",
+      "held_start_frame_timestamp": 1796715462.740038,
+      "held_start_wall_time": 1796715614.7360158,
+      "held_start_ground_x": -2.303813934326172,
+      "held_start_ground_z": 7.006443738937378,
+      "held_start_smoothed_depth": 2.802577495574951,
+      "held_start_measurement_key": "frame-1796715462561582|89.92316666666667|1796715462.6787279|2.802577495574951",
+      "recovered": false
+    },
+    {
+      "track_id": "222",
+      "held_start_frame_timestamp": 1796715462.740038,
+      "held_start_wall_time": 1796715614.7360158,
+      "held_start_ground_x": -7.523736556371054,
+      "held_start_ground_z": 7.589521408081055,
+      "held_start_smoothed_depth": 3.035808563232422,
+      "held_start_measurement_key": "frame-1796715462561582|89.92316666666667|1796715462.6787279|3.035808563232422",
+      "recovered": false
+    },
+    {
+      "track_id": "225",
+      "held_start_frame_timestamp": 1796715462.740038,
+      "held_start_wall_time": 1796715614.7360158,
+      "held_start_ground_x": 2.9262797037760424,
+      "held_start_ground_z": 6.063948273658752,
+      "held_start_smoothed_depth": 2.425579309463501,
+      "held_start_measurement_key": "frame-1796715462561582|89.92316666666667|1796715462.6787279|2.425579309463501",
+      "recovered": false
+    }
+  ],
+  "lifecycle_events": [
+    {
+      "event": "track_start",
+      "track_id": "224",
+      "frame_timestamp": 1796715462.740038,
+      "wall_time": 1796715614.7360158
+    },
+    {
+      "event": "track_start",
+      "track_id": "222",
+      "frame_timestamp": 1796715462.740038,
+      "wall_time": 1796715614.7360158
+    },
+    {
+      "event": "track_start",
+      "track_id": "225",
+      "frame_timestamp": 1796715462.740038,
+      "wall_time": 1796715614.7360158
+    }
+  ],
+  "scheduler_health": {
+    "samples": 39,
+    "last_error_values": [
+      "vlm_timeout"
+    ],
+    "completions_monotonic_non_decreasing": true
+  },
+  "artifact_paths": {
+    "stdout_log": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/occlusion_depth_ema_e2e_validation_20261207_214014/alpha_1_0/runtime_stdout.log",
+    "per_track_diagnostics_jsonl": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/occlusion_depth_ema_e2e_validation_20261207_214014/alpha_1_0/per_track_diagnostics.jsonl",
+    "yolo_frames_jsonl": "/Users/jaaroncabsaban/Documents/GitHub/mcp-server-camera-tracker/docs/experiments/occlusion_depth_ema_e2e_validation_20261207_214014/alpha_1_0/yolo_frames.jsonl"
+  }
+}

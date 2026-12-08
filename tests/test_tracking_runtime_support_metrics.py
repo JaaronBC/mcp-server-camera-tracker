@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import types
 import unittest
 
@@ -14,6 +15,19 @@ from camera_tracker.perception.runtime_support import (
 
 
 class TestTrackingRuntimeSupportMetrics(unittest.TestCase):
+    @staticmethod
+    def _snapshot(track_id: str, *, x: float = 1.0, z: float = 2.0) -> RadarTrackSnapshot:
+        return RadarTrackSnapshot(
+            track_id=track_id,
+            timestamp=1000.0,
+            pixel_position=None,
+            ground_position=GroundPosition(x=x, z=z),
+            ground_coordinate_unit="relative_units",
+            position_kind="relative_ground_estimate",
+            quality_flags=[],
+            confidence=0.9,
+        )
+
     def _build_observation(self, uncertainties: list[str]) -> TrackingAgentObservation:
         return TrackingAgentObservation(
             timestamp=1000.0,
@@ -343,6 +357,111 @@ class TestTrackingRuntimeSupportMetrics(unittest.TestCase):
             state.latest_tracking_agent_observation.get("decision", {}).get("investigation_id"),
             "inv-100",
         )
+
+    def test_commit_state_prunes_removed_track_trails_and_keeps_visible_trails(self) -> None:
+        class _Lock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        class _Frame:
+            shape = (480, 640, 3)
+
+        state = types.SimpleNamespace(
+            lock=_Lock(),
+            latest_annotated_frame=None,
+            frame_height=0,
+            frame_width=0,
+            last_live_frame_time=0.0,
+            last_observation_time=0.0,
+            camera_status="",
+            detector_status="",
+            active_tracks={},
+            latest_tracking_display_identity_by_track={},
+            latest_tracking_agent_observation=None,
+            track_trails={
+                "gone": deque([(0.0, 0.0), (0.2, 0.3)], maxlen=8),
+                "stay": deque([(1.0, 1.0)], maxlen=8),
+            },
+        )
+
+        commit_live_tracking_frame_state(
+            state=state,
+            now=1001.0,
+            annotated_frame=_Frame(),
+            tracks={"stay": self._snapshot("stay", x=2.0, z=3.0)},
+            tracking_agent_observation=None,
+            trail_length=8,
+            display_identity_by_track=None,
+        )
+
+        self.assertNotIn("gone", state.track_trails)
+        self.assertIn("stay", state.track_trails)
+        self.assertEqual(state.track_trails["stay"][-1], (2.0, 3.0))
+
+    def test_commit_state_repeated_updates_do_not_accumulate_stale_trails(self) -> None:
+        class _Lock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        class _Frame:
+            shape = (480, 640, 3)
+
+        state = types.SimpleNamespace(
+            lock=_Lock(),
+            latest_annotated_frame=None,
+            frame_height=0,
+            frame_width=0,
+            last_live_frame_time=0.0,
+            last_observation_time=0.0,
+            camera_status="",
+            detector_status="",
+            active_tracks={},
+            latest_tracking_display_identity_by_track={},
+            latest_tracking_agent_observation=None,
+            track_trails={},
+        )
+
+        commit_live_tracking_frame_state(
+            state=state,
+            now=1001.0,
+            annotated_frame=_Frame(),
+            tracks={
+                "1": self._snapshot("1", x=1.0, z=1.0),
+                "2": self._snapshot("2", x=2.0, z=2.0),
+            },
+            tracking_agent_observation=None,
+            trail_length=8,
+            display_identity_by_track=None,
+        )
+
+        commit_live_tracking_frame_state(
+            state=state,
+            now=1002.0,
+            annotated_frame=_Frame(),
+            tracks={"2": self._snapshot("2", x=2.1, z=2.2)},
+            tracking_agent_observation=None,
+            trail_length=8,
+            display_identity_by_track=None,
+        )
+
+        commit_live_tracking_frame_state(
+            state=state,
+            now=1003.0,
+            annotated_frame=_Frame(),
+            tracks={"2": self._snapshot("2", x=2.2, z=2.4)},
+            tracking_agent_observation=None,
+            trail_length=8,
+            display_identity_by_track=None,
+        )
+
+        self.assertEqual(set(state.track_trails.keys()), {"2"})
+        self.assertEqual(state.track_trails["2"][-1], (2.2, 2.4))
 
 
 if __name__ == "__main__":

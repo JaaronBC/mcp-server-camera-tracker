@@ -40,11 +40,9 @@ class DetectionSample:
     xyxy: tuple[float, float, float, float]
     confidence: float
     class_id: int
-    area: float
-    bottom_y: float
+    label: str
     model_depth_value: float | None
-    depth_display: str
-    depth_unit: str
+    model_depth_measurement: dict[str, Any]
 
 
 def _parse_args() -> argparse.Namespace:
@@ -60,6 +58,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--sequence-length", type=int, default=8)
     parser.add_argument("--scan-limit", type=int, default=120)
     parser.add_argument("--det-conf", type=float, default=0.25)
+    parser.add_argument("--display-max-depth", type=float, default=8.0)
+    parser.add_argument("--max-freshness-seconds", type=float, default=2.0)
+    parser.add_argument("--synthetic-fixtures-json", type=str, default=None)
     return parser.parse_args()
 
 
@@ -91,8 +92,64 @@ def _resolve_inference_device(device_preference: str) -> tuple[str, str | None]:
 
 def _format_model_depth_display(value: float | None) -> str:
     if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-        return "depth unavailable"
-    return f"{float(value):.5f} (native_unverified_units)"
+        return "ModelDepth(model_native_unvalidated): Unavailable"
+    return f"ModelDepth(model_native_unvalidated): {float(value):.5f} native_unverified_units"
+
+
+def _build_model_depth_measurement_contract(
+    *,
+    value: float | None,
+    provenance: str | None,
+    freshness_seconds: float | None,
+    quality_flags: list[str] | None,
+    max_freshness_seconds: float,
+    display_max_depth: float,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    flags = [str(flag) for flag in (quality_flags or []) if isinstance(flag, str) and flag.strip()]
+    bounded_max_freshness = max(0.001, float(max_freshness_seconds))
+    bounded_display_max = max(0.001, float(display_max_depth))
+
+    stale = (
+        isinstance(freshness_seconds, (int, float))
+        and math.isfinite(float(freshness_seconds))
+        and float(freshness_seconds) > bounded_max_freshness
+    )
+    finite_value = (
+        float(value)
+        if isinstance(value, (int, float)) and math.isfinite(float(value))
+        else None
+    )
+    available = finite_value is not None and not stale
+    out_of_range = bool(available and finite_value is not None and finite_value > bounded_display_max)
+
+    unavailable_reason = reason
+    if not available:
+        if stale:
+            unavailable_reason = "model_depth_stale"
+        elif unavailable_reason is None:
+            unavailable_reason = "sample_unavailable"
+
+    return {
+        "source": "model_inference_only",
+        "units": "model_native_unvalidated_units",
+        "available": bool(available),
+        "value": (finite_value if available else None),
+        "raw_value": finite_value,
+        "provenance": (
+            str(provenance)
+            if isinstance(provenance, str) and provenance.strip()
+            else None
+        ),
+        "freshness_seconds": (
+            float(freshness_seconds)
+            if isinstance(freshness_seconds, (int, float)) and math.isfinite(float(freshness_seconds))
+            else None
+        ),
+        "quality_flags": flags,
+        "reason": unavailable_reason,
+        "out_of_range": out_of_range,
+    }
 
 
 def _read_image(path: Path) -> np.ndarray:
@@ -125,11 +182,10 @@ def _list_frame_images(frames_dir: Path) -> list[Path]:
 
 
 def _choose_sample_frame(detector: YOLO, frames: list[Path], det_conf: float, scan_limit: int) -> tuple[Path, list[tuple[float, float, float, float, float, int]]]:
-    best: tuple[float, Path, list[tuple[float, float, float, float, float, int]]] | None = None
     for frame_path in frames[: max(1, scan_limit)]:
         result = detector.predict(source=str(frame_path), conf=det_conf, classes=[0], verbose=False, device="cpu")[0]
         boxes = result.boxes
-        if boxes is None or boxes.xyxy is None or len(boxes) < 2:
+        if boxes is None or boxes.xyxy is None or len(boxes) == 0:
             continue
 
         coords = boxes.xyxy.detach().cpu().numpy()
@@ -138,25 +194,13 @@ def _choose_sample_frame(detector: YOLO, frames: list[Path], det_conf: float, sc
         person_boxes: list[tuple[float, float, float, float, float, int]] = []
         for xyxy, confidence, class_id in zip(coords, confs, classes):
             x1, y1, x2, y2 = [float(v) for v in xyxy.tolist()]
-            area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-            if area <= 0.0:
-                continue
             person_boxes.append((x1, y1, x2, y2, float(confidence), int(class_id)))
-        if len(person_boxes) < 2:
-            continue
+        if person_boxes:
+            return frame_path, person_boxes
 
-        areas = [max(1.0, (box[2] - box[0]) * (box[3] - box[1])) for box in person_boxes]
-        bottoms = [box[3] for box in person_boxes]
-        image = _read_image(frame_path)
-        height = float(image.shape[0])
-        spread_score = (max(bottoms) - min(bottoms)) / max(1.0, height)
-        area_ratio = max(areas) / max(1.0, min(areas))
-        score = spread_score + min(5.0, math.log(area_ratio + 1.0))
-
-        if best is None or score > best[0]:
-            best = (score, frame_path, person_boxes)
-
-    if best is None:
+    if not frames:
+        raise RuntimeError("no_frames_available")
+    else:
         fallback = frames[0]
         result = detector.predict(source=str(fallback), conf=det_conf, classes=[0], verbose=False, device="cpu")[0]
         boxes = result.boxes
@@ -169,8 +213,6 @@ def _choose_sample_frame(detector: YOLO, frames: list[Path], det_conf: float, sc
                 x1, y1, x2, y2 = [float(v) for v in xyxy.tolist()]
                 person_boxes.append((x1, y1, x2, y2, float(confidence), int(class_id)))
         return fallback, person_boxes
-
-    return best[1], best[2]
 
 
 def _choose_sequence(frames: list[Path], seed: Path, sequence_length: int) -> list[Path]:
@@ -346,24 +388,6 @@ def _depth_stats(depth_map: np.ndarray) -> dict[str, float]:
     }
 
 
-def _save_heatmap(depth_map: np.ndarray, out_path: Path) -> dict[str, float]:
-    finite_mask = np.isfinite(depth_map)
-    finite_values = depth_map[finite_mask]
-    if finite_values.size == 0:
-        raise RuntimeError("Cannot render heatmap from depth map with no finite values")
-
-    lo = float(np.percentile(finite_values, 1))
-    hi = float(np.percentile(finite_values, 99))
-    if hi <= lo:
-        hi = lo + 1e-6
-
-    clipped = np.clip(depth_map, lo, hi)
-    normalized = ((clipped - lo) / (hi - lo) * 255.0).astype(np.uint8)
-    heatmap = cv2.applyColorMap(normalized, cv2.COLORMAP_TURBO)
-    cv2.imwrite(str(out_path), heatmap)
-    return {"percentile_1": lo, "percentile_99": hi}
-
-
 def _median_depth_interior(depth_map: np.ndarray, bbox: tuple[float, float, float, float], margin_ratio: float = 0.15) -> float | None:
     x1, y1, x2, y2 = bbox
     h, w = depth_map.shape[:2]
@@ -385,10 +409,12 @@ def _build_detection_samples(
     detector: YOLO,
     image_path: Path,
     depth_map: np.ndarray,
+    model_measurement: Any,
     det_conf: float,
+    *,
+    max_freshness_seconds: float,
+    display_max_depth: float,
 ) -> list[DetectionSample]:
-    image = _read_image(image_path)
-    frame_h, frame_w = image.shape[:2]
     result = detector.predict(source=str(image_path), conf=det_conf, classes=[0], verbose=False, device="cpu")[0]
     boxes = result.boxes
     if boxes is None or boxes.xyxy is None or len(boxes) == 0:
@@ -398,77 +424,236 @@ def _build_detection_samples(
     confs = boxes.conf.detach().cpu().numpy()
     classes = boxes.cls.detach().cpu().numpy().astype(int)
     samples: list[DetectionSample] = []
+    freshness_seconds = (
+        max(0.0, time.time() - float(model_measurement.produced_at))
+        if model_measurement is not None and hasattr(model_measurement, "produced_at")
+        else None
+    )
+    provenance = (
+        str(model_measurement.provenance)
+        if model_measurement is not None and hasattr(model_measurement, "provenance")
+        else None
+    )
+    quality_flags = (
+        list(model_measurement.quality_flags)
+        if model_measurement is not None and hasattr(model_measurement, "quality_flags")
+        else []
+    )
+
     for idx, (xyxy, conf_value, cls_value) in enumerate(zip(coords, confs, classes)):
         x1, y1, x2, y2 = [float(v) for v in xyxy.tolist()]
-        area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-        if area <= 0.0:
+        if max(0.0, x2 - x1) * max(0.0, y2 - y1) <= 0.0:
             continue
         median_depth = _median_depth_interior(depth_map, (x1, y1, x2, y2))
+        contract = _build_model_depth_measurement_contract(
+            value=median_depth,
+            provenance=provenance,
+            freshness_seconds=freshness_seconds,
+            quality_flags=quality_flags,
+            max_freshness_seconds=max_freshness_seconds,
+            display_max_depth=display_max_depth,
+            reason=("sample_unavailable" if median_depth is None else None),
+        )
         samples.append(
             DetectionSample(
                 index=idx,
                 xyxy=(x1, y1, x2, y2),
                 confidence=float(conf_value),
                 class_id=int(cls_value),
-                area=float(area),
-                bottom_y=float(y2),
-                model_depth_value=(None if median_depth is None else float(median_depth)),
-                depth_display=_format_model_depth_display(median_depth),
-                depth_unit="native_unverified_units",
+                label=f"ref-{idx}",
+                model_depth_value=(None if not contract["available"] else float(contract["value"])),
+                model_depth_measurement=contract,
             )
         )
     return samples
 
 
-def _evaluate_ordering(samples: list[DetectionSample]) -> dict[str, Any]:
-    if len(samples) < 2:
-        return {"pair_count": 0}
-
-    pair_count = 0
-    near_larger_matches = 0
-    far_larger_matches = 0
-    for i in range(len(samples)):
-        for j in range(i + 1, len(samples)):
-            a = samples[i]
-            b = samples[j]
-            if a.model_depth_value is None or b.model_depth_value is None:
-                continue
-            area_ratio = max(a.area, b.area) / max(1.0, min(a.area, b.area))
-            if area_ratio < 1.3:
-                continue
-
-            pair_count += 1
-            a_is_nearer_by_area = a.area > b.area
-            model_a_larger = a.model_depth_value > b.model_depth_value
-
-            if model_a_larger == a_is_nearer_by_area:
-                near_larger_matches += 1
-            if model_a_larger != a_is_nearer_by_area:
-                far_larger_matches += 1
-
-    interpretation = "undetermined"
-    if pair_count > 0:
-        near_ratio = near_larger_matches / pair_count
-        far_ratio = far_larger_matches / pair_count
-        if far_ratio > near_ratio:
-            interpretation = "larger_depth_values_likely_farther"
-        elif near_ratio > far_ratio:
-            interpretation = "larger_depth_values_likely_nearer"
-
-    return {
-        "pair_count": pair_count,
-        "near_larger_matches": near_larger_matches,
-        "far_larger_matches": far_larger_matches,
-        "near_larger_ratio": (near_larger_matches / pair_count) if pair_count > 0 else None,
-        "far_larger_ratio": (far_larger_matches / pair_count) if pair_count > 0 else None,
-        "interpretation": interpretation,
-    }
+def _parse_synthetic_fixtures(raw_json: str | None) -> list[dict[str, Any]]:
+    if raw_json is None:
+        return []
+    value = raw_json.strip()
+    if not value:
+        return []
+    try:
+        payload = json.loads(value)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(payload, list):
+        return []
+    return [item for item in payload if isinstance(item, dict)]
 
 
-def _repeat_consistency(model: YOLO, image_path: Path, device: str, repeat_runs: int) -> dict[str, Any]:
+def _build_spatial_graph_entries(
+    samples: list[DetectionSample],
+    *,
+    synthetic_fixtures: list[dict[str, Any]] | None,
+    display_max_depth: float,
+    max_freshness_seconds: float,
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    bounded_max = max(0.001, float(display_max_depth))
+
+    for sample in samples:
+        contract = dict(sample.model_depth_measurement)
+        raw_value = contract.get("raw_value")
+        plotted_depth = None
+        if isinstance(raw_value, (int, float)) and math.isfinite(float(raw_value)):
+            plotted_depth = min(float(raw_value), bounded_max)
+        entries.append(
+            {
+                "label": sample.label,
+                "kind": "reference",
+                "measurement": contract,
+                "plotted_depth": plotted_depth,
+            }
+        )
+
+    if isinstance(synthetic_fixtures, list):
+        for index, fixture in enumerate(synthetic_fixtures):
+            label = fixture.get("label")
+            fixture_label = str(label).strip() if isinstance(label, str) and label.strip() else f"fixture-{index + 1}"
+            fixture_value = fixture.get("value")
+            fixture_freshness = fixture.get("freshness_seconds")
+            fixture_provenance = fixture.get("provenance")
+            fixture_quality_flags = fixture.get("quality_flags")
+            contract = _build_model_depth_measurement_contract(
+                value=(float(fixture_value) if isinstance(fixture_value, (int, float)) and math.isfinite(float(fixture_value)) else None),
+                provenance=(str(fixture_provenance) if isinstance(fixture_provenance, str) else "synthetic_fixture"),
+                freshness_seconds=(float(fixture_freshness) if isinstance(fixture_freshness, (int, float)) and math.isfinite(float(fixture_freshness)) else None),
+                quality_flags=(list(fixture_quality_flags) if isinstance(fixture_quality_flags, list) else []),
+                max_freshness_seconds=max_freshness_seconds,
+                display_max_depth=display_max_depth,
+                reason="synthetic_fixture_unavailable" if fixture_value is None else None,
+            )
+            raw_value = contract.get("raw_value")
+            plotted_depth = None
+            if isinstance(raw_value, (int, float)) and math.isfinite(float(raw_value)):
+                plotted_depth = min(float(raw_value), bounded_max)
+            entries.append(
+                {
+                    "label": fixture_label,
+                    "kind": "synthetic",
+                    "measurement": contract,
+                    "plotted_depth": plotted_depth,
+                }
+            )
+
+    return entries
+
+
+def _render_spatial_depth_graph(
+    *,
+    image_path: Path,
+    samples: list[DetectionSample],
+    synthetic_fixtures: list[dict[str, Any]],
+    display_max_depth: float,
+    max_freshness_seconds: float,
+    out_path: Path,
+) -> None:
+    image = _read_image(image_path)
+    bounded_max = max(0.001, float(display_max_depth))
+
+    entries = _build_spatial_graph_entries(
+        samples,
+        synthetic_fixtures=synthetic_fixtures,
+        display_max_depth=bounded_max,
+        max_freshness_seconds=max_freshness_seconds,
+    )
+
+    graph_w = 540
+    graph_h = image.shape[0]
+    graph = np.zeros((graph_h, graph_w, 3), dtype=np.uint8)
+    graph[:] = (18, 20, 26)
+    axis_left, axis_right = 60, graph_w - 28
+    axis_top, axis_bottom = 60, graph_h - 80
+    cv2.rectangle(graph, (8, 8), (graph_w - 8, graph_h - 8), (90, 90, 90), 1)
+    cv2.line(graph, (axis_left, axis_top), (axis_left, axis_bottom), (130, 130, 130), 1)
+    cv2.line(graph, (axis_left, axis_bottom), (axis_right, axis_bottom), (130, 130, 130), 1)
+    cv2.putText(graph, "Model-only Spatial Depth Graph", (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (240, 240, 240), 1, cv2.LINE_AA)
+    cv2.putText(graph, f"depth axis: model_native_unvalidated_units (max={bounded_max:.3f})", (20, graph_h - 52), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (220, 220, 220), 1, cv2.LINE_AA)
+    cv2.putText(graph, "coordinates are unvalidated demonstration units", (20, graph_h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (0, 185, 255), 1, cv2.LINE_AA)
+
+    total = max(1, len(entries))
+    avail = 0
+    stale = 0
+    out_of_range = 0
+    for idx, entry in enumerate(entries):
+        measurement = entry["measurement"]
+        available = bool(measurement.get("available", False))
+        reason = measurement.get("reason")
+        oob = bool(measurement.get("out_of_range", False))
+        if available:
+            avail += 1
+        if reason == "model_depth_stale":
+            stale += 1
+        if oob:
+            out_of_range += 1
+
+        x = axis_left + int(round((idx + 1) * (axis_right - axis_left) / (total + 1)))
+        plotted_depth = entry.get("plotted_depth")
+        if isinstance(plotted_depth, (int, float)) and math.isfinite(float(plotted_depth)):
+            normalized = max(0.0, min(float(plotted_depth) / bounded_max, 1.0))
+            y = axis_bottom - int(round(normalized * (axis_bottom - axis_top)))
+            color = (0, 200, 255) if oob else (80, 235, 90)
+        else:
+            y = axis_bottom
+            color = (70, 70, 255)
+
+        if entry["kind"] == "synthetic":
+            cv2.rectangle(graph, (x - 5, y - 5), (x + 5, y + 5), color, 1)
+        else:
+            cv2.circle(graph, (x, y), 5, color, 1)
+
+        if not available:
+            cv2.line(graph, (x - 4, y - 4), (x + 4, y + 4), color, 1)
+            cv2.line(graph, (x - 4, y + 4), (x + 4, y - 4), color, 1)
+        if oob:
+            cv2.putText(graph, "^", (x - 3, max(axis_top + 14, y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1, cv2.LINE_AA)
+
+        cv2.putText(graph, str(entry["label"]), (x - 24, axis_bottom + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (215, 215, 215), 1, cv2.LINE_AA)
+    for sample in samples:
+        x1, y1, x2, y2 = sample.xyxy
+        top_left = (int(round(x1)), int(round(y1)))
+        bottom_right = (int(round(x2)), int(round(y2)))
+        cv2.rectangle(image, top_left, bottom_right, (0, 255, 255), 2)
+
+        text_y = max(12, int(round(y1)) - 8)
+        cv2.putText(
+            image,
+            f"track_candidate:{sample.index} conf={sample.confidence:.2f}",
+            (top_left[0], text_y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        measurement = sample.model_depth_measurement
+        model_text = (
+            _format_model_depth_display(measurement.get("value"))
+            if bool(measurement.get("available", False))
+            else f"ModelDepth(model_native_unvalidated): Unavailable ({measurement.get('reason')})"
+        )
+        cv2.putText(image, model_text, (top_left[0], text_y + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 210, 80), 1, cv2.LINE_AA)
+
+    cv2.putText(
+        graph,
+        f"available={avail}/{len(entries)} stale={stale} out_of_range={out_of_range}",
+        (20, graph_h - 12),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.44,
+        (210, 210, 210),
+        1,
+        cv2.LINE_AA,
+    )
+    combined = cv2.hconcat([image, graph])
+    cv2.imwrite(str(out_path), combined)
+
+
+def _repeat_consistency(model_path: Path, image_path: Path, device: str, repeat_runs: int) -> dict[str, Any]:
     runtime = _build_model_depth_runtime(
         enabled=True,
-        model_path=Path(str(model.ckpt_path)) if hasattr(model, "ckpt_path") else DEFAULT_DEPTH_MODEL_PATH,
+        model_path=model_path,
         device_preference=device,
     )
     depth_maps: list[np.ndarray] = []
@@ -499,10 +684,10 @@ def _repeat_consistency(model: YOLO, image_path: Path, device: str, repeat_runs:
     }
 
 
-def _temporal_stability(model: YOLO, sequence: list[Path], device: str) -> dict[str, Any]:
+def _temporal_stability(model_path: Path, sequence: list[Path], device: str) -> dict[str, Any]:
     runtime = _build_model_depth_runtime(
         enabled=True,
-        model_path=Path(str(model.ckpt_path)) if hasattr(model, "ckpt_path") else DEFAULT_DEPTH_MODEL_PATH,
+        model_path=model_path,
         device_preference=device,
     )
     maps: list[np.ndarray] = []
@@ -553,12 +738,11 @@ def _serialize_detection_samples(samples: list[DetectionSample]) -> list[dict[st
                 "bbox_xyxy": [round(v, 3) for v in item.xyxy],
                 "confidence": round(item.confidence, 4),
                 "class_id": item.class_id,
-                "area": round(item.area, 3),
-                "bottom_y": round(item.bottom_y, 3),
+                "label": item.label,
                 "coordinate_frame": "pixel_bbox_xyxy",
+                "model_measurement_source": "model_inference_only",
                 "model_depth_value": item.model_depth_value,
-                "depth_display": item.depth_display,
-                "depth_unit": item.depth_unit,
+                "model_depth_measurement": dict(item.model_depth_measurement),
             }
         )
     return payload
@@ -591,9 +775,9 @@ def main() -> None:
     sample_path, _ = _choose_sample_frame(detector, frame_paths, args.det_conf, args.scan_limit)
     sequence_paths = _choose_sequence(frame_paths, sample_path, args.sequence_length)
 
-    depth_model = YOLO(str(depth_model_path))
     requested_device = str(args.device).strip().lower() or "auto"
     resolved_device, resolve_fallback_reason = _resolve_inference_device(requested_device)
+    synthetic_fixtures = _parse_synthetic_fixtures(args.synthetic_fixtures_json)
 
     sample_image = _read_image(sample_path)
     original_image_out = output_dir / "sample_original.jpg"
@@ -673,18 +857,32 @@ def main() -> None:
             finally:
                 mps_runtime.shutdown()
 
-        repeat_consistency = _repeat_consistency(depth_model, sample_path, actual_device, args.repeat_runs)
-        temporal = _temporal_stability(depth_model, sequence_paths, actual_device)
+        repeat_consistency = _repeat_consistency(depth_model_path, sample_path, actual_device, args.repeat_runs)
+        temporal = _temporal_stability(depth_model_path, sequence_paths, actual_device)
     finally:
         depth_runtime.shutdown()
 
     depth_raw_npy = output_dir / "sample_depth_raw.npy"
     np.save(depth_raw_npy, sample_depth)
-    heatmap_path = output_dir / "sample_depth_heatmap.png"
-    heatmap_norm = _save_heatmap(sample_depth, heatmap_path)
 
-    detection_samples = _build_detection_samples(detector, sample_path, sample_depth, args.det_conf)
-    ordering_eval = _evaluate_ordering(detection_samples)
+    detection_samples = _build_detection_samples(
+        detector,
+        sample_path,
+        sample_depth,
+        sample_measurement,
+        args.det_conf,
+        max_freshness_seconds=args.max_freshness_seconds,
+        display_max_depth=args.display_max_depth,
+    )
+    spatial_graph_path = output_dir / "sample_spatial_depth_graph.jpg"
+    _render_spatial_depth_graph(
+        image_path=sample_path,
+        samples=detection_samples,
+        synthetic_fixtures=synthetic_fixtures,
+        display_max_depth=args.display_max_depth,
+        max_freshness_seconds=args.max_freshness_seconds,
+        out_path=spatial_graph_path,
+    )
 
     report = {
         "meta": {
@@ -703,13 +901,15 @@ def main() -> None:
             "status": "success",
             "output_structure": output_structure,
             "sample_depth_stats": _depth_stats(sample_depth),
-            "heatmap_normalization": heatmap_norm,
             "model_depth_availability": {
                 "available": sample_measurement is not None,
                 "reason": sample_measurement_meta.get("reason") if isinstance(sample_measurement_meta, dict) else None,
-                "display_if_missing": "depth unavailable",
+                "display_if_missing": "ModelDepth(model_native_unvalidated): Unavailable",
                 "native_unit_representation": "native_unverified_units",
+                "measurement_source": "model_inference_only",
             },
+            "display_max_depth": float(max(0.001, args.display_max_depth)),
+            "max_freshness_seconds": float(max(0.001, args.max_freshness_seconds)),
         },
         "latency": {
             "cpu": cpu_benchmark,
@@ -728,6 +928,14 @@ def main() -> None:
                 (isinstance(resolve_fallback_reason, str) and resolve_fallback_reason)
                 or (isinstance(inference_fallback_reason, str) and inference_fallback_reason)
             ),
+            "fallback_report": (
+                "cpu_fallback_applied"
+                if bool(
+                    (isinstance(resolve_fallback_reason, str) and resolve_fallback_reason)
+                    or (isinstance(inference_fallback_reason, str) and inference_fallback_reason)
+                )
+                else "no_fallback"
+            ),
         },
         "consistency": {
             "repeat_identical_frame": repeat_consistency,
@@ -735,12 +943,12 @@ def main() -> None:
         },
         "object_level_depth_sampling": {
             "detections": _serialize_detection_samples(detection_samples),
-            "ordering_analysis": ordering_eval,
+            "synthetic_fixtures": synthetic_fixtures,
         },
         "artifacts": {
             "sample_original_image": str(original_image_out),
             "sample_depth_raw_npy": str(depth_raw_npy),
-            "sample_depth_heatmap": str(heatmap_path),
+            "sample_spatial_depth_graph": str(spatial_graph_path),
         },
     }
 
@@ -756,7 +964,7 @@ def main() -> None:
         "device_verification": report["device_verification"],
         "cpu_latency_ms": cpu_benchmark["latency_ms"],
         "mps_latency_ms": None if mps_benchmark is None else mps_benchmark["latency_ms"],
-        "ordering_interpretation": report["object_level_depth_sampling"]["ordering_analysis"],
+        "spatial_graph_artifact": report["artifacts"].get("sample_spatial_depth_graph"),
     }
     print(json.dumps(summary, indent=2))
 

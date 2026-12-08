@@ -48,6 +48,7 @@ Cross-checks:
 ## Tracking Agent Results (Synthetic No-Provider)
 
 Scenario: `yolo-id-swap` with expected mapping:
+
 - `det-amb-1 -> track-A`
 - `det-amb-2 -> track-B`
 
@@ -70,6 +71,7 @@ Modes:
    - Evidence-reference validity: `0.5` (1/2)
 
 Comparison deltas:
+
 - `reasoned_vs_baseline_correct_rate_delta = +1.0`
 - `unsupported_vs_reasoned_unsupported_claim_delta = +2`
 

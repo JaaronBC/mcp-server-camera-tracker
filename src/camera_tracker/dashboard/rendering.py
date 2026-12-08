@@ -12,6 +12,10 @@ from camera_tracker.perception.geometry import ground_to_radar_screen
 from camera_tracker.perception.tracking_types import RadarTrackSnapshot
 from camera_tracker.perception.runtime_support import build_relative_depth_coverage_text, compute_relative_depth_coverage
 from camera_tracker.core.observability.state_publisher import resolve_coordinate_system
+from .demo_model_depth_contract import (
+    DEMO_MODEL_DEPTH_UNITS,
+    build_demonstration_model_depth_measurement,
+)
 
 from .config import (
     CAPTURES_DIR,
@@ -22,12 +26,35 @@ from .config import (
     RADAR_TRAIL_LENGTH,
     RENDER_HZ,
     TRACKING_MAX_EFFECTIVE_HORIZON_SECONDS,
+    TRACKING_MODEL_DEPTH_ENABLED,
+    TRACKING_MODEL_DEPTH_DISPLAY_MAX,
+    TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS,
     WINDOW_NAME,
 )
 from .state import SharedDashboardState
+from .timing_trace import timing_trace
 
 AGENT_EVENTS_PATH = CAPTURES_DIR / "agent_events.jsonl"
 AGENT_EVENT_FRESHNESS_SECONDS = 30.0
+AGENT_EVENTS_TAIL_MAX_BYTES = 1_048_576
+
+
+def _build_experimental_model_depth_coverage_text(
+    tracks: dict[str, RadarTrackSnapshot],
+) -> str:
+    total_tracks = len(tracks)
+    available = 0
+    for snapshot in tracks.values():
+        measurement = build_demonstration_model_depth_measurement(
+            snapshot.model_depth if isinstance(snapshot.model_depth, dict) else None,
+            max_freshness_seconds=TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS,
+        )
+        if measurement.available:
+            available += 1
+
+    coverage_ratio = (available / total_tracks) if total_tracks > 0 else 0.0
+    coverage_percent = round(coverage_ratio * 100.0, 1)
+    return f"model_depth coverage: {available}/{total_tracks} ({coverage_percent}%)"
 
 
 def _format_ground_detail_line(selected: RadarTrackSnapshot) -> str:
@@ -37,6 +64,53 @@ def _format_ground_detail_line(selected: RadarTrackSnapshot) -> str:
         else "unknown_units"
     )
     return f"ground [{unit}]: ({selected.ground_position.x:.2f}, {selected.ground_position.z:.2f})"
+
+
+def _resolve_model_depth_presentation_availability(
+    snapshot: RadarTrackSnapshot,
+) -> tuple[bool, str | None]:
+    if not TRACKING_MODEL_DEPTH_ENABLED:
+        return True, None
+
+    model_depth = snapshot.model_depth if isinstance(snapshot.model_depth, dict) else None
+    depth_state = (
+        str(model_depth.get("tracking_depth_state")).strip()
+        if isinstance(model_depth, dict) and isinstance(model_depth.get("tracking_depth_state"), str)
+        else None
+    )
+    raw_value = model_depth.get("value") if isinstance(model_depth, dict) else None
+    if depth_state in {"fresh", "held"} and isinstance(raw_value, (int, float)) and math.isfinite(float(raw_value)):
+        return True, None
+
+    measurement = build_demonstration_model_depth_measurement(
+        model_depth,
+        max_freshness_seconds=TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS,
+    )
+    if measurement.available and measurement.value is not None:
+        return True, None
+
+    reason = measurement.reason if isinstance(measurement.reason, str) and measurement.reason.strip() else "sample_unavailable"
+    return False, reason
+
+
+def _resolve_radar_marker_point(
+    *,
+    snapshot: RadarTrackSnapshot,
+    depth_available: bool,
+    width: int,
+    height: int,
+    margin: int,
+) -> tuple[int, int]:
+    z_value = float(snapshot.ground_position.z) if depth_available else 0.0
+    return ground_to_radar_screen(
+        float(snapshot.ground_position.x),
+        z_value,
+        width,
+        height,
+        MAX_GROUND_X,
+        MAX_GROUND_Z,
+        margin,
+    )
 
 
 def _build_radar_panel_title(
@@ -72,19 +146,34 @@ def _load_latest_agent_event(
     last_event_snapshot: dict | None,
     events_path: Path = AGENT_EVENTS_PATH,
 ) -> tuple[float, dict | None]:
+    load_start = time.perf_counter()
     if not events_path.is_file():
+        timing_trace.record_dashboard_event_load_ms((time.perf_counter() - load_start) * 1000.0)
         return 0.0, None
 
     try:
         current_mtime = events_path.stat().st_mtime
     except OSError:
+        timing_trace.record_dashboard_event_load_ms((time.perf_counter() - load_start) * 1000.0)
         return 0.0, None
 
     if current_mtime == last_mtime:
+        timing_trace.record_dashboard_event_load_ms((time.perf_counter() - load_start) * 1000.0)
         return last_mtime, last_event_snapshot
 
     try:
-        lines = events_path.read_text(encoding="utf-8").splitlines()
+        file_size = events_path.stat().st_size
+    except OSError:
+        timing_trace.record_dashboard_event_load_ms((time.perf_counter() - load_start) * 1000.0)
+        return last_mtime, last_event_snapshot
+
+    try:
+        with events_path.open("rb") as handle:
+            if file_size > AGENT_EVENTS_TAIL_MAX_BYTES:
+                handle.seek(max(0, file_size - AGENT_EVENTS_TAIL_MAX_BYTES))
+                _ = handle.readline()
+            raw = handle.read()
+        lines = raw.decode("utf-8", errors="replace").splitlines()
     except OSError:
         return last_mtime, last_event_snapshot
 
@@ -109,7 +198,10 @@ def _load_latest_agent_event(
             latest_by_track[track_id] = payload
 
     if latest_payload is None:
+        timing_trace.record_dashboard_event_load_ms((time.perf_counter() - load_start) * 1000.0)
         return current_mtime, None
+
+    timing_trace.record_dashboard_event_load_ms((time.perf_counter() - load_start) * 1000.0)
 
     return current_mtime, {
         "latest": latest_payload,
@@ -258,76 +350,96 @@ def draw_radar_panel(
         now=now,
     )
 
-    for track_id, trail in trails.items():
-        if len(trail) < 2:
-            continue
+    unavailable_depth_track_ids: list[str] = []
 
-        points = [
-            ground_to_radar_screen(
-                x,
-                z,
-                width,
-                height,
-                MAX_GROUND_X,
-                MAX_GROUND_Z,
-                margin,
-            )
-            for (x, z) in trail
-        ]
+    for track_id, snapshot in tracks.items():
+        depth_available, depth_reason = _resolve_model_depth_presentation_availability(snapshot)
+        trail = trails.get(track_id)
+        if depth_available and isinstance(trail, deque) and len(trail) >= 2:
+            points = [
+                ground_to_radar_screen(
+                    x,
+                    z,
+                    width,
+                    height,
+                    MAX_GROUND_X,
+                    MAX_GROUND_Z,
+                    margin,
+                )
+                for (x, z) in trail
+            ]
 
-        for i in range(1, len(points)):
-            cv2.line(panel, points[i - 1], points[i], (80, 130, 240), 1)
+            for i in range(1, len(points)):
+                cv2.line(panel, points[i - 1], points[i], (80, 130, 240), 1)
 
-        if track_id in tracks:
-            snapshot = tracks[track_id]
-            marker_point = ground_to_radar_screen(
-                snapshot.ground_position.x,
-                snapshot.ground_position.z,
-                width,
-                height,
-                MAX_GROUND_X,
-                MAX_GROUND_Z,
-                margin,
-            )
-            age_seconds = now - snapshot.timestamp
-            if age_seconds > RADAR_LOST_SECONDS:
-                marker_color = (0, 0, 255)
-                status_label = "lost"
-            elif age_seconds > RADAR_STALE_SECONDS:
-                marker_color = (0, 180, 255)
-                status_label = "stale"
-            else:
-                marker_color = (70, 230, 70)
-                status_label = "fresh"
+        marker_point = _resolve_radar_marker_point(
+            snapshot=snapshot,
+            depth_available=depth_available,
+            width=width,
+            height=height,
+            margin=margin,
+        )
+        age_seconds = now - snapshot.timestamp
+        if not depth_available:
+            marker_color = (160, 160, 160)
+            status_label = "depth_unavailable"
+            unavailable_depth_track_ids.append(track_id)
+        elif age_seconds > RADAR_LOST_SECONDS:
+            marker_color = (0, 0, 255)
+            status_label = "lost"
+        elif age_seconds > RADAR_STALE_SECONDS:
+            marker_color = (0, 180, 255)
+            status_label = "stale"
+        else:
+            marker_color = (70, 230, 70)
+            status_label = "fresh"
 
-            cv2.circle(panel, marker_point, 6, marker_color, -1)
-            display_track_label = _resolve_track_display_label(
-                track_id,
-                display_identity_by_track,
-            )
+        cv2.circle(panel, marker_point, 6, marker_color, -1)
+        display_track_label = _resolve_track_display_label(
+            track_id,
+            display_identity_by_track,
+        )
+        if not depth_available and isinstance(depth_reason, str) and depth_reason.strip():
+            status_label = f"{status_label}({depth_reason})"
+        cv2.putText(
+            panel,
+            f"{display_track_label} {status_label}",
+            (marker_point[0] + 8, marker_point[1] - 8),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.42,
+            (235, 235, 235),
+            1,
+            cv2.LINE_AA,
+        )
+
+        if track_id in independent_track_ids:
+            cv2.circle(panel, marker_point, 10, (255, 0, 255), 1)
             cv2.putText(
                 panel,
-                f"{display_track_label} {status_label}",
-                (marker_point[0] + 8, marker_point[1] - 8),
+                "IND",
+                (marker_point[0] + 8, marker_point[1] + 10),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.42,
-                (235, 235, 235),
+                0.38,
+                (255, 180, 255),
                 1,
                 cv2.LINE_AA,
             )
 
-            if track_id in independent_track_ids:
-                cv2.circle(panel, marker_point, 10, (255, 0, 255), 1)
-                cv2.putText(
-                    panel,
-                    "IND",
-                    (marker_point[0] + 8, marker_point[1] + 10),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.38,
-                    (255, 180, 255),
-                    1,
-                    cv2.LINE_AA,
-                )
+    if unavailable_depth_track_ids:
+        listed = sorted(set(unavailable_depth_track_ids))
+        preview = ", ".join(listed[:4])
+        extra_count = max(0, len(listed) - 4)
+        suffix = f" +{extra_count} more" if extra_count > 0 else ""
+        cv2.putText(
+            panel,
+            f"model_depth unavailable: {preview}{suffix}",
+            (14, height - 12),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.43,
+            (180, 180, 180),
+            1,
+            cv2.LINE_AA,
+        )
 
     overlays = _collect_prediction_radar_overlays(
         tracks=tracks,
@@ -813,7 +925,10 @@ def _collect_independent_detection_track_ids(
 
 
 def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
+    lock_wait_start = time.perf_counter()
     with state.lock:
+        lock_wait_ms = (time.perf_counter() - lock_wait_start) * 1000.0
+        timing_trace.record_gui_state_lock_wait_ms(lock_wait_ms)
         calibration_status = state.calibration_status
         tracks = dict(state.active_tracks)
         mapping_mode = resolve_coordinate_system(
@@ -961,8 +1076,11 @@ def _build_header_panel(
     )
 
     active_track_count = len(tracks)
-    relative_depth_coverage = compute_relative_depth_coverage(list(tracks.values()))
-    relative_depth_coverage_text = build_relative_depth_coverage_text(relative_depth_coverage)
+    if TRACKING_MODEL_DEPTH_ENABLED:
+        depth_coverage_text = _build_experimental_model_depth_coverage_text(tracks)
+    else:
+        relative_depth_coverage = compute_relative_depth_coverage(list(tracks.values()))
+        depth_coverage_text = build_relative_depth_coverage_text(relative_depth_coverage)
     last_obs_ago = "n/a" if last_obs_time == 0 else f"{now - last_obs_time:.2f}s ago"
     status_text = (
         f"camera={camera_status} | detector={detector_status} | "
@@ -982,7 +1100,7 @@ def _build_header_panel(
 
     cv2.putText(
         header,
-        relative_depth_coverage_text,
+        depth_coverage_text,
         (980, 70),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.4,
@@ -1032,6 +1150,104 @@ def _ensure_selected_track_id(
     return selected_track_id
 
 
+def _build_experimental_depth_display_lines(selected: RadarTrackSnapshot) -> list[str]:
+    model_depth = selected.model_depth if isinstance(selected.model_depth, dict) else None
+    measurement = build_demonstration_model_depth_measurement(
+        model_depth,
+        max_freshness_seconds=TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS,
+    )
+
+    model_display = (
+        "model_depth(unvalidated): Unavailable"
+        if not measurement.available or measurement.value is None
+        else f"model_depth(unvalidated): {float(measurement.value):.5f} native_unverified_units"
+    )
+
+    provenance = (
+        str(model_depth.get("provenance"))
+        if isinstance(model_depth, dict) and isinstance(model_depth.get("provenance"), str) and model_depth.get("provenance", "").strip()
+        else "unavailable"
+    )
+
+    selected_device = (
+        str(model_depth.get("device"))
+        if isinstance(model_depth, dict) and isinstance(model_depth.get("device"), str) and model_depth.get("device", "").strip()
+        else "unavailable"
+    )
+    requested_device = (
+        str(model_depth.get("requested_device"))
+        if isinstance(model_depth, dict) and isinstance(model_depth.get("requested_device"), str) and model_depth.get("requested_device", "").strip()
+        else "unavailable"
+    )
+
+    fallback_reason = (
+        str(model_depth.get("device_fallback_reason"))
+        if isinstance(model_depth, dict)
+        and isinstance(model_depth.get("device_fallback_reason"), str)
+        and model_depth.get("device_fallback_reason", "").strip()
+        else None
+    )
+    quality_flags = model_depth.get("quality_flags") if isinstance(model_depth, dict) else None
+    fallback_flagged = isinstance(quality_flags, list) and "model_depth_device_fallback_cpu" in quality_flags
+    fallback_text = fallback_reason if isinstance(fallback_reason, str) else ("cpu_fallback_applied" if fallback_flagged else "none")
+    display_max = max(0.001, float(TRACKING_MODEL_DEPTH_DISPLAY_MAX))
+    tracking_depth_state = (
+        str(model_depth.get("tracking_depth_state")).strip()
+        if isinstance(model_depth, dict) and isinstance(model_depth.get("tracking_depth_state"), str)
+        else "unknown"
+    )
+    out_of_range = bool(measurement.available and measurement.value is not None and float(measurement.value) > display_max)
+    display_value = (
+        min(float(measurement.value), display_max)
+        if measurement.available and measurement.value is not None
+        else None
+    )
+
+    return [
+        model_display,
+        (
+            "measurement: source="
+            f"{measurement.source} units={DEMO_MODEL_DEPTH_UNITS}"
+        ),
+        (
+            "model_depth_display_range: "
+            f"max={display_max:.3f} display_value="
+            f"{display_value:.5f}"
+            if isinstance(display_value, float)
+            else f"model_depth_display_range: max={display_max:.3f} display_value=unavailable"
+        ),
+        (
+            (
+                f"model_depth_status: unavailable state={tracking_depth_state} reason={measurement.reason}"
+                if tracking_depth_state in {"fresh", "held", "never_acquired"}
+                else f"model_depth_status: unavailable reason={measurement.reason}"
+            )
+            if not measurement.available and tracking_depth_state != "held"
+            else (
+                (
+                    f"model_depth_status: available state={tracking_depth_state} out_of_range(raw>{display_max:.3f})"
+                    if tracking_depth_state in {"fresh", "held", "never_acquired"}
+                    else f"model_depth_status: available out_of_range(raw>{display_max:.3f})"
+                )
+                if out_of_range
+                else (
+                    f"model_depth_status: available state={tracking_depth_state} in_range"
+                    if tracking_depth_state in {"fresh", "held", "never_acquired"}
+                    else "model_depth_status: available in_range"
+                )
+            )
+        ),
+        f"model_provenance(unvalidated): {provenance}",
+        (
+            "model_freshness_seconds: "
+            f"{measurement.freshness_seconds:.3f}"
+            if isinstance(measurement.freshness_seconds, (int, float))
+            else "model_freshness_seconds: unavailable"
+        ),
+        f"model_device: selected={selected_device} requested={requested_device} fallback={fallback_text}",
+    ]
+
+
 def _render_selected_track_details(
     radar_panel,
     panel_height: int,
@@ -1052,14 +1268,20 @@ def _render_selected_track_details(
             else f"pixel: ({selected.pixel_position.x:.1f}, {selected.pixel_position.y:.1f})"
         ),
         _format_ground_detail_line(selected),
-        (
-            "relative_depth: n/a"
-            if selected.relative_depth is None
-            else f"relative_depth: {selected.relative_depth:.3f}"
-        ),
         f"position_kind: {selected.position_kind}",
         f"quality_flags: {', '.join(selected.quality_flags) if selected.quality_flags else 'none'}",
     ]
+    if TRACKING_MODEL_DEPTH_ENABLED:
+        detail_lines[5:5] = _build_experimental_depth_display_lines(selected)
+    else:
+        detail_lines.insert(
+            5,
+            (
+                "relative_depth: n/a"
+                if selected.relative_depth is None
+                else f"relative_depth: {selected.relative_depth:.3f}"
+            ),
+        )
     y_cursor = 20
     for line in detail_lines:
         cv2.putText(
@@ -1099,12 +1321,38 @@ def _handle_dashboard_keypress(
     return True
 
 
+def _resolve_dashboard_wait_key_delay_ms(
+    *,
+    video_path: str | None,
+    current_frame_key: float | None,
+    previously_presented_frame_key: float | None,
+) -> int:
+    default_delay_ms = max(1, int(1000 / RENDER_HZ))
+    if video_path is None:
+        return default_delay_ms
+
+    if not isinstance(current_frame_key, (int, float)):
+        return default_delay_ms
+
+    resolved_current_key = float(current_frame_key)
+    if resolved_current_key <= 0.0:
+        return default_delay_ms
+
+    if previously_presented_frame_key is None:
+        return 1
+    if resolved_current_key != float(previously_presented_frame_key):
+        return 1
+    return default_delay_ms
+
+
 def render_dashboard(state: SharedDashboardState) -> None:
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
     latest_event_mtime = 0.0
     latest_agent_event_snapshot: dict | None = None
+    previously_presented_frame_key: float | None = None
 
     while True:
+        loop_start = time.perf_counter()
         snapshot = _read_dashboard_state_snapshot(state)
         if not snapshot["running"]:
             break
@@ -1224,7 +1472,31 @@ def render_dashboard(state: SharedDashboardState) -> None:
         dashboard = cv2.vconcat([header, body])
         cv2.imshow(WINDOW_NAME, dashboard)
 
-        key = cv2.waitKey(int(1000 / RENDER_HZ)) & 0xFF
+        render_done = time.perf_counter()
+
+        current_frame_key = (
+            float(last_obs_time)
+            if isinstance(last_obs_time, (int, float)) and float(last_obs_time) > 0.0
+            else None
+        )
+        wait_delay_ms = _resolve_dashboard_wait_key_delay_ms(
+            video_path=video_path,
+            current_frame_key=current_frame_key,
+            previously_presented_frame_key=previously_presented_frame_key,
+        )
+
+        wait_start = time.perf_counter()
+        key = cv2.waitKey(wait_delay_ms) & 0xFF
+        wait_done = time.perf_counter()
+        timing_trace.record_gui_refresh(
+            refresh_monotonic=wait_done,
+            gui_render_ms=max(0.0, (render_done - loop_start) * 1000.0),
+            gui_wait_ms=max(0.0, (wait_done - wait_start) * 1000.0),
+            gui_state_lock_wait_ms=0.0,
+            unique_frame_key=current_frame_key,
+        )
+        if isinstance(current_frame_key, (int, float)):
+            previously_presented_frame_key = float(current_frame_key)
         if not _handle_dashboard_keypress(state, key, tracks):
             break
 

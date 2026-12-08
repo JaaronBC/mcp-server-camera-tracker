@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import os
 import socket
 import time
@@ -45,6 +46,7 @@ from camera_tracker.core.observability.state_publisher import (
 from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import TrackingDecisionIpcTransport
 from . import tracking_prediction_runtime
 from .identity_reassociation_consumer import IdentityReassociationIntentConsumer
+from .demo_model_depth_contract import build_demonstration_model_depth_measurement
 
 from .config import (
     GROUND_CALIBRATION_PATH,
@@ -95,8 +97,11 @@ from .config import (
     TRACKING_MODEL_DEPTH_DEVICE,
     TRACKING_MODEL_DEPTH_MIN_FINITE_RATIO,
     TRACKING_MODEL_DEPTH_MIN_POSITIVE_RATIO,
+    TRACKING_MODEL_DEPTH_DISPLAY_MAX,
+    TRACKING_MODEL_DEPTH_EMA_ALPHA,
 )
 from .state import SharedDashboardState
+from .timing_trace import timing_trace
 
 PROJECT_ROOT = resolve_project_root(Path(__file__))
 FOLLOW_UP_INVESTIGATION_PREFIX = "followup_investigation_id:"
@@ -1455,6 +1460,7 @@ def _publish_tracking_outputs(
     stable_identity_visualization_enabled: bool,
     display_identity_by_track: dict[str, dict[str, Any]] | None = None,
 ) -> None:
+    publish_io_start = time.perf_counter()
     if stable_identity_visualization_enabled:
         annotated = result.plot(labels=False)
         _apply_stable_identity_webcam_overlays(
@@ -1484,6 +1490,407 @@ def _publish_tracking_outputs(
         udp_host=UDP_TRACKING_HOST,
         udp_port=UDP_TRACKING_PORT,
     )
+    if timing_trace.enabled:
+        setattr(state, "_timing_trace_last_publish_io_ms", max(0.0, (time.perf_counter() - publish_io_start) * 1000.0))
+
+
+def _extract_depth_timestamp_from_metadata(model_depth: dict[str, Any] | None) -> float | None:
+    if not isinstance(model_depth, dict):
+        return None
+    timestamp = model_depth.get("frame_timestamp")
+    if isinstance(timestamp, (int, float)) and math.isfinite(float(timestamp)):
+        return float(timestamp)
+    produced_at = model_depth.get("produced_at")
+    if isinstance(produced_at, (int, float)) and math.isfinite(float(produced_at)):
+        return float(produced_at)
+    return None
+
+
+def _extract_depth_value_from_metadata(model_depth: dict[str, Any] | None) -> float | None:
+    if not isinstance(model_depth, dict):
+        return None
+    value = model_depth.get("value")
+    if not isinstance(value, (int, float)):
+        return None
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        return None
+    return numeric
+
+
+def _extract_depth_effective_value_from_metadata(model_depth: dict[str, Any] | None) -> float | None:
+    if not isinstance(model_depth, dict):
+        return None
+    effective = model_depth.get("tracking_depth_effective_value")
+    if isinstance(effective, (int, float)) and math.isfinite(float(effective)):
+        return float(effective)
+    return _extract_depth_value_from_metadata(model_depth)
+
+
+def _resolve_model_depth_ema_alpha(*, base_alpha: float, dt_seconds: float | None, nominal_dt_seconds: float) -> float:
+    bounded_base = max(0.001, min(1.0, float(base_alpha)))
+    if not isinstance(dt_seconds, (int, float)) or not math.isfinite(float(dt_seconds)) or float(dt_seconds) <= 0.0:
+        return bounded_base
+
+    bounded_nominal_dt = max(0.001, float(nominal_dt_seconds))
+    if bounded_base >= 1.0:
+        return 1.0
+    tau = -bounded_nominal_dt / math.log(max(1e-6, 1.0 - bounded_base))
+    dynamic_alpha = 1.0 - math.exp(-max(0.0, float(dt_seconds)) / max(1e-6, tau))
+    return max(0.001, min(1.0, float(dynamic_alpha)))
+
+
+def _build_depth_measurement_key(model_depth: dict[str, Any], fallback_timestamp: float) -> str:
+    frame_reference = model_depth.get("frame_reference")
+    frame_timestamp = model_depth.get("frame_timestamp")
+    produced_at = model_depth.get("produced_at")
+    value = model_depth.get("value")
+    return "|".join(
+        [
+            str(frame_reference) if frame_reference is not None else "none",
+            str(frame_timestamp) if frame_timestamp is not None else str(fallback_timestamp),
+            str(produced_at) if produced_at is not None else "none",
+            str(value) if value is not None else "none",
+        ]
+    )
+
+
+def _build_depth_never_acquired_metadata(reason: str) -> dict[str, Any]:
+    return {
+        "value": None,
+        "provenance": None,
+        "frame_reference": None,
+        "frame_timestamp": None,
+        "produced_at": None,
+        "freshness_seconds": None,
+        "device": None,
+        "requested_device": None,
+        "device_fallback_reason": None,
+        "inference_latency_ms": None,
+        "finite_ratio": None,
+        "positive_ratio": None,
+        "quality_flags": [],
+        "association_mode": None,
+        "association_iou": None,
+        "target_frame_reference": None,
+        "tracking_depth_state": "never_acquired",
+        "tracking_depth_reason": reason,
+        "tracking_depth_raw_value": None,
+        "tracking_depth_effective_value": None,
+        "tracking_depth_smoothed_value": None,
+        "tracking_depth_measurement_key": None,
+    }
+
+
+def _apply_depth_to_tracking_entities(
+    *,
+    snapshot,
+    candidate: DetectionCandidate | None,
+    detection_for_file: dict[str, Any] | None,
+    model_depth: dict[str, Any],
+    max_ground_z: float,
+    model_depth_display_max: float,
+    held: bool,
+    frame_timestamp: float,
+) -> None:
+    model_depth_value = _extract_depth_effective_value_from_metadata(model_depth)
+    if model_depth_value is None:
+        return
+
+    bounded_display_max = max(0.001, float(model_depth_display_max))
+    depth_ratio = max(0.0, min(model_depth_value / bounded_display_max, 1.0))
+    ground_z = depth_ratio * float(max_ground_z)
+
+    snapshot.ground_position.z = ground_z
+    snapshot.model_depth = model_depth
+
+    quality_flags = list(snapshot.quality_flags)
+    quality_flags = [flag for flag in quality_flags if not (isinstance(flag, str) and flag.startswith("model_depth_state:"))]
+    quality_flags.append("estimated_ground_from_model_depth_display_scaled")
+    quality_flags.append("model_depth_state:held" if held else "model_depth_state:fresh")
+    if held:
+        quality_flags = [flag for flag in quality_flags if flag != "model_depth_unavailable_for_ground_estimation"]
+        quality_flags.append("estimated_ground_from_model_depth_sample_hold")
+    snapshot.quality_flags = quality_flags
+
+    if candidate is not None:
+        candidate.ground_z = float(ground_z)
+        candidate.model_depth = model_depth
+
+    if isinstance(detection_for_file, dict):
+        detection_timestamp = (
+            float(frame_timestamp)
+            if isinstance(frame_timestamp, (int, float))
+            else None
+        )
+        tracking_frame_timestamp = (
+            float(frame_timestamp)
+            if isinstance(frame_timestamp, (int, float))
+            else None
+        )
+        depth_measurement_timestamp = (
+            float(model_depth.get("frame_timestamp"))
+            if isinstance(model_depth.get("frame_timestamp"), (int, float))
+            else None
+        )
+        depth_produced_at = (
+            float(model_depth.get("produced_at"))
+            if isinstance(model_depth.get("produced_at"), (int, float))
+            else None
+        )
+
+        detection_for_file["model_depth"] = model_depth
+        detection_for_file["model_depth_state"] = "held" if held else "fresh"
+        detection_for_file["model_depth_effective_value"] = float(model_depth_value)
+        detection_for_file["depth_diagnostics"] = {
+            "state": "held" if held else "fresh",
+            "detection_frame_timestamp": detection_timestamp,
+            "tracking_frame_timestamp": tracking_frame_timestamp,
+            "depth_measurement_timestamp": depth_measurement_timestamp,
+            "depth_measurement_produced_at": depth_produced_at,
+            "wall_clock_timestamp": time.time(),
+            "radar_state_timestamp": None,
+            "render_timestamp": None,
+            "raw_depth": model_depth.get("tracking_depth_raw_value"),
+            "cached_depth": model_depth.get("tracking_depth_cached_value"),
+            "smoothed_depth": model_depth.get("tracking_depth_smoothed_value"),
+            "effective_depth": model_depth.get("tracking_depth_effective_value"),
+            "measurement_key": model_depth.get("tracking_depth_measurement_key"),
+            "measurement_timestamp": depth_measurement_timestamp,
+            "source": model_depth.get("association_mode"),
+            "ground_x": float(snapshot.ground_position.x),
+            "ground_z": float(snapshot.ground_position.z),
+            "pixel_x": float(candidate.pixel_center_x) if candidate is not None else None,
+            "pixel_y": float(candidate.pixel_center_y) if candidate is not None else None,
+        }
+
+
+def _apply_per_track_model_depth_sample_and_hold(
+    *,
+    state: SharedDashboardState,
+    tracks: dict[str, Any],
+    tracking_candidates: list[DetectionCandidate],
+    detections_for_file: list[dict[str, Any]],
+    frame_timestamp: float,
+    max_ground_z: float,
+    model_depth_display_max: float,
+) -> None:
+    if not TRACKING_MODEL_DEPTH_ENABLED:
+        return
+
+    candidates_by_track: dict[str, DetectionCandidate] = {}
+    for candidate in tracking_candidates:
+        track_id = getattr(candidate, "yolo_track_id", None)
+        if isinstance(track_id, str) and track_id:
+            candidates_by_track[track_id] = candidate
+
+    detections_by_track: dict[str, dict[str, Any]] = {}
+    for detection in detections_for_file:
+        if not isinstance(detection, dict):
+            continue
+        detection_id = detection.get("id")
+        if isinstance(detection_id, (int, float, str)):
+            detections_by_track[str(detection_id)] = detection
+
+    now_ts = float(frame_timestamp)
+    with state.lock:
+        cache_by_track = state.tracking_model_depth_cache_by_track
+        smoothing_by_track = state.tracking_model_depth_smoothing_by_track
+        grace_seconds = min(
+            10.0,
+            max(0.1, float(getattr(state, "tracking_missing_track_grace_seconds", 1.5))),
+        )
+        nominal_dt_seconds = 1.0 / max(0.1, float(TRACKING_MODEL_DEPTH_TARGET_HZ))
+        ema_alpha = max(0.001, min(1.0, float(TRACKING_MODEL_DEPTH_EMA_ALPHA)))
+        visible_track_ids = set(tracks.keys())
+
+        for track_id in list(set([*cache_by_track.keys(), *smoothing_by_track.keys()])):
+            if track_id in visible_track_ids:
+                continue
+            cache_entry = cache_by_track.get(track_id)
+            last_seen_at = cache_entry.get("last_seen_at") if isinstance(cache_entry, dict) else None
+            if not isinstance(last_seen_at, (int, float)):
+                cache_by_track.pop(track_id, None)
+                smoothing_by_track.pop(track_id, None)
+                continue
+            if (now_ts - float(last_seen_at)) > grace_seconds:
+                cache_by_track.pop(track_id, None)
+                smoothing_by_track.pop(track_id, None)
+
+        for track_id, snapshot in tracks.items():
+            current_depth = snapshot.model_depth if isinstance(snapshot.model_depth, dict) else None
+            measurement = build_demonstration_model_depth_measurement(
+                current_depth,
+                max_freshness_seconds=TRACKING_MODEL_DEPTH_MAX_FRAME_AGE_SECONDS,
+            )
+            current_depth_timestamp = _extract_depth_timestamp_from_metadata(current_depth)
+            current_is_valid = bool(measurement.available and measurement.value is not None)
+
+            cached_entry = cache_by_track.get(track_id)
+            smoothing_entry = smoothing_by_track.get(track_id)
+            use_held_depth = False
+            selected_depth: dict[str, Any] | None = None
+
+            if current_is_valid and isinstance(current_depth, dict):
+                incoming_timestamp = (
+                    float(current_depth_timestamp)
+                    if isinstance(current_depth_timestamp, (int, float))
+                    else now_ts
+                )
+                cached_timestamp = (
+                    float(cached_entry.get("depth_timestamp"))
+                    if isinstance(cached_entry, dict)
+                    and isinstance(cached_entry.get("depth_timestamp"), (int, float))
+                    else None
+                )
+
+                if isinstance(cached_timestamp, float) and incoming_timestamp < cached_timestamp:
+                    use_held_depth = True
+                    selected_depth = dict(cached_entry.get("model_depth", {})) if isinstance(cached_entry, dict) else None
+                    if isinstance(selected_depth, dict):
+                        selected_depth["tracking_depth_rejected_update_reason"] = "out_of_order_measurement"
+                else:
+                    measurement_key = _build_depth_measurement_key(current_depth, incoming_timestamp)
+                    raw_value = _extract_depth_value_from_metadata(current_depth)
+                    prior_smoothed = (
+                        float(smoothing_entry.get("smoothed_depth_value"))
+                        if isinstance(smoothing_entry, dict)
+                        and isinstance(smoothing_entry.get("smoothed_depth_value"), (int, float))
+                        and math.isfinite(float(smoothing_entry.get("smoothed_depth_value")))
+                        else None
+                    )
+                    prior_key = (
+                        str(smoothing_entry.get("last_measurement_key"))
+                        if isinstance(smoothing_entry, dict)
+                        and isinstance(smoothing_entry.get("last_measurement_key"), str)
+                        else None
+                    )
+                    prior_timestamp = (
+                        float(smoothing_entry.get("last_update_timestamp"))
+                        if isinstance(smoothing_entry, dict)
+                        and isinstance(smoothing_entry.get("last_update_timestamp"), (int, float))
+                        else None
+                    )
+
+                    if raw_value is None:
+                        smoothed_value = prior_smoothed
+                    elif prior_smoothed is None:
+                        smoothed_value = float(raw_value)
+                    elif prior_key == measurement_key:
+                        smoothed_value = float(prior_smoothed)
+                    else:
+                        delta_t = (
+                            max(0.0, float(incoming_timestamp) - float(prior_timestamp))
+                            if isinstance(prior_timestamp, float)
+                            else None
+                        )
+                        adaptive_alpha = _resolve_model_depth_ema_alpha(
+                            base_alpha=ema_alpha,
+                            dt_seconds=delta_t,
+                            nominal_dt_seconds=nominal_dt_seconds,
+                        )
+                        smoothed_value = float(prior_smoothed) + adaptive_alpha * (float(raw_value) - float(prior_smoothed))
+
+                    selected_depth = dict(current_depth)
+                    selected_depth["tracking_depth_state"] = "fresh"
+                    selected_depth["tracking_depth_reason"] = None
+                    selected_depth["tracking_depth_raw_value"] = raw_value
+                    selected_depth["tracking_depth_effective_value"] = smoothed_value if smoothed_value is not None else raw_value
+                    selected_depth["tracking_depth_smoothed_value"] = smoothed_value
+                    selected_depth["tracking_depth_cached_value"] = raw_value
+                    selected_depth["tracking_depth_measurement_key"] = measurement_key
+                    cache_by_track[track_id] = {
+                        "model_depth": dict(selected_depth),
+                        "depth_timestamp": incoming_timestamp,
+                        "last_seen_at": now_ts,
+                    }
+                    smoothing_by_track[track_id] = {
+                        "smoothed_depth_value": (
+                            None
+                            if smoothed_value is None
+                            else float(smoothed_value)
+                        ),
+                        "last_measurement_key": measurement_key,
+                        "last_update_timestamp": float(incoming_timestamp),
+                        "last_seen_at": now_ts,
+                    }
+            elif isinstance(cached_entry, dict) and isinstance(cached_entry.get("model_depth"), dict):
+                use_held_depth = True
+                selected_depth = dict(cached_entry.get("model_depth", {}))
+                selected_depth["tracking_depth_state"] = "held"
+                selected_depth["tracking_depth_reason"] = "sample_and_hold"
+                if isinstance(measurement.reason, str) and measurement.reason:
+                    selected_depth["tracking_depth_unavailable_reason"] = measurement.reason
+                cache_by_track[track_id]["last_seen_at"] = now_ts
+                if isinstance(smoothing_entry, dict):
+                    smoothing_entry["last_seen_at"] = now_ts
+            else:
+                missing_reason = measurement.reason if isinstance(measurement.reason, str) and measurement.reason else "measurement_missing"
+                selected_depth = _build_depth_never_acquired_metadata(missing_reason)
+
+            candidate = candidates_by_track.get(track_id)
+            detection_for_file = detections_by_track.get(track_id)
+
+            if isinstance(selected_depth, dict):
+                depth_state = selected_depth.get("tracking_depth_state")
+                if depth_state == "never_acquired":
+                    snapshot.model_depth = selected_depth
+                    quality_flags = [
+                        flag
+                        for flag in snapshot.quality_flags
+                        if not (isinstance(flag, str) and flag.startswith("model_depth_state:"))
+                    ]
+                    quality_flags.append("model_depth_state:never_acquired")
+                    snapshot.quality_flags = quality_flags
+                    if candidate is not None:
+                        candidate.model_depth = selected_depth
+                    if isinstance(detection_for_file, dict):
+                        detection_for_file["model_depth"] = selected_depth
+                        detection_for_file["model_depth_state"] = "never_acquired"
+                        detection_for_file["depth_diagnostics"] = {
+                            "state": "never_acquired",
+                            "detection_frame_timestamp": (
+                                float(frame_timestamp)
+                                if isinstance(frame_timestamp, (int, float))
+                                else None
+                            ),
+                            "tracking_frame_timestamp": (
+                                float(frame_timestamp)
+                                if isinstance(frame_timestamp, (int, float))
+                                else None
+                            ),
+                            "depth_measurement_timestamp": None,
+                            "depth_measurement_produced_at": None,
+                            "wall_clock_timestamp": time.time(),
+                            "radar_state_timestamp": None,
+                            "render_timestamp": None,
+                            "raw_depth": None,
+                            "cached_depth": None,
+                            "smoothed_depth": None,
+                            "effective_depth": None,
+                            "measurement_key": None,
+                            "measurement_timestamp": None,
+                            "source": None,
+                            "ground_x": float(snapshot.ground_position.x),
+                            "ground_z": float(snapshot.ground_position.z),
+                            "pixel_x": float(candidate.pixel_center_x) if candidate is not None else None,
+                            "pixel_y": float(candidate.pixel_center_y) if candidate is not None else None,
+                        }
+                else:
+                    if use_held_depth:
+                        selected_depth["tracking_depth_state"] = "held"
+                    else:
+                        selected_depth["tracking_depth_state"] = "fresh"
+                    _apply_depth_to_tracking_entities(
+                        snapshot=snapshot,
+                        candidate=candidate,
+                        detection_for_file=detection_for_file,
+                        model_depth=selected_depth,
+                        max_ground_z=max_ground_z,
+                        model_depth_display_max=model_depth_display_max,
+                        held=use_held_depth,
+                        frame_timestamp=frame_timestamp,
+                    )
 
 
 def _build_stable_identity_display_map(
@@ -2831,6 +3238,11 @@ def _reset_tracking_runtime_state_locked(state: SharedDashboardState) -> Trackin
     state.tracking_decision_investigations = {}
     state.tracking_decision_consumed_result_keys = set()
     state.tracking_decision_followup_result_keys = set()
+    state.active_tracks = {}
+    state.track_trails = {}
+    state.tracking_model_depth_cache_by_track = {}
+    state.tracking_model_depth_smoothing_by_track = {}
+    state.selected_track_id = None
     return evidence_store
 
 
@@ -3073,10 +3485,12 @@ def run_live_tracking_loop(
 
     try:
         while True:
+            frame_cycle_start = time.perf_counter()
             with state.lock:
                 if not state.running:
                     break
 
+            frame_read_start = time.perf_counter()
             if is_video_file:
                 ok, frame = camera.read()
                 if not ok:
@@ -3098,6 +3512,7 @@ def run_live_tracking_loop(
                 if not ok:
                     continue
             assert frame is not None
+            frame_read_done = time.perf_counter()
 
             wall_clock_now = time.time()
             monotonic_now = time.perf_counter()
@@ -3129,7 +3544,9 @@ def run_live_tracking_loop(
             model_depth_freshness_seconds = None
             model_depth_meta: dict[str, Any] | None = None
 
+            detection_start = time.perf_counter()
             detection_result = _run_detection_or_mark_error(state, model, frame)
+            detection_done = time.perf_counter()
             if isinstance(detection_result, tuple) and len(detection_result) == 2:
                 result, should_break = detection_result
             else:
@@ -3168,9 +3585,21 @@ def run_live_tracking_loop(
                 model_depth_measurement=model_depth_measurement,
                 model_depth_freshness_seconds=model_depth_freshness_seconds,
                 model_depth_sample_margin_ratio=TRACKING_MODEL_DEPTH_SAMPLE_MARGIN_RATIO,
+                enable_relative_depth_estimation=(not TRACKING_MODEL_DEPTH_ENABLED),
+                prefer_model_depth_for_ground_estimation=TRACKING_MODEL_DEPTH_ENABLED,
+                model_depth_display_max=TRACKING_MODEL_DEPTH_DISPLAY_MAX,
             )
             for candidate in tracking_candidates:
                 candidate.timestamp = float(frame_timestamp)
+            _apply_per_track_model_depth_sample_and_hold(
+                state=state,
+                tracks=tracks,
+                tracking_candidates=tracking_candidates,
+                detections_for_file=detections_for_file,
+                frame_timestamp=float(frame_timestamp),
+                max_ground_z=float(MAX_GROUND_Z),
+                model_depth_display_max=float(TRACKING_MODEL_DEPTH_DISPLAY_MAX),
+            )
             if model_depth_measurement is None and isinstance(model_depth_meta, dict):
                 reason = model_depth_meta.get("reason")
                 if isinstance(reason, str) and reason:
@@ -3273,6 +3702,7 @@ def run_live_tracking_loop(
                 now=now,
             )
 
+            publish_start = time.perf_counter()
             _publish_tracking_outputs(
                 state=state,
                 result=result,
@@ -3288,6 +3718,22 @@ def run_live_tracking_loop(
                 ),
                 display_identity_by_track=display_identity_by_track,
             )
+            publish_done = time.perf_counter()
+
+            if timing_trace.enabled:
+                publish_io_ms = float(getattr(state, "_timing_trace_last_publish_io_ms", 0.0) or 0.0)
+                timing_trace.record_frame_produced(
+                    produced_monotonic=publish_done,
+                    aggregate_processing_ms=max(0.0, (publish_done - frame_cycle_start) * 1000.0),
+                    frame_read_ms=max(0.0, (frame_read_done - frame_read_start) * 1000.0),
+                    frame_detection_ms=max(0.0, (detection_done - detection_start) * 1000.0),
+                    frame_publish_ms=max(0.0, (publish_done - publish_start) * 1000.0),
+                    frame_publish_io_ms=max(0.0, publish_io_ms),
+                )
+                if timing_trace.should_request_stop():
+                    with state.lock:
+                        state.running = False
+                    break
     except Exception as error:
         with state.lock:
             state.camera_status = "frame_error"

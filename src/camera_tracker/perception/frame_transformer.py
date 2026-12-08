@@ -61,6 +61,9 @@ def build_tracking_frame_outputs(
     model_depth_freshness_seconds: float | None = None,
     model_depth_sample_margin_ratio: float = 0.15,
     model_depth_historical_min_iou: float = 0.6,
+    enable_relative_depth_estimation: bool = True,
+    prefer_model_depth_for_ground_estimation: bool = False,
+    model_depth_display_max: float = 8.0,
 ) -> tuple[dict[str, RadarTrackSnapshot], list[dict], list[DetectionCandidate], list[str]]:
     tracks: dict[str, RadarTrackSnapshot] = {}
     detections_for_file: list[dict] = []
@@ -86,14 +89,16 @@ def build_tracking_frame_outputs(
         x1, y1, x2, y2 = bbox
         center_x = (x1 + x2) / 2.0
         center_y = y2
-        relative_depth = estimate_relative_depth_from_image_geometry(
-            x1,
-            y1,
-            x2,
-            y2,
-            frame_width,
-            frame_height,
-        )
+        relative_depth = None
+        if enable_relative_depth_estimation:
+            relative_depth = estimate_relative_depth_from_image_geometry(
+                x1,
+                y1,
+                x2,
+                y2,
+                frame_width,
+                frame_height,
+            )
         quality_flags: list[str] = []
         position_kind = "relative_ground_estimate"
         ground_unit = "relative_units"
@@ -248,6 +253,8 @@ def build_tracking_frame_outputs(
                         else float(model_depth_freshness_seconds)
                     ),
                     "device": model_depth_measurement.device,
+                    "requested_device": model_depth_measurement.requested_device,
+                    "device_fallback_reason": model_depth_measurement.device_fallback_reason,
                     "inference_latency_ms": float(model_depth_measurement.inference_latency_ms),
                     "finite_ratio": float(model_depth_measurement.finite_ratio),
                     "positive_ratio": float(model_depth_measurement.positive_ratio),
@@ -264,10 +271,29 @@ def build_tracking_frame_outputs(
         elif model_depth_measurement is not None:
             quality_flags.append("model_depth_historical_association_unavailable")
 
-        if relative_depth is not None:
+        if prefer_model_depth_for_ground_estimation:
+            bounded_display_max = max(0.001, float(model_depth_display_max))
+            model_depth_value = (
+                float(model_depth_metadata.get("value"))
+                if isinstance(model_depth_metadata, dict)
+                and isinstance(model_depth_metadata.get("value"), (int, float))
+                else None
+            )
+            if model_depth_value is not None:
+                depth_ratio = max(0.0, min(model_depth_value / bounded_display_max, 1.0))
+                ground_z = depth_ratio * max_ground_z
+                quality_flags.append("estimated_ground_from_model_depth_display_scaled")
+                if model_depth_value > bounded_display_max:
+                    quality_flags.append("model_depth_out_of_display_range")
+            else:
+                quality_flags.append("model_depth_unavailable_for_ground_estimation")
+
+        if enable_relative_depth_estimation and relative_depth is not None:
             quality_flags.append("relative_depth_estimate:image_geometry")
-        else:
+        elif enable_relative_depth_estimation:
             quality_flags.append("relative_depth_unavailable")
+        else:
+            quality_flags.append("relative_depth_estimation_disabled")
 
         motion_history = []
         existing_trail = track_trails.get(track_key)

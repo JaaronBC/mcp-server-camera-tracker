@@ -23,7 +23,9 @@ def _safe_value(value: str | None, fallback: str) -> str:
 
 def _json_write(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    temp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    temp_path.replace(path)
 
 
 @dataclass(slots=True)

@@ -11,6 +11,7 @@ from camera_tracker.perception.model_depth_runtime import (
     ModelDepthFrameMeasurement,
     ModelDepthRuntime,
     extract_depth_map_array,
+    resolve_model_depth_device,
 )
 
 
@@ -28,6 +29,16 @@ class TestDepthExtraction(unittest.TestCase):
 
 
 class TestModelDepthRuntime(unittest.TestCase):
+    def test_resolve_model_depth_device_prefers_mps_when_available(self) -> None:
+        with patch("camera_tracker.perception.model_depth_runtime._mps_available", return_value=True):
+            self.assertEqual(resolve_model_depth_device("auto"), "mps")
+            self.assertEqual(resolve_model_depth_device("mps"), "mps")
+
+        with patch("camera_tracker.perception.model_depth_runtime._mps_available", return_value=False):
+            self.assertEqual(resolve_model_depth_device("auto"), "cpu")
+            self.assertEqual(resolve_model_depth_device("mps"), "cpu")
+            self.assertEqual(resolve_model_depth_device("cpu"), "cpu")
+
     def test_measurement_tracks_actual_torch_device(self) -> None:
         runtime = ModelDepthRuntime(
             enabled=True,

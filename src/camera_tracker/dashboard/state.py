@@ -33,6 +33,8 @@ class SharedDashboardState:
 
         self.active_tracks: dict[str, RadarTrackSnapshot] = {}
         self.track_trails: dict[str, deque[tuple[float, float]]] = {}
+        self.tracking_model_depth_cache_by_track: dict[str, dict[str, Any]] = {}
+        self.tracking_model_depth_smoothing_by_track: dict[str, dict[str, Any]] = {}
         self.latest_tracking_agent_observation: dict | None = None
         self.tracking_agent_model = "qwen-3.8-27b"
         self.tracking_agent_submissions = 0

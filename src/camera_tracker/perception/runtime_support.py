@@ -343,10 +343,16 @@ def commit_live_tracking_frame_state(
             if isinstance(display_identity_by_track, dict)
             else {}
         )
+        active_track_ids = set(tracks.keys())
+        stale_track_ids = [
+            track_id for track_id in state.track_trails.keys() if track_id not in active_track_ids
+        ]
+        for track_id in stale_track_ids:
+            state.track_trails.pop(track_id, None)
         if tracking_agent_observation is not None:
             state.latest_tracking_agent_observation = tracking_agent_observation.to_dict()
         for track_key, snapshot in tracks.items():
-            if track_key not in state.track_trails:
+            if track_key not in state.track_trails or not isinstance(state.track_trails[track_key], deque):
                 state.track_trails[track_key] = deque(maxlen=trail_length)
             state.track_trails[track_key].append(
                 (snapshot.ground_position.x, snapshot.ground_position.z)
