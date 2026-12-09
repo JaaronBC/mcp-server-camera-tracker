@@ -451,3 +451,10 @@ yolo11n.pt
 YoloModels/drone-yolo11x.pt
 # Drone identification evaluation crops (labels.csv stays tracked)
 data/drone_crops/
+
+# Reference gallery images and cached embeddings (manifest.csv stays tracked)
+data/reference/images/**/*.jpg
+data/reference/images/**/*.jpeg
+data/reference/images/**/*.png
+data/reference/images/**/*.webp
+data/reference/cache/

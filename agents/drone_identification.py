@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from math import ceil, floor, isfinite
+from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, Iterable, Literal, Protocol, Sequence, TypedDict
 
@@ -18,6 +20,20 @@ from agents.drone_specifications import get_drone_specs
 
 LOGGER = logging.getLogger(__name__)
 _CROP_PADDING_FRACTION = 0.15
+
+_CLIP_MODEL_NAME = "ViT-B-32"
+_CLIP_PRETRAINED = "laion2b_s34b_b79k"
+_CLIP_INPUT_PX = 224
+_PAD_COLOR = (114, 114, 114)
+
+_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+DEFAULT_PROMPTS_PATH = _DATA_DIR / "prompts" / "drone_prompts.json"
+DEFAULT_REFERENCE_DIR = _DATA_DIR / "reference" / "images"
+DEFAULT_PROTOTYPE_CACHE = _DATA_DIR / "reference" / "cache" / "prototypes.pt"
+_REFERENCE_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp"}
+_REFERENCE_BATCH_SIZE = 16
+# Weight of the reference-image prototypes in the class logits (0 = text only).
+DEFAULT_IMAGE_WEIGHT = 0.5
 
 IdentificationLevel = Literal["exact_model", "model_family", "unknown"]
 
@@ -134,26 +150,207 @@ class DroneIdentificationModel(Protocol):
     def identify(self, image_crop: Any) -> DroneClassificationResult: ...
 
 
+def _load_class_prompts(
+    candidates: Sequence[_DroneCandidate],
+    prompts_path: Path | None,
+) -> list[list[str]]:
+    """Prompts per candidate: the built-in prompt plus any from drone_prompts.json.
+
+    The JSON gives shared `templates` (formatted with each model's `name`) and
+    per-model `descriptions`. A missing file or model falls back to the
+    built-in prompt alone.
+    """
+    data: dict[str, Any] = {}
+    if prompts_path is not None and prompts_path.is_file():
+        try:
+            data = json.loads(prompts_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            LOGGER.exception("Could not read drone prompts from %s; using built-in prompts", prompts_path)
+            data = {}
+    templates = [t for t in data.get("templates", []) if isinstance(t, str)]
+    models = data.get("models", {}) if isinstance(data.get("models"), dict) else {}
+
+    prompts: list[list[str]] = []
+    for candidate in candidates:
+        class_prompts = [candidate.prompt]
+        entry = models.get(candidate.model_id) if candidate.model_id else None
+        if isinstance(entry, dict):
+            name = entry.get("name") or candidate.display_name
+            class_prompts += [template.format(name=name) for template in templates]
+            class_prompts += [d for d in entry.get("descriptions", []) if isinstance(d, str)]
+        prompts.append(list(dict.fromkeys(class_prompts)))
+    return prompts
+
+
+def _reference_image_paths(
+    candidates: Sequence[_DroneCandidate],
+    reference_dir: Path | None,
+) -> list[list[Path]]:
+    """Image files in `<reference_dir>/<model_id>/`, per candidate."""
+    paths: list[list[Path]] = []
+    for candidate in candidates:
+        folder = reference_dir / candidate.model_id if reference_dir and candidate.model_id else None
+        if folder is None or not folder.is_dir():
+            paths.append([])
+            continue
+        paths.append(
+            sorted(
+                path
+                for path in folder.iterdir()
+                if path.is_file() and path.suffix.lower() in _REFERENCE_IMAGE_SUFFIXES
+            )
+        )
+    return paths
+
+
+def _load_reference_image(path: Path) -> Image.Image | None:
+    try:
+        with Image.open(path) as opened:
+            image = ImageOps.exif_transpose(opened)
+            image.load()
+    except (OSError, ValueError):
+        LOGGER.warning("Skipping unreadable reference image %s", path)
+        return None
+    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+        # Put transparent product shots on the same grey used for padding.
+        rgba = image.convert("RGBA")
+        background = Image.new("RGB", rgba.size, _PAD_COLOR)
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        return background
+    return image.convert("RGB")
+
+
+def _reference_cache_key(paths: Sequence[Sequence[Path]]) -> list[str]:
+    key = [_CLIP_MODEL_NAME, _CLIP_PRETRAINED]
+    for class_paths in paths:
+        for path in class_paths:
+            stat = path.stat()
+            key.append(f"{path.parent.name}/{path.name}:{stat.st_size}:{stat.st_mtime_ns}")
+        key.append("|")
+    return key
+
+
 class DroneIdentifier:
-    def __init__(self, config: AggregationConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: AggregationConfig | None = None,
+        *,
+        prompts_path: Path | None = DEFAULT_PROMPTS_PATH,
+        reference_dir: Path | None = DEFAULT_REFERENCE_DIR,
+        prototype_cache: Path | None = DEFAULT_PROTOTYPE_CACHE,
+        image_weight: float = DEFAULT_IMAGE_WEIGHT,
+    ) -> None:
+        """Load OpenCLIP and build one text embedding (and, when reference
+        images exist for every candidate, one image prototype) per class.
+
+        Pass `prompts_path=None` / `reference_dir=None` / `image_weight=0` to
+        fall back to the original single-prompt zero-shot behaviour.
+        """
+        if not 0.0 <= image_weight <= 1.0:
+            raise ValueError("image_weight must be between 0 and 1")
         # Supplies the abstention thresholds that identify() applies to one crop.
         self.config = config or AggregationConfig()
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
-            "ViT-B-32",
-            pretrained="laion2b_s34b_b79k",
+            _CLIP_MODEL_NAME,
+            pretrained=_CLIP_PRETRAINED,
         )
         self.model = self.model.to(self.device)
         self.model.eval()
         self.drone_candidates = _DRONE_CANDIDATES
 
-        tokenizer = open_clip.get_tokenizer("ViT-B-32")
-        text_tokens = tokenizer(
-            [candidate.prompt for candidate in self.drone_candidates]
+        self.text_features = self._build_text_features(
+            _load_class_prompts(self.drone_candidates, prompts_path)
+        )
+        self.image_weight = image_weight
+        self.image_prototypes: torch.Tensor | None = None
+        if image_weight > 0 and reference_dir is not None:
+            self.image_prototypes = self._build_image_prototypes(
+                _reference_image_paths(self.drone_candidates, reference_dir),
+                prototype_cache,
+            )
+
+    def _build_text_features(self, prompts: Sequence[Sequence[str]]) -> torch.Tensor:
+        """Average the normalised embeddings of each class's prompts (prompt ensembling)."""
+        tokenizer = open_clip.get_tokenizer(_CLIP_MODEL_NAME)
+        class_features = []
+        with torch.inference_mode():
+            for class_prompts in prompts:
+                features = self.model.encode_text(tokenizer(list(class_prompts)).to(self.device))
+                features = features / features.norm(dim=-1, keepdim=True)
+                mean = features.mean(dim=0)
+                class_features.append(mean / mean.norm())
+        return torch.stack(class_features)
+
+    def _encode_images(self, images: Sequence[Image.Image]) -> torch.Tensor:
+        """Normalised CLIP embeddings, with the same padding as `class_scores`."""
+        batch = torch.stack(
+            [
+                self.preprocess(ImageOps.pad(image, (_CLIP_INPUT_PX, _CLIP_INPUT_PX), color=_PAD_COLOR))
+                for image in images
+            ]
         ).to(self.device)
         with torch.inference_mode():
-            self.text_features = self.model.encode_text(text_tokens)
-            self.text_features /= self.text_features.norm(dim=-1, keepdim=True)
+            features = self.model.encode_image(batch)
+        return features / features.norm(dim=-1, keepdim=True)
+
+    def _build_image_prototypes(
+        self,
+        paths: Sequence[Sequence[Path]],
+        cache_path: Path | None,
+    ) -> torch.Tensor | None:
+        """Mean reference-image embedding per class, or None if any class has no images.
+
+        Prototypes for only some classes would bias scores toward those
+        classes, so they are all-or-nothing.
+        """
+        missing = [
+            candidate.model_id
+            for candidate, class_paths in zip(self.drone_candidates, paths)
+            if not class_paths
+        ]
+        if missing:
+            if any(paths):
+                LOGGER.warning(
+                    "Reference images missing for %s; using text prompts only", ", ".join(map(str, missing))
+                )
+            return None
+
+        key = _reference_cache_key(paths)
+        if cache_path is not None and cache_path.is_file():
+            try:
+                cached = torch.load(cache_path, map_location=self.device, weights_only=True)
+                if cached.get("key") == key:
+                    return cached["prototypes"].to(self.device)
+            except Exception:
+                LOGGER.warning("Ignoring unreadable prototype cache %s", cache_path)
+
+        prototypes = []
+        counts = []
+        for candidate, class_paths in zip(self.drone_candidates, paths):
+            features = []
+            images = [image for image in map(_load_reference_image, class_paths) if image is not None]
+            if not images:
+                LOGGER.warning("No readable reference images for %s; using text prompts only", candidate.model_id)
+                return None
+            for start in range(0, len(images), _REFERENCE_BATCH_SIZE):
+                features.append(self._encode_images(images[start : start + _REFERENCE_BATCH_SIZE]))
+            mean = torch.cat(features).mean(dim=0)
+            prototypes.append(mean / mean.norm())
+            counts.append(len(images))
+        result = torch.stack(prototypes)
+        LOGGER.info(
+            "Built drone image prototypes from %s reference images",
+            dict(zip((c.model_id for c in self.drone_candidates), counts)),
+        )
+
+        if cache_path is not None:
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                torch.save({"key": key, "prototypes": result.cpu()}, cache_path)
+            except OSError:
+                LOGGER.warning("Could not write prototype cache %s", cache_path)
+        return result
 
     def class_scores(self, image_crop: Any) -> np.ndarray:
         """Probabilities over `drone_candidates`, in candidate order."""
@@ -163,13 +360,18 @@ class DroneIdentifier:
             raise ValueError("Drone identification received an empty image crop.")
 
         image = Image.fromarray(image_crop[:, :, :3][:, :, ::-1].copy())
-        image = ImageOps.pad(image, (224, 224), color=(114, 114, 114))
+        image = ImageOps.pad(image, (_CLIP_INPUT_PX, _CLIP_INPUT_PX), color=_PAD_COLOR)
         image_tensor = self.preprocess(image).unsqueeze(0).to(self.device)
 
         with torch.inference_mode():
             image_features = self.model.encode_image(image_tensor)
             image_features /= image_features.norm(dim=-1, keepdim=True)
-            logits = self.model.logit_scale.exp() * image_features @ self.text_features.T
+            similarity = image_features @ self.text_features.T
+            prototypes = getattr(self, "image_prototypes", None)
+            if prototypes is not None:
+                weight = self.image_weight
+                similarity = (1 - weight) * similarity + weight * (image_features @ prototypes.T)
+            logits = self.model.logit_scale.exp() * similarity
             scores = logits.softmax(dim=-1)[0]
         return scores.detach().float().cpu().numpy().astype(np.float64)
 

@@ -369,15 +369,22 @@ def _load_bgr_image(path: Path) -> Any:
     return image
 
 
-def build_zero_shot_classifier() -> CropClassifier:
-    """Wrap the runtime's DroneIdentifier (downloads CLIP weights on first use)."""
+def build_zero_shot_classifier(image_weight: float | None = None) -> CropClassifier:
+    """Wrap the runtime's DroneIdentifier (downloads CLIP weights on first use).
+
+    `image_weight` overrides how much the reference-image prototypes count;
+    0 gives text prompts only.
+    """
     from agents.drone_identification import (
+        DEFAULT_IMAGE_WEIGHT,
         AggregationConfig,
         DroneIdentifier,
         crop_sample_weight,
     )
 
-    identifier = DroneIdentifier()
+    identifier = DroneIdentifier(
+        image_weight=DEFAULT_IMAGE_WEIGHT if image_weight is None else image_weight
+    )
     labels = [candidate.model_id or UNKNOWN for candidate in identifier.drone_candidates]
     weight_config = AggregationConfig()
 
@@ -411,6 +418,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Also tabulate abstention thresholds for the aggregate strategy",
     )
+    parser.add_argument(
+        "--image-weight",
+        type=float,
+        help="Weight of reference-image prototypes (0 = text prompts only; default from the runtime)",
+    )
     args = parser.parse_args(argv)
 
     tracks = load_tracks(args.crops_root, args.labels, args.split)
@@ -419,7 +431,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     strategies = {name: TRACK_STRATEGIES[name] for name in args.strategy}
-    results = evaluate(tracks, build_zero_shot_classifier(), strategies, _load_bgr_image)
+    results = evaluate(tracks, build_zero_shot_classifier(args.image_weight), strategies, _load_bgr_image)
     report = format_report(
         [compute_metrics(results, name) for name in strategies],
         f"{args.title} (split: {args.split})",
