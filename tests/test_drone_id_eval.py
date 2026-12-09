@@ -153,6 +153,26 @@ class TestCommandLine(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("| vote | 100.0% | 100.0% |", output.read_text(encoding="utf-8"))
 
+    def test_main_sweep_adds_threshold_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            labels = _write_labels(root, ["v1,dji_air_3,test"])
+            _write_image(root / "crops/test/v1/dji_air_3/1.png", 10, 64)
+            output = root / "report.md"
+
+            def classifier(crop: np.ndarray) -> CropOutput:
+                return CropOutput("dji_air_3", 100, {"dji_air_3": 0.9, "dji_mavic_3": 0.1})
+
+            with patch.object(eval_drone_id, "build_zero_shot_classifier", return_value=classifier), patch("builtins.print"):
+                code = eval_drone_id.main(
+                    ["--crops-root", str(root / "crops"), "--labels", str(labels), "--output", str(output), "--sweep"]
+                )
+            self.assertEqual(code, 0)
+            report = output.read_text(encoding="utf-8")
+            self.assertIn("| aggregate | 100.0% | 100.0% |", report)
+            self.assertIn("Abstention threshold sweep", report)
+            self.assertIn("| 0.80 | 0.30 | 100.0% | 0.0% | 100.0% |", report)
+
 
 class TestCropExtraction(unittest.TestCase):
     def test_yolo_boxes_convert_to_pixels(self) -> None:

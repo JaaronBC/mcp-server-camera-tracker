@@ -99,14 +99,9 @@ _DRONE_CANDIDATES = (
         "model_family",
         "a photograph of a Parrot Anafi drone",
     ),
-    _DroneCandidate(
-        "Unknown quadcopter",
-        None,
-        None,
-        "unknown",
-        "a photograph of an unidentified quadcopter drone",
-    ),
 )
+# There is deliberately no "unknown" candidate: a result is reported as unknown
+# when the evidence is too weak to pick a model (see decide()).
 _DISPLAY_NAME_BY_MODEL_ID = {
     candidate.model_id: candidate.display_name
     for candidate in _DRONE_CANDIDATES
@@ -140,7 +135,9 @@ class DroneIdentificationModel(Protocol):
 
 
 class DroneIdentifier:
-    def __init__(self) -> None:
+    def __init__(self, config: AggregationConfig | None = None) -> None:
+        # Supplies the abstention thresholds that identify() applies to one crop.
+        self.config = config or AggregationConfig()
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
             "ViT-B-32",
@@ -178,14 +175,7 @@ class DroneIdentifier:
 
     def identify(self, image_crop: Any) -> DroneClassificationResult:
         scores = self.class_scores(image_crop)
-        best_index = int(scores.argmax())
-        candidate = self.drone_candidates[best_index]
-        return {
-            "manufacturer": candidate.manufacturer,
-            "model_id": candidate.model_id,
-            "identification_level": candidate.identification_level,
-            "confidence": float(scores[best_index]),
-        }
+        return _classification_from_distribution(scores, self.drone_candidates, self.config)
 
 
 def _crop_detection(frame: Any, bbox: Any) -> Any | None:
@@ -238,8 +228,15 @@ class AggregationConfig:
     full_weight_sharpness: float = 100.0
     # Lower bound on a sample's weight, so poor crops still count a little.
     min_sample_weight: float = 0.1
+    # Abstain (report unknown) unless the top class reaches min_confidence AND
+    # leads the runner-up by min_margin. These are provisional defaults that
+    # haven't been tuned on labelled data yet; see docs/eval_baseline.md.
+    min_confidence: float = 0.5
+    min_margin: float = 0.2
 
     def __post_init__(self) -> None:
+        if not 0.0 <= self.min_confidence <= 1.0 or not 0.0 <= self.min_margin <= 1.0:
+            raise ValueError("min_confidence and min_margin must be between 0 and 1")
         for name in (
             "sample_interval_frames",
             "max_samples_per_track",
@@ -260,8 +257,14 @@ _MIN_PROBABILITY = 1e-6
 class ScoreAggregator:
     """Combines per-crop class probabilities as a weighted geometric mean.
 
-    Summing weighted log-probabilities rewards a class that is consistently
+    Averaging weighted log-probabilities rewards a class that is consistently
     likely across crops, rather than one that wins a few crops outright.
+
+    It is a mean, not a product: neighbouring video frames are highly
+    correlated, so multiplying them as independent evidence would make the
+    result overconfident. As a result the confidence describes a typical crop
+    and doesn't grow just because more crops were seen, which keeps the
+    abstention thresholds meaningful at any sample count.
     """
 
     def __init__(self, num_classes: int) -> None:
@@ -303,6 +306,45 @@ class ScoreAggregator:
         return int(self.distribution().argmax())
 
 
+def decide(distribution: Any, config: AggregationConfig) -> int | None:
+    """Index of the class to report, or None to abstain."""
+    scores = np.asarray(distribution, dtype=np.float64)
+    order = np.argsort(scores)[::-1]
+    top = float(scores[order[0]])
+    runner_up = float(scores[order[1]]) if len(order) > 1 else 0.0
+    if top < config.min_confidence or top - runner_up < config.min_margin:
+        return None
+    return int(order[0])
+
+
+def _classification_from_distribution(
+    distribution: Any,
+    candidates: Sequence[_DroneCandidate],
+    config: AggregationConfig,
+) -> DroneClassificationResult:
+    """Build a result from class probabilities, abstaining when evidence is weak.
+
+    When abstaining, `confidence` is still the best class's probability, i.e.
+    how close the evidence came to a decision.
+    """
+    scores = np.asarray(distribution, dtype=np.float64)
+    index = decide(scores, config)
+    if index is None:
+        return {
+            "manufacturer": None,
+            "model_id": None,
+            "identification_level": "unknown",
+            "confidence": float(scores.max()),
+        }
+    candidate = candidates[index]
+    return {
+        "manufacturer": candidate.manufacturer,
+        "model_id": candidate.model_id,
+        "identification_level": candidate.identification_level,
+        "confidence": float(scores[index]),
+    }
+
+
 def crop_sample_weight(crop: Any, config: AggregationConfig) -> float:
     """Weight a crop by its size and sharpness (variance of the Laplacian)."""
     short_side = min(crop.shape[:2])
@@ -342,10 +384,13 @@ def _scores_from_classification(
     """Turn an identify() result into class scores for identifiers without class_scores().
 
     The predicted candidate gets the reported confidence and the rest is spread
-    evenly over the other candidates.
+    evenly over the other candidates. An abstaining ("unknown") result carries
+    no evidence for any model, so it becomes a uniform distribution.
     """
     if not _is_valid_classification(result):
         raise ValueError("invalid classification result")
+    if result["model_id"] is None:
+        return np.full(len(candidates), 1.0 / len(candidates))
     index = next(
         (i for i, candidate in enumerate(candidates) if candidate.model_id == result["model_id"]),
         None,
@@ -444,15 +489,13 @@ class AsyncDroneIdentificationRuntime:
             for track_id, state in self._tracks.items():
                 if state.aggregator.samples == 0:
                     continue
-                distribution = state.aggregator.distribution()
-                best_index = int(distribution.argmax())
-                candidate = self._candidates[best_index]
                 results[track_id] = {
                     "track_id": track_id,
-                    "manufacturer": candidate.manufacturer,
-                    "model_id": candidate.model_id,
-                    "identification_level": candidate.identification_level,
-                    "confidence": float(distribution[best_index]),
+                    **_classification_from_distribution(
+                        state.aggregator.distribution(),
+                        self._candidates,
+                        self._config,
+                    ),
                 }
             return results
 
@@ -525,10 +568,14 @@ class AsyncDroneIdentificationRuntime:
                 except Exception:
                     LOGGER.exception("Drone identification failed for track %s", track_id)
 
-                if (
-                    state.aggregator.stable_count >= self._config.stable_samples
-                    or state.submitted >= self._config.max_samples_per_track
-                ):
+                # Finalize early only on a stable, confident decision; while the
+                # track would still abstain, keep sampling up to the limit.
+                stable_decision = (
+                    state.aggregator.samples > 0
+                    and state.aggregator.stable_count >= self._config.stable_samples
+                    and decide(state.aggregator.distribution(), self._config) is not None
+                )
+                if stable_decision or state.submitted >= self._config.max_samples_per_track:
                     state.finalized = True
             self._prune_cache_locked()
 

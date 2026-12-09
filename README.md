@@ -255,14 +255,29 @@ yours before you rely on it.
 
 [agents/drone_identification.py](agents/drone_identification.py) runs an
 [OpenCLIP](https://github.com/mlfoundations/open_clip) `ViT-B-32` (`laion2b_s34b_b79k`) zero-shot
-classifier on padded crops of **newly seen tracks**. It runs on a single background worker, so it
-never blocks the tracking loop. Results are cached per track and shown in the overlay label.
+classifier on padded crops of each track. It runs on a single background worker, so it never
+blocks the tracking loop. The first run downloads the CLIP weights from Hugging Face.
 
-The first run downloads the CLIP weights from Hugging Face.
+Each track is identified from several crops, not just one (`AggregationConfig`):
+
+- a track is sampled every 5 inference frames, up to 15 crops, and crops whose short side is
+  under 64 px are skipped;
+- per-crop class probabilities are combined as a weighted geometric mean, with each crop weighted
+  by its size and sharpness;
+- the result is **`unknown` (abstain)** unless the top model has a probability of at least 0.5
+  and leads the runner-up by at least 0.2. These thresholds are provisional; see
+  [docs/eval_baseline.md](docs/eval_baseline.md);
+- a track stops being sampled once a confident decision has been stable for 5 samples. A track
+  that is still abstaining keeps being sampled up to the limit.
+
+The overlay always shows the current best estimate for each track.
 
 Candidates: DJI Mini 4 Pro, Air 3, Mavic 3, Phantom 3 Professional, Phantom 4 and FPV; Autel EVO;
-Parrot Anafi; and an "unknown quadcopter" fallback. Each result has an `identification_level` of
-`exact_model`, `model_family` or `unknown`, plus a confidence.
+and Parrot Anafi. Each result has an `identification_level` of `exact_model`, `model_family` or
+`unknown`, plus a confidence.
+
+To measure accuracy, use the evaluation harness (`scripts/eval_drone_id.py`). It needs crops
+labelled with the drone model, split by video; see [docs/eval_baseline.md](docs/eval_baseline.md).
 
 When a model is recognised, the label includes its length from
 [agents/drone_specifications.py](agents/drone_specifications.py). That file lists length, width and

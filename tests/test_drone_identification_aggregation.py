@@ -15,12 +15,17 @@ from agents.drone_identification import (
     ScoreAggregator,
     _scores_from_classification,
     crop_sample_weight,
+    decide,
 )
 from scripts.eval_drone_id import (
+    UNKNOWN,
     CropOutput,
+    EvalTrack,
+    TrackResult,
     aggregate_strategy,
     first_crop_strategy,
     majority_vote_strategy,
+    sweep_thresholds,
 )
 
 _NUM_CLASSES = len(_DRONE_CANDIDATES)
@@ -129,7 +134,14 @@ class TestAggregationBeatsSingleFrameDecisions(unittest.TestCase):
     def test_aggregation_beats_first_crop_and_majority_vote_on_noisy_tracks(self) -> None:
         rng = np.random.default_rng(1234)
         labels = [f"class_{index}" for index in range(_NUM_CLASSES)]
-        config = AggregationConfig(min_crop_px=0, stable_samples=15, max_samples_per_track=15)
+        # Abstention off: this compares the aggregation itself.
+        config = AggregationConfig(
+            min_crop_px=0,
+            stable_samples=15,
+            max_samples_per_track=15,
+            min_confidence=0.0,
+            min_margin=0.0,
+        )
         correct = {"first": 0, "vote": 0, "aggregate": 0}
         per_crop_correct = 0
         tracks, crops_per_track = 300, 12
@@ -202,7 +214,15 @@ class TestRuntimeAggregation(unittest.TestCase):
 
     def test_samples_every_interval_and_converges_to_true_class(self) -> None:
         identifier = _ScoringIdentifier(seed=7)
-        config = AggregationConfig(sample_interval_frames=3, max_samples_per_track=20, stable_samples=20)
+        # Abstention off: each crop here is too noisy for the default thresholds
+        # (the aggregate is a mean, so confidence doesn't grow with sample count).
+        config = AggregationConfig(
+            sample_interval_frames=3,
+            max_samples_per_track=20,
+            stable_samples=20,
+            min_confidence=0.0,
+            min_margin=0.0,
+        )
         runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
         try:
             self._run_frames(runtime, [_detection("5")], 60)
@@ -305,6 +325,96 @@ class TestRuntimeAggregation(unittest.TestCase):
         finally:
             release.set()
             runtime.shutdown()
+
+
+class _IdentifyOnly:
+    def __init__(self, result: dict[str, object]) -> None:
+        self.result = result
+
+    def identify(self, crop: np.ndarray) -> dict[str, object]:
+        return self.result
+
+
+class TestAbstention(unittest.TestCase):
+    def test_decide_requires_confidence_and_margin(self) -> None:
+        config = AggregationConfig(min_confidence=0.5, min_margin=0.2)
+        self.assertEqual(decide([0.1, 0.7, 0.2], config), 1)
+        self.assertIsNone(decide([0.2, 0.45, 0.35], config))  # below confidence
+        self.assertIsNone(decide([0.0, 0.55, 0.45], config))  # below margin
+        self.assertEqual(decide([0.45, 0.55], AggregationConfig(min_confidence=0, min_margin=0)), 1)
+
+    def test_thresholds_are_validated(self) -> None:
+        with self.assertRaises(ValueError):
+            AggregationConfig(min_confidence=1.5)
+        with self.assertRaises(ValueError):
+            AggregationConfig(min_margin=-0.1)
+
+    def test_ambiguous_track_reports_unknown_and_keeps_sampling(self) -> None:
+        scores = np.full(_NUM_CLASSES, 0.02)
+        scores[1] = scores[2] = 0.44
+        identifier = _FixedIdentifier(scores)
+        config = AggregationConfig(sample_interval_frames=1, stable_samples=2, max_samples_per_track=6)
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
+        try:
+            for _ in range(10):
+                runtime.submit_new_tracks(_FRAME, [_detection("5")])
+                self.assertTrue(_wait_until(lambda: runtime.results_snapshot() is not None and not runtime._pending))
+            # Stable but undecided, so it kept sampling to the limit.
+            self.assertEqual(identifier.calls, 6)
+            result = runtime.results_snapshot()["5"]
+            self.assertEqual(
+                {key: result[key] for key in ("manufacturer", "model_id", "identification_level")},
+                {"manufacturer": None, "model_id": None, "identification_level": "unknown"},
+            )
+            self.assertAlmostEqual(result["confidence"], 0.44, places=6)
+            self.assertTrue(runtime._is_valid_result(result, "5"))
+            self.assertEqual(runtime.labels_snapshot(), {"5": "Unknown quadcopter"})
+        finally:
+            runtime.shutdown()
+
+    def test_identify_only_abstentions_add_no_evidence(self) -> None:
+        identifier = _IdentifyOnly(
+            {"manufacturer": None, "model_id": None, "identification_level": "unknown", "confidence": 0.3}
+        )
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier)
+        try:
+            runtime.submit_new_tracks(_FRAME, [_detection("5")])
+            self.assertTrue(_wait_until(lambda: "5" in runtime.results_snapshot()))
+            result = runtime.results_snapshot()["5"]
+            self.assertIsNone(result["model_id"])
+            self.assertAlmostEqual(result["confidence"], 1 / _NUM_CLASSES)
+        finally:
+            runtime.shutdown()
+
+    def test_abstention_raises_accuracy_on_committed_tracks(self) -> None:
+        rng = np.random.default_rng(99)
+        labels = [f"class_{index}" for index in range(_NUM_CLASSES)]
+        results = []
+        for track_number in range(200):
+            # Half the tracks are easy, half are nearly hopeless.
+            hard = track_number % 2 == 1
+            outputs = []
+            for _ in range(10):
+                logits = rng.normal(0.0, 1.0, _NUM_CLASSES)
+                logits[_TRUE_INDEX] += 0.05 if hard else 1.0
+                scores = np.exp(2.0 * logits)
+                scores /= scores.sum()
+                outputs.append(
+                    CropOutput(labels[int(scores.argmax())], 100, dict(zip(labels, scores)))
+                )
+            track = EvalTrack("test", f"v{track_number}", labels[_TRUE_INDEX], ())
+            results.append(TrackResult(track, outputs))
+
+        rows = {
+            (row["min_confidence"], row["min_margin"]): row
+            for row in sweep_thresholds(results, confidences=(0.0, 0.6), margins=(0.0, 0.3))
+        }
+        no_abstention = rows[(0.0, 0.0)]
+        strict = rows[(0.6, 0.3)]
+        self.assertEqual(no_abstention["abstention_rate"], 0.0)
+        self.assertGreater(strict["abstention_rate"], 0.1)
+        self.assertGreater(strict["committed_accuracy"], no_abstention["committed_accuracy"])
+        self.assertNotIn(UNKNOWN, {label for (_, label) in no_abstention["track_confusion"]})
 
 
 if __name__ == "__main__":
