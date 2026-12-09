@@ -67,10 +67,10 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
         with patch("agents.dashboard.tracking_loop.torch.cuda.is_available", return_value=False):
             self.assertEqual(_resolve_yolo_device(), "cpu")
 
-    def test_resolve_model_path_uses_drone_yolo11x_model(self) -> None:
+    def test_resolve_model_path_uses_drone_model(self) -> None:
         self.assertEqual(
             resolve_model_path(),
-            str(Path(__file__).resolve().parents[1] / "YoloModels" / "drone-yolo11x.pt"),
+            str(Path(__file__).resolve().parents[1] / "YoloModels" / "droneModel.pt"),
         )
         self.assertTrue(Path(resolve_model_path()).is_file())
 

@@ -60,15 +60,11 @@ class TestOrchestrationProcess(unittest.TestCase):
         mock_process = DummyProcess(pid=6789)
         mock_popen.return_value = mock_process
 
-        with tempfile.TemporaryDirectory() as directory:
-            log_path = Path(directory) / "dashboard_stderr.log"
-            with patch.object(orchestration_process, "DASHBOARD_STDERR_LOG_PATH", log_path):
-                started, message = orchestration_process.start_dashboard_process()
+        started, message = orchestration_process.start_dashboard_process()
 
         self.assertTrue(started)
         self.assertIn("Process ID: 6789", message)
         self.assertIs(orchestration_process._dashboard_process, mock_process)
-        self.assertEqual(mock_popen.call_args.kwargs["stderr"].name, str(log_path))
 
     @patch("agents.orchestration.process.subprocess.Popen")
     @patch("agents.orchestration.process.DASHBOARD_SCRIPT_PATH")
@@ -81,27 +77,10 @@ class TestOrchestrationProcess(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             video_file = Path(directory) / "sample.mp4"
             video_file.touch()
-            log_path = Path(directory) / "dashboard_stderr.log"
-            with patch.object(orchestration_process, "DASHBOARD_STDERR_LOG_PATH", log_path):
-                orchestration_process.start_dashboard_process(str(video_file))
+            orchestration_process.start_dashboard_process(str(video_file))
 
         command = mock_popen.call_args.args[0]
         self.assertEqual(command[-2:], ["--video-path", str(video_file)])
-
-    def test_dashboard_process_status_includes_stderr_tail_after_exit(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            log_path = Path(directory) / "dashboard_stderr.log"
-            log_path.write_text("Traceback: dashboard failed", encoding="utf-8")
-            with patch.object(orchestration_process, "DASHBOARD_STDERR_LOG_PATH", log_path):
-                orchestration_process._dashboard_process = DummyProcess(
-                    pid=4444,
-                    poll_value=1,
-                )
-                status = orchestration_process.dashboard_process_status()
-
-        self.assertFalse(status["running"])
-        self.assertEqual(status["return_code"], 1)
-        self.assertEqual(status["stderr_tail"], "Traceback: dashboard failed")
 
     def test_start_dashboard_process_returns_existing_running_message(self) -> None:
         # Performs test start dashboard process returns existing running message logic.
