@@ -15,6 +15,7 @@ from PIL import Image, ImageOps
 from agents.drone_specifications import get_drone_specs
 
 LOGGER = logging.getLogger(__name__)
+_CROP_PADDING_FRACTION = 0.15
 
 IdentificationLevel = Literal["exact_model", "model_family", "unknown"]
 
@@ -60,6 +61,13 @@ _DRONE_CANDIDATES = (
         "dji_mavic_3",
         "exact_model",
         "a photograph of a DJI Mavic 3 drone",
+    ),
+    _DroneCandidate(
+        "DJI Phantom 3 professional",
+        "DJI",
+        "dji_phantom_3_pro",
+        "model_family",
+        "a photograph of a DJI Phantom 3 professional drone",
     ),
     _DroneCandidate(
         "DJI Phantom 4",
@@ -193,6 +201,13 @@ def _crop_detection(frame: Any, bbox: Any) -> Any | None:
     y2 = max(0, min(frame_height, ceil(y2_value)))
     if x2 <= x1 or y2 <= y1:
         return None
+
+    padding_x = max(1, ceil((x2 - x1) * _CROP_PADDING_FRACTION))
+    padding_y = max(1, ceil((y2 - y1) * _CROP_PADDING_FRACTION))
+    x1 = max(0, x1 - padding_x)
+    y1 = max(0, y1 - padding_y)
+    x2 = min(frame_width, x2 + padding_x)
+    y2 = min(frame_height, y2 + padding_y)
     return frame[y1:y2, x1:x2].copy()
 
 

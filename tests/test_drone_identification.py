@@ -12,6 +12,7 @@ from agents.drone_identification import (
     AsyncDroneIdentificationRuntime,
     DroneIdentifier,
     _DRONE_CANDIDATES,
+    _crop_detection,
     _format_drone_label,
 )
 from agents.drone_specifications import DRONE_SPECS, get_drone_specs
@@ -170,9 +171,20 @@ class TestAsyncDroneIdentificationRuntime(unittest.TestCase):
                 },
             )
             self.assertEqual(len(identifier.crops), 1)
-            np.testing.assert_array_equal(identifier.crops[0], frame[3:8, 2:7])
+            np.testing.assert_array_equal(identifier.crops[0], frame[2:9, 1:8])
         finally:
             runtime.shutdown()
+
+    def test_detection_crop_adds_context_and_clamps_at_frame_edges(self) -> None:
+        frame = np.arange(10 * 12 * 3, dtype=np.uint8).reshape((10, 12, 3))
+
+        crop = _crop_detection(
+            frame,
+            SimpleNamespace(x1=0.0, y1=0.0, x2=5.0, y2=5.0),
+        )
+
+        self.assertIsNotNone(crop)
+        np.testing.assert_array_equal(crop, frame[0:6, 0:6])
 
     def test_pending_work_is_bounded_and_retries_unqueued_tracks(self) -> None:
         identifier = _BlockingIdentifier()
