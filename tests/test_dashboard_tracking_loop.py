@@ -461,6 +461,40 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
 
         self.assertEqual(fake_result.plot_calls[0], {})
 
+    def test_drone_identification_label_is_drawn_on_the_yolo_frame(self) -> None:
+        state = SharedDashboardState()
+        fake_result = _FakePlotResult()
+        fake_annotator = _FakeAnnotator()
+        candidate = _candidate(
+            detection_id="det-12",
+            yolo_track_id="12",
+            timestamp=350.0,
+            detection_reference="fdet-12",
+        )
+
+        with (
+            patch.object(tracking_loop, "publish_tracking_frame_message", return_value={}),
+            patch.object(tracking_loop, "Annotator", return_value=fake_annotator),
+        ):
+            tracking_loop._publish_tracking_outputs(
+                state=state,
+                result=fake_result,
+                now=350.0,
+                tracks={"12": self._track_snapshot(track_id="12", timestamp=350.0)},
+                tracking_candidates=[candidate],
+                tracking_agent_observation=None,
+                trail_length=20,
+                detections_for_file=[],
+                udp_socket=None,
+                stable_identity_visualization_enabled=False,
+                display_identity_by_track={},
+                drone_labels_by_track={"12": "DJI Mini 4 Pro (L 298 mm)"},
+            )
+
+        self.assertEqual(fake_result.plot_calls[0].get("labels"), False)
+        drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
+        self.assertIn("person id:12 DJI Mini 4 Pro (L 298 mm) 0.90", drawn_texts)
+
     def test_stable_overlay_formats_provisional_confirmed_and_fallback_labels(self) -> None:
         frame = np.zeros((120, 160, 3), dtype=np.uint8)
         fake_annotator = _FakeAnnotator()
@@ -607,6 +641,26 @@ class TestDashboardTrackingLoopInitialization(unittest.TestCase):
         self.assertEqual(state.detector_status, "stopped")
 
 
+class TestMotionFraction(unittest.TestCase):
+    def test_initial_frame_is_motion_and_unchanged_frame_is_not(self) -> None:
+        frame = np.zeros((90, 160, 3), dtype=np.uint8)
+
+        initial_motion, previous_gray = tracking_loop._motion_fraction(frame, None)
+        unchanged_motion, _ = tracking_loop._motion_fraction(frame, previous_gray)
+
+        self.assertEqual(initial_motion, 1.0)
+        self.assertEqual(unchanged_motion, 0.0)
+
+    def test_changed_frame_reports_motion(self) -> None:
+        previous_frame = np.zeros((90, 160, 3), dtype=np.uint8)
+        changed_frame = np.full((90, 160, 3), 255, dtype=np.uint8)
+        _, previous_gray = tracking_loop._motion_fraction(previous_frame, None)
+
+        motion, _ = tracking_loop._motion_fraction(changed_frame, previous_gray)
+
+        self.assertGreater(motion, 0.0)
+
+
 class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
     def test_snapshot_for_transformer_is_taken_while_holding_state_lock(self) -> None:
         state = SharedDashboardState()
@@ -633,6 +687,7 @@ class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
         with (
             patch("agents.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
             patch("agents.dashboard.tracking_loop._capture_frame_or_mark_error", return_value=(True, _FakeFrame())),
+            patch("agents.dashboard.tracking_loop._motion_fraction", return_value=(1.0, None)),
             patch("agents.dashboard.tracking_loop._run_detection_or_mark_error", return_value=_FakeResult()),
             patch(
                 "agents.dashboard.tracking_loop.build_tracking_frame_outputs",
@@ -668,6 +723,7 @@ class TestDashboardTrackingLoopTrailSnapshot(unittest.TestCase):
         with (
             patch("agents.dashboard.tracking_loop._initialize_tracking_runtime", return_value=initialized),
             patch("agents.dashboard.tracking_loop._capture_frame_or_mark_error", return_value=(True, _FakeFrame())),
+            patch("agents.dashboard.tracking_loop._motion_fraction", return_value=(1.0, None)),
             patch("agents.dashboard.tracking_loop._run_detection_or_mark_error", return_value=_FakeResult()),
             patch("agents.dashboard.tracking_loop.build_tracking_frame_outputs", side_effect=_build_outputs_side_effect),
             patch("agents.dashboard.tracking_loop._apply_tracking_agent_runtime_cycle", return_value=None),

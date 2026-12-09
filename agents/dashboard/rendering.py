@@ -285,6 +285,7 @@ def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
                 for key, value in state.track_trails.items()
             },
             "last_obs_time": state.last_observation_time,
+            "tracking_loop_metrics": state.tracking_loop_metrics.snapshot(),
             "selected_track_id": state.selected_track_id,
             "tracking_stable_identity_visualization_enabled": (
                 state.tracking_stable_identity_visualization_enabled
@@ -386,6 +387,7 @@ def _build_header_panel(
     calibration_status: str,
     tracks: dict[str, RadarTrackSnapshot],
     last_obs_time: float,
+    tracking_loop_metrics: dict,
     assessment_summary_line: str,
     assessment_limits_line: str,
     assessment_color: tuple[int, int, int],
@@ -434,10 +436,40 @@ def _build_header_panel(
         cv2.LINE_AA,
     )
 
+    timings = tracking_loop_metrics["timings"]
+    if tracking_loop_metrics["sample_count"]:
+        performance_text = (
+            "loop ms avg/max: "
+            f"cap {timings['capture_ms']['average_ms']:.1f}/"
+            f"{timings['capture_ms']['max_ms']:.1f} | "
+            f"yolo {timings['inference_ms']['average_ms']:.1f}/"
+            f"{timings['inference_ms']['max_ms']:.1f} | "
+            f"post {timings['postprocessing_ms']['average_ms']:.1f}/"
+            f"{timings['postprocessing_ms']['max_ms']:.1f} | "
+            f"pub {timings['publish_ms']['average_ms']:.1f}/"
+            f"{timings['publish_ms']['max_ms']:.1f} | "
+            f"age {timings['frame_age_ms']['average_ms']:.1f}/"
+            f"{timings['frame_age_ms']['max_ms']:.1f} | "
+            f"skipped {tracking_loop_metrics['skipped_frames_total']} "
+            f"(last {tracking_loop_metrics['skipped_frames_last']})"
+        )
+    else:
+        performance_text = "loop metrics: waiting for first published frame"
+    cv2.putText(
+        header,
+        performance_text,
+        (20, 94),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.4,
+        (180, 220, 180),
+        1,
+        cv2.LINE_AA,
+    )
+
     cv2.putText(
         header,
         assessment_summary_line,
-        (20, 94),
+        (20, 118),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.42,
         assessment_color,
@@ -448,7 +480,7 @@ def _build_header_panel(
     cv2.putText(
         header,
         assessment_limits_line,
-        (20, 116),
+        (20, 140),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.4,
         (190, 190, 190),
@@ -562,6 +594,7 @@ def render_dashboard(state: SharedDashboardState) -> None:
         tracks = snapshot["tracks"]
         trails = snapshot["trails"]
         last_obs_time = snapshot["last_obs_time"]
+        tracking_loop_metrics = snapshot["tracking_loop_metrics"]
         selected_track_id = snapshot["selected_track_id"]
         stable_identity_visualization_enabled = snapshot[
             "tracking_stable_identity_visualization_enabled"
@@ -583,8 +616,8 @@ def render_dashboard(state: SharedDashboardState) -> None:
         )
 
         dashboard_width = 1380
-        dashboard_height = 760
-        header_height = 132
+        dashboard_height = 784
+        header_height = 156
         panel_height = dashboard_height - header_height
         panel_width = dashboard_width // 2
         source_label = "Video" if video_path is not None else "Webcam"
@@ -631,6 +664,7 @@ def render_dashboard(state: SharedDashboardState) -> None:
             calibration_status,
             tracks,
             last_obs_time,
+            tracking_loop_metrics,
             assessment_summary_line,
             assessment_limits_line,
             assessment_color,

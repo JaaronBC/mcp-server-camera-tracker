@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
+import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import cv2
+import torch
 from ultralytics import YOLO
 from ultralytics.utils.plotting import Annotator, colors
 
 from agents.dashboard.config import CAPTURES_DIR
+from agents.drone_identification import AsyncDroneIdentificationRuntime
 from agents.tracking.calibration import GroundPlaneCalibration, load_ground_plane_calibration
 from agents.coordinator import AgentCoordinator
 from agents.tracking.agent_tracking import (
@@ -77,331 +82,100 @@ from .config import (
     TRACKING_STABLE_IDENTITY_VISUALIZATION_ENABLED,
 )
 from .state import SharedDashboardState
+from .timestamped_bytetrack import (
+    TRACKER_TIMEBASE_SECONDS,
+    register_timestamped_bytetrack,
+    use_capture_monotonic_timestamp,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-FOLLOW_UP_INVESTIGATION_PREFIX = "followup_investigation_id:"
-FOLLOW_UP_REQUEST_PREFIX = "followup_request_id:"
-FOLLOW_UP_RESULT_KEY_PREFIX = "followup_result_key:"
-FOLLOW_UP_RESULT_STATUS_PREFIX = "followup_result_status:"
-UNSUCCESSFUL_DECISION_RESULT_STATUSES = {
-    "timeout",
-    "unavailable",
-    "stale",
-    "incompatible",
-    "expired",
-    "terminal",
-    "rejected",
-}
-FOLLOW_UP_TIMEOUT_GRACE_SECONDS = max(5.0, float(TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS) * 2.0)
+TRACKER_CONFIG_PATH = Path(__file__).with_name("bytetrack.yaml")
+YOLO_INFERENCE_INTERVAL_SECONDS = TRACKER_TIMEBASE_SECONDS
 
 
-def _nonempty_str(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    normalized = value.strip()
-    return normalized if normalized else None
+@dataclass(frozen=True)
+class _CapturedFrame:
+    sequence: int
+    frame: Any
+    captured_at: float
+    captured_monotonic_at: float
+    capture_duration_ms: float
 
 
-def _extract_follow_up_metadata_from_observation(observation: Any) -> dict[str, str | None]:
-    uncertainties = getattr(observation, "uncertainties", None)
-    if not isinstance(uncertainties, list):
-        uncertainties = []
+class _LatestFrameBuffer:
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._sequence = 0
+        self._frame: _CapturedFrame | None = None
+        self._finished = False
+        self._error: Exception | None = None
 
-    investigation_id = None
-    request_id = None
-    result_key = None
-    result_status = None
+    def publish(
+        self,
+        frame: Any,
+        captured_at: float,
+        captured_monotonic_at: float,
+        capture_duration_ms: float,
+    ) -> None:
+        with self._condition:
+            if self._finished:
+                return
+            self._sequence += 1
+            self._frame = _CapturedFrame(
+                sequence=self._sequence,
+                frame=frame,
+                captured_at=captured_at,
+                captured_monotonic_at=captured_monotonic_at,
+                capture_duration_ms=capture_duration_ms,
+            )
+            self._condition.notify_all()
 
-    for item in uncertainties:
-        if not isinstance(item, str):
-            continue
-        if item.startswith(FOLLOW_UP_INVESTIGATION_PREFIX):
-            investigation_id = _nonempty_str(item[len(FOLLOW_UP_INVESTIGATION_PREFIX):])
-        elif item.startswith(FOLLOW_UP_REQUEST_PREFIX):
-            request_id = _nonempty_str(item[len(FOLLOW_UP_REQUEST_PREFIX):])
-        elif item.startswith(FOLLOW_UP_RESULT_KEY_PREFIX):
-            result_key = _nonempty_str(item[len(FOLLOW_UP_RESULT_KEY_PREFIX):])
-        elif item.startswith(FOLLOW_UP_RESULT_STATUS_PREFIX):
-            result_status = _nonempty_str(item[len(FOLLOW_UP_RESULT_STATUS_PREFIX):])
+    def finish(self, error: Exception | None = None) -> None:
+        with self._condition:
+            if error is not None or not self._finished:
+                self._error = error
+            self._finished = True
+            self._condition.notify_all()
 
-    return {
-        "investigation_id": investigation_id,
-        "request_id": request_id,
-        "result_key": result_key,
-        "result_status": result_status,
-    }
+    def wait_for_newer(
+        self,
+        after_sequence: int,
+        not_before: float,
+        timeout: float = 0.1,
+    ) -> _CapturedFrame | None:
+        timeout_deadline = time.monotonic() + timeout
+        with self._condition:
+            while True:
+                now = time.monotonic()
+                if (
+                    self._sequence > after_sequence
+                    and self._frame is not None
+                    and now >= not_before
+                ):
+                    return self._frame
+                if self._finished and self._sequence <= after_sequence:
+                    return None
 
+                remaining = timeout_deadline - now
+                if remaining <= 0:
+                    return None
+                if self._sequence > after_sequence:
+                    remaining = min(remaining, max(0.0, not_before - now))
+                self._condition.wait(timeout=remaining)
 
-def _build_inconclusive_follow_up_decision(
-    *,
-    investigation_id: str,
-    reason: str,
-    correlation_id: str | None,
-    request_id: str | None,
-    result_key: str | None,
-    initial_decision: dict[str, Any] | None,
-    evidence_references: dict[str, Any] | None,
-    result_payload: dict[str, Any] | None,
-) -> dict[str, Any]:
-    decision: dict[str, Any] = {
-        "action": "inconclusive",
-        "investigation_id": investigation_id,
-        "reason": reason,
-        "follow_up": {
-            "status": "failed",
-            "request_id": request_id,
-            "result_key": result_key,
-        },
-    }
-    if correlation_id is not None:
-        decision["correlation_id"] = correlation_id
-    if isinstance(initial_decision, dict):
-        decision["initial_decision"] = dict(initial_decision)
-    if isinstance(evidence_references, dict):
-        decision["evidence_references"] = dict(evidence_references)
-    if isinstance(result_payload, dict):
-        decision["mcp_result"] = dict(result_payload)
-    return decision
+    @property
+    def finished(self) -> bool:
+        with self._condition:
+            return self._finished
 
-
-def _append_jsonl_record(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-def _persist_terminal_follow_up_decision_event(
-    *,
-    now: float,
-    observation: Any,
-    follow_up_meta: dict[str, str | None],
-    decision_payload: dict[str, Any] | None,
-    validation_errors: list[str],
-    status: str,
-    reason: str,
-    investigation_state: dict[str, Any] | None,
-) -> None:
-    record: dict[str, Any] = {
-        "schema_version": "1.0",
-        "event_type": "tracking_terminal_follow_up_decision",
-        "timestamp": float(now),
-        "status": status,
-        "reason": reason,
-        "observation_id": _nonempty_str(getattr(observation, "observation_id", None)),
-        "llm_correlation_id": _nonempty_str(getattr(observation, "llm_correlation_id", None)),
-        "investigation_id": _nonempty_str(follow_up_meta.get("investigation_id")),
-        "request_id": _nonempty_str(follow_up_meta.get("request_id")),
-        "result_key": _nonempty_str(follow_up_meta.get("result_key")),
-        "result_status": _nonempty_str(follow_up_meta.get("result_status")),
-        "validation": {
-            "valid": len(validation_errors) == 0,
-            "errors": list(validation_errors),
-        },
-    }
-
-    if isinstance(decision_payload, dict):
-        record["decision"] = dict(decision_payload)
-        record["action"] = _nonempty_str(decision_payload.get("action"))
-        record["decision_reason"] = _nonempty_str(decision_payload.get("reason"))
-        uncertainty = decision_payload.get("uncertainty")
-        if isinstance(uncertainty, list):
-            record["decision_uncertainty"] = [
-                str(item) for item in uncertainty if isinstance(item, (str, int, float, bool)) or item is None
-            ]
-        provenance = decision_payload.get("provenance")
-        if isinstance(provenance, dict):
-            attempt_id = _nonempty_str(provenance.get("attempt_id"))
-            if attempt_id is not None:
-                record["llm_attempt_id"] = attempt_id
-        evidence_references = decision_payload.get("evidence_references")
-        if isinstance(evidence_references, dict):
-            record["evidence_references"] = dict(evidence_references)
-
-    if isinstance(investigation_state, dict):
-        if "evidence_references" not in record and isinstance(investigation_state.get("evidence_references"), dict):
-            record["evidence_references"] = dict(investigation_state.get("evidence_references"))
-        if record.get("request_id") is None:
-            record["request_id"] = _nonempty_str(investigation_state.get("request_id"))
-        if record.get("result_key") is None:
-            record["result_key"] = _nonempty_str(investigation_state.get("result_key"))
-        if record.get("investigation_id") is None:
-            record["investigation_id"] = _nonempty_str(investigation_state.get("investigation_id"))
-        if record.get("llm_correlation_id") is None:
-            record["llm_correlation_id"] = _nonempty_str(investigation_state.get("correlation_id"))
-
-    _append_jsonl_record(TRACKING_TERMINAL_FOLLOW_UP_DECISIONS_PATH, record)
-
-
-def _snapshot_constraints_satisfied(
-    *,
-    tool_name: str,
-    result_payload: dict[str, Any],
-    initial_decision: dict[str, Any] | None,
-) -> tuple[bool, str | None]:
-    if tool_name != "get_identity_snapshot":
-        return True, None
-
-    if bool(result_payload.get("stale_snapshot", False)):
-        return False, "identity_snapshot_stale"
-
-    compatibility = result_payload.get("compatibility")
-    if isinstance(compatibility, dict) and compatibility.get("compatible") is False:
-        return False, "snapshot_incompatible_with_minimum_requirements"
-
-    constraints = None
-    if isinstance(initial_decision, dict):
-        constraints = initial_decision.get("snapshot_constraints")
-    if not isinstance(constraints, dict):
-        return True, None
-
-    min_generation = constraints.get("min_source_generation")
-    min_version = constraints.get("min_source_version")
-    source_generation = result_payload.get("source_generation")
-    source_version = result_payload.get("source_version")
-
-    if isinstance(min_generation, int):
-        if not isinstance(source_generation, int) or source_generation < min_generation:
-            return False, "snapshot_generation_mismatch"
-
-    if isinstance(min_version, int):
-        if not isinstance(source_version, int) or source_version < min_version:
-            return False, "snapshot_version_mismatch"
-
-    return True, None
-
-
-def _pending_investigation_follow_up_context_locked(
-    state: SharedDashboardState,
-    *,
-    now: float,
-) -> tuple[str | None, dict[str, Any] | None]:
-    selected_id: str | None = None
-    selected_state: dict[str, Any] | None = None
-
-    for investigation_id, investigation_state in state.tracking_decision_investigations.items():
-        if not isinstance(investigation_state, dict):
-            continue
-        if bool(investigation_state.get("terminal", False)):
-            continue
-
-        result_status = _nonempty_str(investigation_state.get("result_status"))
-        follow_up_completed = bool(investigation_state.get("follow_up_completed", False))
-        follow_up_submitted = bool(investigation_state.get("follow_up_submitted", False))
-
-        if result_status is None or follow_up_completed or follow_up_submitted:
-            continue
-
-        selected_id = _nonempty_str(investigation_id)
-        selected_state = investigation_state
-        break
-
-    if selected_id is None or not isinstance(selected_state, dict):
-        return None, None
-
-    result_payload = selected_state.get("result_payload")
-    if not isinstance(result_payload, dict):
-        result_payload = {}
-
-    return selected_id, {
-        "investigation_id": selected_id,
-        "request_id": _nonempty_str(selected_state.get("request_id")),
-        "idempotency_key": _nonempty_str(selected_state.get("result_key")),
-        "result_status": _nonempty_str(selected_state.get("result_status")),
-        "tool_name": _nonempty_str(selected_state.get("tool_name")),
-        "correlation_id": _nonempty_str(selected_state.get("correlation_id")),
-        "initial_decision": (
-            dict(selected_state.get("initial_decision"))
-            if isinstance(selected_state.get("initial_decision"), dict)
-            else {}
-        ),
-        "evidence_references": (
-            dict(selected_state.get("evidence_references"))
-            if isinstance(selected_state.get("evidence_references"), dict)
-            else {}
-        ),
-        "mcp_result": dict(result_payload),
-    }
-
-
-def _enforce_investigation_follow_up_timeout_locked(
-    state: SharedDashboardState,
-    *,
-    now: float,
-) -> None:
-    for investigation_id, investigation_state in state.tracking_decision_investigations.items():
-        if not isinstance(investigation_state, dict):
-            continue
-        if bool(investigation_state.get("terminal", False)):
-            continue
-
-        result_status = _nonempty_str(investigation_state.get("result_status"))
-        follow_up_completed = bool(investigation_state.get("follow_up_completed", False))
-        if follow_up_completed:
-            continue
-
-        updated_at = investigation_state.get("updated_at")
-        if not isinstance(updated_at, (int, float)):
-            continue
-
-        if (float(now) - float(updated_at)) < FOLLOW_UP_TIMEOUT_GRACE_SECONDS:
-            continue
-
-        timeout_reason = "follow_up_timeout"
-        if result_status is None:
-            timeout_reason = "mcp_result_timeout"
-
-        investigation_state["terminal"] = True
-        investigation_state["follow_up_completed"] = True
-        investigation_state["final_decision"] = _build_inconclusive_follow_up_decision(
-            investigation_id=_nonempty_str(investigation_id) or str(investigation_id),
-            reason=timeout_reason,
-            correlation_id=_nonempty_str(investigation_state.get("correlation_id")),
-            request_id=_nonempty_str(investigation_state.get("request_id")),
-            result_key=_nonempty_str(investigation_state.get("result_key")),
-            initial_decision=(
-                dict(investigation_state.get("initial_decision"))
-                if isinstance(investigation_state.get("initial_decision"), dict)
-                else None
-            ),
-            evidence_references=(
-                dict(investigation_state.get("evidence_references"))
-                if isinstance(investigation_state.get("evidence_references"), dict)
-                else None
-            ),
-            result_payload=(
-                dict(investigation_state.get("result_payload"))
-                if isinstance(investigation_state.get("result_payload"), dict)
-                else None
-            ),
-        )
-        investigation_state["updated_at"] = now
-
-
-def _active_nonterminal_investigation_locked(state: SharedDashboardState) -> tuple[str | None, dict[str, Any] | None]:
-    for investigation_id, investigation_state in state.tracking_decision_investigations.items():
-        if not isinstance(investigation_state, dict):
-            continue
-        if bool(investigation_state.get("terminal", False)):
-            continue
-
-        selected_id = _nonempty_str(investigation_id)
-        if selected_id is not None:
-            return selected_id, investigation_state
-    return None, None
+    @property
+    def error(self) -> Exception | None:
+        with self._condition:
+            return self._error
 
 
 def resolve_model_path() -> str:
-    candidates = [
-        Path(__file__).resolve().parent / "yolo11n.pt",
-        PROJECT_ROOT / "yolo11n.pt",
-        Path("yolov8n.pt"),
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return str(candidate)
-    return "yolov8n.pt"
+    return str(PROJECT_ROOT / "YoloModels" / "drone-yolo11x.pt")
 
 
 def build_tracking_message(timestamp: float, detections: list[dict]) -> dict:
@@ -421,16 +195,110 @@ def _capture_frame_or_mark_error(state: SharedDashboardState, camera) -> tuple[b
     return True, frame
 
 
-def _run_detection_or_mark_error(state: SharedDashboardState, model: YOLO, frame):
+def _capture_latest_frames(
+    state: SharedDashboardState,
+    camera,
+    frame_buffer: _LatestFrameBuffer,
+    stop_event: threading.Event,
+    is_video_file: bool,
+    source: str | int,
+) -> None:
     try:
-        result = model.track(
-            source=frame,
-            tracker="bytetrack.yaml",
-            classes=[0],
-            persist=True,
-            verbose=False,
-            conf=0.65,
-        )[0]
+        frame_interval = 0.0
+        if is_video_file:
+            fps = float(camera.get(cv2.CAP_PROP_FPS))
+            frame_interval = 1.0 / fps if math.isfinite(fps) and fps > 0 else 1.0 / 30.0
+        next_capture_at = time.monotonic()
+
+        while not stop_event.is_set():
+            with state.lock:
+                if not state.running:
+                    break
+
+            if frame_interval:
+                wait_seconds = next_capture_at - time.monotonic()
+                if wait_seconds > 0 and stop_event.wait(wait_seconds):
+                    break
+
+            capture_started = time.perf_counter()
+            if is_video_file:
+                ok, frame = camera.read()
+            else:
+                ok, frame = _capture_frame_or_mark_error(state, camera)
+            capture_duration_ms = (time.perf_counter() - capture_started) * 1000.0
+            if not ok:
+                if not is_video_file:
+                    continue
+                if stop_event.is_set():
+                    break
+
+                frame_count = camera.get(cv2.CAP_PROP_FRAME_COUNT)
+                frame_position = camera.get(cv2.CAP_PROP_POS_FRAMES)
+                is_video_end = frame_count > 0 and frame_position >= frame_count
+                with state.lock:
+                    if state.detector_status != "error":
+                        if is_video_end:
+                            state.camera_status = "stopped"
+                            state.detector_status = "stopped"
+                            state.input_error = None
+                        else:
+                            state.camera_status = "frame_error"
+                            state.detector_status = "error"
+                            state.input_error = f"Unable to read a frame from {source!r}."
+                break
+
+            if frame is None:
+                raise RuntimeError("Camera returned an empty frame.")
+
+            captured_at = time.time()
+            captured_monotonic_at = time.monotonic()
+            with state.lock:
+                if state.detector_status != "error":
+                    state.camera_status = "connected"
+                    state.input_error = None
+                state.frame_height, state.frame_width = frame.shape[:2]
+                state.last_live_frame_time = captured_at
+            frame_buffer.publish(
+                frame,
+                captured_at,
+                captured_monotonic_at,
+                capture_duration_ms,
+            )
+
+            if frame_interval:
+                next_capture_at += frame_interval
+                next_capture_at = max(next_capture_at, time.monotonic())
+    except Exception as error:
+        frame_buffer.finish(error)
+    else:
+        frame_buffer.finish()
+
+
+def _resolve_yolo_device() -> int | str:
+    return 0 if torch.cuda.is_available() else "cpu"
+
+
+def _run_detection_or_mark_error(
+    state: SharedDashboardState,
+    model: YOLO,
+    frame,
+    device: int | str,
+    captured_monotonic_at: float,
+):
+    try:
+        register_timestamped_bytetrack()
+        with use_capture_monotonic_timestamp(captured_monotonic_at):
+            result = model.track(
+                source=frame,
+                tracker=str(TRACKER_CONFIG_PATH),
+                classes=[0],
+                persist=True,
+                verbose=False,
+                conf=0.1,
+                imgsz=640,
+                augment=False,
+                device=device,
+            )[0]
     except Exception as error:
         with state.lock:
             state.camera_status = "frame_error"
@@ -735,8 +603,9 @@ def _publish_tracking_outputs(
     udp_socket,
     stable_identity_visualization_enabled: bool,
     display_identity_by_track: dict[str, dict[str, Any]] | None = None,
+    drone_labels_by_track: dict[str, str] | None = None,
 ) -> None:
-    if stable_identity_visualization_enabled:
+    if stable_identity_visualization_enabled or drone_labels_by_track:
         annotated = result.plot(labels=False)
     else:
         annotated = result.plot()
@@ -745,6 +614,7 @@ def _publish_tracking_outputs(
         tracking_candidates=tracking_candidates,
         stable_identity_visualization_enabled=stable_identity_visualization_enabled,
         display_identity_by_track=display_identity_by_track,
+        drone_labels_by_track=drone_labels_by_track,
         result_names=getattr(result, "names", None),
     )
     commit_live_tracking_frame_state(
@@ -893,9 +763,10 @@ def _apply_stable_identity_webcam_overlays(
     tracking_candidates,
     stable_identity_visualization_enabled: bool,
     display_identity_by_track: dict[str, dict[str, Any]] | None,
+    drone_labels_by_track: dict[str, str] | None = None,
     result_names: dict[int, str] | None = None,
 ) -> None:
-    if not stable_identity_visualization_enabled:
+    if not stable_identity_visualization_enabled and not drone_labels_by_track:
         return
 
     annotator = Annotator(frame, line_width=None, font_size=None, pil=False)
@@ -941,6 +812,13 @@ def _apply_stable_identity_webcam_overlays(
         identity_label = display_label if has_mapped_identity else f"id:{track_id}"
 
         label_parts = [class_name, identity_label]
+        drone_label = (
+            drone_labels_by_track.get(track_id)
+            if isinstance(drone_labels_by_track, dict)
+            else None
+        )
+        if isinstance(drone_label, str) and drone_label.strip():
+            label_parts.append(drone_label.strip())
         if isinstance(confidence_text, str):
             label_parts.append(confidence_text)
         rendered_label = " ".join(label_parts)
@@ -2052,44 +1930,66 @@ def run_live_tracking_loop(
     is_video_file = configured_video_path is not None
 
     model, camera, calibration, udp_socket, tracking_runtime = initialized
-
+    drone_identification_runtime = AsyncDroneIdentificationRuntime()
+    frame_buffer = _LatestFrameBuffer()
+    capture_stop_event = threading.Event()
+    capture_thread = threading.Thread(
+        target=_capture_latest_frames,
+        args=(state, camera, frame_buffer, capture_stop_event, is_video_file, source),
+        daemon=True,
+    )
     try:
+        inference_device = _resolve_yolo_device()
+        if isinstance(inference_device, int):
+            print(
+                "YOLO inference using CUDA device "
+                f"{inference_device}: {torch.cuda.get_device_name(inference_device)}"
+            )
+        else:
+            print("CUDA unavailable; YOLO inference is falling back to CPU.")
+
+        capture_thread.start()
+        last_frame_sequence = 0
+        next_inference_at = time.monotonic()
         while True:
             with state.lock:
                 if not state.running:
                     break
 
-            if is_video_file:
-                ok, frame = camera.read()
-                if not ok:
-                    frame_count = camera.get(cv2.CAP_PROP_FRAME_COUNT)
-                    frame_position = camera.get(cv2.CAP_PROP_POS_FRAMES)
-                    is_video_end = frame_count > 0 and frame_position >= frame_count
-                    with state.lock:
-                        if is_video_end:
-                            state.camera_status = "stopped"
-                            state.detector_status = "stopped"
-                            state.input_error = None
-                        else:
-                            state.camera_status = "frame_error"
-                            state.detector_status = "error"
-                            state.input_error = f"Unable to read a frame from {source!r}."
+            next_frame = frame_buffer.wait_for_newer(
+                last_frame_sequence,
+                next_inference_at,
+            )
+            if next_frame is None:
+                if frame_buffer.error is not None:
+                    raise frame_buffer.error
+                if frame_buffer.finished:
                     break
-            else:
-                ok, frame = _capture_frame_or_mark_error(state, camera)
-                if not ok:
-                    continue
-            assert frame is not None
+                with state.lock:
+                    if not state.running:
+                        break
+                continue
 
-            now = time.time()
             with state.lock:
-                state.camera_status = "connected"
-                state.detector_status = "running"
-                state.input_error = None
-                state.frame_height, state.frame_width = frame.shape[:2]
-                state.last_live_frame_time = now
+                if not state.running:
+                    break
+                if state.detector_status != "error":
+                    state.detector_status = "running"
+            skipped_frames = max(0, next_frame.sequence - last_frame_sequence - 1)
+            last_frame_sequence = next_frame.sequence
+            frame = next_frame.frame
+            frame_timestamp = next_frame.captured_at
+            next_inference_at = time.monotonic() + YOLO_INFERENCE_INTERVAL_SECONDS
 
-            detection_result = _run_detection_or_mark_error(state, model, frame)
+            inference_started = time.perf_counter()
+            detection_result = _run_detection_or_mark_error(
+                state,
+                model,
+                frame,
+                inference_device,
+                next_frame.captured_monotonic_at,
+            )
+            inference_ms = (time.perf_counter() - inference_started) * 1000.0
             if isinstance(detection_result, tuple) and len(detection_result) == 2:
                 result, should_break = detection_result
             else:
@@ -2099,29 +1999,41 @@ def run_live_tracking_loop(
                     break
                 continue
 
-            now = time.time()
+            postprocessing_started = time.perf_counter()
+            processing_now = time.time()
             with state.lock:
                 track_trails_snapshot = dict(state.track_trails)
             tracks, detections_for_file, tracking_candidates, selected_event_reasons = build_tracking_frame_outputs(
                 boxes=result.boxes,
                 model_names=model.names,
-                now=now,
+                now=frame_timestamp,
                 frame_shape=frame.shape,
                 calibration=calibration,
                 track_trails=track_trails_snapshot,
                 max_ground_x=MAX_GROUND_X,
                 max_ground_z=MAX_GROUND_Z,
             )
+            drone_identification_runtime.submit_new_tracks(frame, tracking_candidates)
+            visible_track_ids = {
+                candidate.yolo_track_id
+                for candidate in tracking_candidates
+                if isinstance(candidate.yolo_track_id, str)
+            }
+            drone_labels_by_track = {
+                track_id: label
+                for track_id, label in drone_identification_runtime.labels_snapshot().items()
+                if track_id in visible_track_ids
+            }
 
             _consume_identity_reassociation_if_enabled(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracking_candidates=tracking_candidates,
             )
 
             _update_identity_registry_if_enabled(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracking_candidates=tracking_candidates,
             )
 
@@ -2141,7 +2053,7 @@ def run_live_tracking_loop(
             tracking_agent_observation = _apply_tracking_agent_runtime_cycle(
                 state=state,
                 tracking_runtime=tracking_runtime,
-                now=now,
+                now=processing_now,
                 frame=frame,
                 tracks=tracks,
                 tracking_candidates=tracking_candidates,
@@ -2151,32 +2063,34 @@ def run_live_tracking_loop(
             _package_tracking_evidence_if_enabled(
                 state=state,
                 frame=frame,
-                now=now,
+                now=frame_timestamp,
                 tracking_candidates=tracking_candidates,
                 tracking_agent_observation=tracking_agent_observation,
             )
 
             _consume_tracking_observation_feedback(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracks=tracks,
             )
 
             _generate_tracking_estimate_proposals(
                 state=state,
-                now=now,
+                now=processing_now,
                 tracks=tracks,
             )
 
             _publish_tracking_estimate_diagnostics(
                 state=state,
-                now=now,
+                now=processing_now,
             )
 
+            postprocessing_ms = (time.perf_counter() - postprocessing_started) * 1000.0
+            publish_started = time.perf_counter()
             _publish_tracking_outputs(
                 state=state,
                 result=result,
-                now=now,
+                now=frame_timestamp,
                 tracks=tracks,
                 tracking_candidates=tracking_candidates,
                 tracking_agent_observation=tracking_agent_observation,
@@ -2187,7 +2101,22 @@ def run_live_tracking_loop(
                     TRACKING_STABLE_IDENTITY_VISUALIZATION_ENABLED
                 ),
                 display_identity_by_track=display_identity_by_track,
+                drone_labels_by_track=drone_labels_by_track,
             )
+            publish_ms = (time.perf_counter() - publish_started) * 1000.0
+            frame_age_ms = max(
+                0.0,
+                (time.monotonic() - next_frame.captured_monotonic_at) * 1000.0,
+            )
+            with state.lock:
+                state.tracking_loop_metrics.record_frame(
+                    capture_ms=next_frame.capture_duration_ms,
+                    inference_ms=inference_ms,
+                    postprocessing_ms=postprocessing_ms,
+                    publish_ms=publish_ms,
+                    frame_age_ms=frame_age_ms,
+                    skipped_frames=skipped_frames,
+                )
     except Exception as error:
         with state.lock:
             state.camera_status = "frame_error"
@@ -2222,12 +2151,10 @@ def run_live_tracking_loop(
             state.tracking_stable_identity_visualization_enabled = False
             state.latest_tracking_display_identity_by_track = {}
             state.latest_tracking_display_identity_summary = None
-            state.tracking_decision_ipc_enabled = False
-            state.tracking_decision_ipc_transport = None
-            state.latest_tracking_decision_ipc_summary = None
-            state.tracking_decision_investigations = {}
-            state.tracking_decision_consumed_result_keys = set()
-            state.tracking_decision_followup_result_keys = set()
+        capture_stop_event.set()
+        frame_buffer.finish()
+        if capture_thread.is_alive():
+            capture_thread.join(timeout=1.0)
         if evidence_store is not None:
             evidence_store.shutdown()
         try:
@@ -2240,6 +2167,7 @@ def run_live_tracking_loop(
             )
         except OSError:
             pass
+        drone_identification_runtime.shutdown()
         udp_socket.close()
         tracking_runtime.shutdown()
         camera.release()

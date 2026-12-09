@@ -255,19 +255,21 @@ def submit_tracking_runtime_candidates(
 
     submission_reasons = [*event_reasons, "periodic_visual_continuity_check"]
 
-    frame_reference = None
-    try:
-        frame_reference = encode_frame(frame)
-    except Exception:
-        frame_reference = None
+    def encode_frame_reference() -> str | None:
+        try:
+            return encode_frame(frame)
+        except Exception:
+            return None
 
     return runtime.submit_if_needed(
         now=now,
-        frame_reference=frame_reference,
+        frame_reference=None,
         detections=detections,
         event_reasons=submission_reasons,
         follow_up_context=follow_up_context,
         request_timeout_seconds=request_timeout_seconds,
+        frame_reference_factory=encode_frame_reference,
+        bypass_cadence=bool(event_reasons),
     )
 
 
@@ -330,7 +332,7 @@ def commit_live_tracking_frame_state(
     with state.lock:
         state.latest_annotated_frame = annotated_frame
         state.frame_height, state.frame_width = annotated_frame.shape[:2]
-        state.last_live_frame_time = now
+        state.last_live_frame_time = max(state.last_live_frame_time, now)
         state.last_observation_time = now
         state.camera_status = "connected"
         state.detector_status = "running"

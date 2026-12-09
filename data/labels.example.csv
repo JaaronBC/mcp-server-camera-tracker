@@ -1,0 +1,6 @@
+video_id,model_id,split
+flight01,dji_mini_4_pro,train
+flight02,dji_mini_4_pro,test
+flight03,dji_air_3,train
+flight04,dji_air_3,test
+birds01,unknown,test

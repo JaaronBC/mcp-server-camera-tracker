@@ -1,0 +1,3 @@
+model_id,length_mm,width_mm,height_mm,flying_configuration,folded_length_mm,source,source_url
+dji_mini_4_pro,298,373,101,true,,official_manufacturer_specs,https://www.dji.com/mini-4-pro/specs
+parrot_anafi,175,240,65,true,244,official_manufacturer_specs,https://www.parrot.com/en/drones/anafi/technical-specifications
