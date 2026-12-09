@@ -449,3 +449,5 @@ agents/captures/**
 
 yolo11n.pt
 YoloModels/drone-yolo11x.pt
+# Drone identification evaluation crops (labels.csv stays tracked)
+data/drone_crops/
