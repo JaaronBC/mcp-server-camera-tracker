@@ -10,21 +10,8 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD_SCRIPT_PATH = PROJECT_ROOT / "agents" / "dashboard" / "live_tracking_display.py"
 DASHBOARD_MODULE = "agents.dashboard.live_tracking_display"
-DASHBOARD_STDERR_LOG_PATH = PROJECT_ROOT / "captures" / "dashboard_stderr.log"
 
 _dashboard_process: subprocess.Popen[Any] | None = None
-
-
-def _read_dashboard_stderr_tail(max_bytes: int = 4096) -> str | None:
-    try:
-        with DASHBOARD_STDERR_LOG_PATH.open("rb") as log_file:
-            log_file.seek(0, 2)
-            log_size = log_file.tell()
-            log_file.seek(max(0, log_size - max_bytes))
-            log_tail = log_file.read().decode("utf-8", errors="replace").strip()
-    except FileNotFoundError:
-        return None
-    return log_tail or None
 
 
 def _is_running() -> bool:
@@ -53,25 +40,20 @@ def start_dashboard_process(video_path: str | None = None) -> tuple[bool, str]:
             raise FileNotFoundError(f"Video file not found: {video_file}")
         command.extend(["--video-path", str(video_file)])
 
-    DASHBOARD_STDERR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with DASHBOARD_STDERR_LOG_PATH.open("wb") as stderr_log:
-        _dashboard_process = subprocess.Popen(
-            command,
-            cwd=str(PROJECT_ROOT),
-            stdin=subprocess.DEVNULL,
-            stdout=sys.stderr,
-            stderr=stderr_log,
-        )
+    _dashboard_process = subprocess.Popen(
+        command,
+        cwd=str(PROJECT_ROOT),
+        stdin=subprocess.DEVNULL,
+        stdout=sys.stderr,
+    )
 
     time.sleep(0.2)
     return_code = _dashboard_process.poll()
     if return_code is not None:
-        stderr_tail = _read_dashboard_stderr_tail()
         _dashboard_process = None
         raise RuntimeError(
             "Dashboard demo exited during startup. "
             f"Script: {DASHBOARD_SCRIPT_PATH} | return_code={return_code}"
-            + (f" | stderr: {stderr_tail}" if stderr_tail else "")
         )
 
     return (
@@ -116,18 +98,13 @@ def dashboard_process_status() -> dict[str, Any]:
             "pid": None,
             "return_code": None,
             "script_path": str(DASHBOARD_SCRIPT_PATH),
-            "stderr_log_path": str(DASHBOARD_STDERR_LOG_PATH),
-            "stderr_tail": None,
         }
 
-    return_code = _dashboard_process.poll()
     return {
-        "running": return_code is None,
+        "running": _dashboard_process.poll() is None,
         "pid": _dashboard_process.pid,
-        "return_code": return_code,
+        "return_code": _dashboard_process.poll(),
         "script_path": str(DASHBOARD_SCRIPT_PATH),
-        "stderr_log_path": str(DASHBOARD_STDERR_LOG_PATH),
-        "stderr_tail": None if return_code is None else _read_dashboard_stderr_tail(),
     }
 
 

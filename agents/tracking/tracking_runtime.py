@@ -121,21 +121,7 @@ async def run_tracking_cycle(
     if isinstance(payload, dict):
         status = payload.get("status")
         if status == "dashboard_stopped":
-            return_code = payload.get("dashboard_return_code")
-            detail = (
-                f" (process exit code: {return_code})"
-                if isinstance(return_code, int) and not isinstance(return_code, bool)
-                else " (process exit code unavailable)"
-            )
-            message = f"Movement analysis stopped: dashboard not running{detail}."
-            stderr_tail = payload.get("dashboard_stderr_tail")
-            if isinstance(stderr_tail, str) and stderr_tail.strip():
-                message += f"\nDashboard stderr:\n{stderr_tail.strip()}"
-            else:
-                stderr_log_path = payload.get("dashboard_stderr_log_path")
-                if isinstance(stderr_log_path, str) and stderr_log_path:
-                    message += f"\nDashboard stderr log: {stderr_log_path}"
-            _emit_message(message, emit)
+            _emit_message("Movement analysis stopped: dashboard not running.", emit)
             return
         if status == "frame_timeout":
             _emit_message(

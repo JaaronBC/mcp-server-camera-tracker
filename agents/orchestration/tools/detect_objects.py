@@ -40,9 +40,6 @@ def detect_objects(address: list[str | int]) -> str:
                 "status": "frame_timeout" if running else "dashboard_stopped",
                 "error": "udp_frame_timeout" if running else "dashboard_not_running",
                 "dashboard_running": running,
-                "dashboard_return_code": process_status.get("return_code"),
-                "dashboard_stderr_tail": process_status.get("stderr_tail"),
-                "dashboard_stderr_log_path": process_status.get("stderr_log_path"),
             }
             return json.dumps(status_payload)
 
