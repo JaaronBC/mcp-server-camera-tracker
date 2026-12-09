@@ -37,6 +37,14 @@ DRONE_SPECS: dict[str, DroneSpecifications] = {
         "source": "official_manufacturer_specs",
         "source_url": "https://www.dji.com/support/product/mavic-3",
     },
+    "dji_mavic_3_pro": {
+        "length_mm": 289.5,
+        "width_mm": 289.5,
+        "height_mm": 196,
+        "flying_configuration": True,
+        "source": "product_manual_listing",
+        "source_url": "https://www.manuals.co.uk/dji/phantom-4/manual",
+    },
     "dji_phantom_4": {
         "length_mm": 289.5,
         "width_mm": 289.5,

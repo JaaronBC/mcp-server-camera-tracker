@@ -165,7 +165,7 @@ class _LatestFrameBuffer:
 
 
 def resolve_model_path() -> str:
-    return str(PROJECT_ROOT / "YoloModels" / "drone-yolo11x.pt")
+    return str(PROJECT_ROOT / "YoloModels" / "droneModel.pt")
 
 
 def build_tracking_message(timestamp: float, detections: list[dict]) -> dict:
