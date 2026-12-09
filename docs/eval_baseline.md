@@ -55,7 +55,7 @@ python -m scripts.extract_drone_crops video --video clip.mp4 --video-id flight01
 ## Running the evaluation
 
 ```powershell
-python -m scripts.eval_drone_id --split test --strategy first vote --output docs/eval_baseline_run.md
+python -m scripts.eval_drone_id --split test --strategy first vote aggregate --output docs/eval_baseline_run.md
 ```
 
 The report includes:
@@ -71,5 +71,6 @@ Track strategies:
 | --- | --- |
 | `first` | Classify the first crop only. This is what the original runtime did. |
 | `vote` | Majority vote over the per-crop predictions. |
+| `aggregate` | The runtime's multi-crop aggregation: a weighted geometric mean of class probabilities. Each crop is weighted by size and sharpness, small crops are skipped, and it stops early once the top class is stable (`AggregationConfig`). |
 
 Each track is one `<split>/<video_id>/<model_id>` directory.

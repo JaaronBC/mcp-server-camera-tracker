@@ -10,6 +10,7 @@ import numpy as np
 import torch
 
 from agents.drone_identification import (
+    AggregationConfig,
     AsyncDroneIdentificationRuntime,
     DroneIdentifier,
     _DRONE_CANDIDATES,
@@ -21,6 +22,9 @@ from agents.drone_specifications import (
     SPEC_EXEMPT_MODEL_IDS,
     get_drone_specs,
 )
+
+# The runtime skips crops under 64 px by default; these tests use tiny frames.
+_SMALL_CROPS = AggregationConfig(min_crop_px=1)
 
 
 class _FakeIdentifier:
@@ -172,6 +176,7 @@ class TestAsyncDroneIdentificationRuntime(unittest.TestCase):
         runtime = AsyncDroneIdentificationRuntime(
             identifier_factory=lambda: identifier,
             max_pending_tasks=2,
+            config=_SMALL_CROPS,
         )
         frame = np.arange(10 * 12 * 3, dtype=np.uint8).reshape((10, 12, 3))
         detection = SimpleNamespace(
@@ -224,6 +229,7 @@ class TestAsyncDroneIdentificationRuntime(unittest.TestCase):
         runtime = AsyncDroneIdentificationRuntime(
             identifier_factory=lambda: identifier,
             max_pending_tasks=1,
+            config=_SMALL_CROPS,
         )
         frame = np.zeros((10, 12, 3), dtype=np.uint8)
         detections = [
