@@ -4,6 +4,7 @@ import time
 from threading import Event
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -15,7 +16,11 @@ from agents.drone_identification import (
     _crop_detection,
     _format_drone_label,
 )
-from agents.drone_specifications import DRONE_SPECS, get_drone_specs
+from agents.drone_specifications import (
+    DRONE_SPECS,
+    SPEC_EXEMPT_MODEL_IDS,
+    get_drone_specs,
+)
 
 
 class _FakeIdentifier:
@@ -119,8 +124,22 @@ class TestDroneSpecificationLookup(unittest.TestCase):
             for candidate in _DRONE_CANDIDATES
             if candidate.model_id is not None
         }
-        self.assertEqual(model_ids, set(DRONE_SPECS))
+        self.assertEqual(model_ids - set(SPEC_EXEMPT_MODEL_IDS), set(DRONE_SPECS))
         self.assertTrue(all(specs["length_mm"] > 0 for specs in DRONE_SPECS.values()))
+
+    def test_spec_exemptions_are_real_candidates_without_specs(self) -> None:
+        model_ids = {candidate.model_id for candidate in _DRONE_CANDIDATES}
+        for model_id in SPEC_EXEMPT_MODEL_IDS:
+            self.assertIn(model_id, model_ids)
+            self.assertNotIn(model_id, DRONE_SPECS)
+
+    def test_spec_entries_are_internally_consistent(self) -> None:
+        for model_id, specs in DRONE_SPECS.items():
+            with self.subTest(model_id=model_id):
+                self.assertTrue(specs["source_url"].startswith("https://"))
+                if "folded_length_mm" in specs:
+                    self.assertTrue(specs["flying_configuration"])
+                    self.assertGreater(specs["folded_length_mm"], 0)
 
     def test_drone_label_includes_length_and_marks_folded_dimensions(self) -> None:
         self.assertEqual(
@@ -129,7 +148,21 @@ class TestDroneSpecificationLookup(unittest.TestCase):
         )
         self.assertEqual(
             _format_drone_label("Parrot Anafi", "parrot_anafi", "model_family"),
-            "Parrot Anafi (L 244 mm folded; base-model dimensions)",
+            "Parrot Anafi (L 175 mm; base-model dimensions)",
+        )
+        folded_specs = {**DRONE_SPECS["parrot_anafi"], "flying_configuration": False}
+        with patch.dict(DRONE_SPECS, {"parrot_anafi": folded_specs}):
+            self.assertEqual(
+                _format_drone_label("Parrot Anafi", "parrot_anafi", "exact_model"),
+                "Parrot Anafi (L 175 mm folded)",
+            )
+
+    def test_exempt_candidate_label_has_no_dimensions(self) -> None:
+        self.assertEqual(
+            _format_drone_label(
+                "DJI Phantom 3 professional", "dji_phantom_3_pro", "model_family"
+            ),
+            "DJI Phantom 3 professional",
         )
 
 
