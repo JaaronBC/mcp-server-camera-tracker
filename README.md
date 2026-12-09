@@ -116,26 +116,6 @@ OPENAI_BASE_URL=https://128.171.10.83:9443/v1
 
 If `OPENAI_BASE_URL` is unset, it defaults to `https://128.171.10.83:9443/v1`.
 
-### Connecting Claude Desktop (optional)
-
-In Claude Desktop, open **File → Settings → Developer → Edit Config** and add the server to
-`claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "mcp-server-camera-tracker": {
-      "command": "uv",
-      "args": ["--directory", "C:\\path\\to\\mcp-server-camera-tracker", "run", "server.py"]
-    }
-  }
-}
-```
-
-Restart Claude Desktop. The tools listed under [MCP tools](#mcp-tools) will then be available.
-
----
-
 ## Running
 
 ### Dashboard only
