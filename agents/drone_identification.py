@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import OrderedDict
+import os
+import time
+from collections import OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from math import ceil, floor, isfinite
@@ -14,26 +16,144 @@ import cv2
 import numpy as np
 import open_clip
 import torch
-from PIL import Image, ImageOps
+from dotenv import load_dotenv
+from PIL import Image, ImageFilter, ImageOps
 
 from agents.drone_specifications import get_drone_specs
 
 LOGGER = logging.getLogger(__name__)
 _CROP_PADDING_FRACTION = 0.15
 
-_CLIP_MODEL_NAME = "ViT-B-32"
-_CLIP_PRETRAINED = "laion2b_s34b_b79k"
+# OpenCLIP backbones, selectable with DRONE_ID_BACKBONE (or the `backbone`
+# argument). Leave-one-out on the reference images (probe + text, 2026-12-08):
+#   fast      ViT-B-32  sharp 65 % / blurred 48 %   ~1x compute, 0.6 GB
+#   balanced  ViT-B-16  sharp 71 % / blurred 59 %   ~4x compute, 0.6 GB
+#   accurate  ViT-L-14  sharp 82 % / blurred 67 %  ~18x compute, 1.7 GB
+CLIP_BACKBONES: dict[str, tuple[str, str]] = {
+    "fast": ("ViT-B-32", "laion2b_s34b_b79k"),
+    "balanced": ("ViT-B-16", "datacomp_xl_s13b_b90k"),
+    "accurate": ("ViT-L-14", "datacomp_xl_s13b_b90k"),
+}
+BACKBONE_ENV_VAR = "DRONE_ID_BACKBONE"
+# "auto" picks "accurate" on a CUDA GPU with at least this much memory, else "balanced".
+_AUTO_ACCURATE_MIN_GPU_BYTES = 6 * 1024**3
 _CLIP_INPUT_PX = 224
 _PAD_COLOR = (114, 114, 114)
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_PROMPTS_PATH = _DATA_DIR / "prompts" / "drone_prompts.json"
 DEFAULT_REFERENCE_DIR = _DATA_DIR / "reference" / "images"
-DEFAULT_PROTOTYPE_CACHE = _DATA_DIR / "reference" / "cache" / "prototypes.pt"
+DEFAULT_CLASSIFIER_CACHE_DIR = _DATA_DIR / "reference" / "cache"
 _REFERENCE_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp"}
 _REFERENCE_BATCH_SIZE = 16
-# Weight of the reference-image prototypes in the class logits (0 = text only).
+# Bump when the classifier recipe changes, so cached classifiers are rebuilt.
+_CLASSIFIER_VERSION = "probe-1"
+# CLIP features are unit length; scaling them lets the probe reach confident logits.
+_PROBE_INPUT_SCALE = 10.0
+_PROBE_EPOCHS = 300
+# Weight of the reference-image classifier in the probability mix (0 = text only).
 DEFAULT_IMAGE_WEIGHT = 0.5
+
+# General drone type, estimated for every track so that drones that aren't one
+# of the known models still get a description.
+AIRFRAME_TYPES = ("multirotor", "fixed_wing", "single_rotor", "hybrid_vtol")
+AIRFRAME_DISPLAY_NAMES = {
+    "multirotor": "multi-rotor",
+    "fixed_wing": "fixed-wing",
+    "single_rotor": "single-rotor",
+    "hybrid_vtol": "hybrid VTOL",
+}
+# Optional reference images per type, in <dir>/<airframe type>/ (same rules as models).
+DEFAULT_AIRFRAME_REFERENCE_DIR = _DATA_DIR / "reference" / "airframes"
+_AIRFRAME_PROMPTS: dict[str, tuple[str, ...]] = {
+    "multirotor": (
+        "a photo of a quadcopter drone with four propellers",
+        "a photo of a multirotor drone flying in the sky",
+        "a photo of a hexacopter drone with six rotors on arms",
+        "a photo of a camera drone with propellers on four arms",
+    ),
+    "fixed_wing": (
+        "a photo of a fixed-wing drone shaped like a small airplane",
+        "a photo of an unmanned airplane with wings and a tail flying in the sky",
+        "a photo of a fixed-wing UAV with a single propeller",
+        "a photo of a flying wing drone",
+        "a photo of a military reconnaissance drone with long thin wings",
+    ),
+    "single_rotor": (
+        "a photo of an unmanned helicopter with one main rotor and a tail rotor",
+        "a photo of a remote controlled helicopter drone",
+        "a photo of a single rotor helicopter UAV with a long tail boom",
+    ),
+    # Name the lift rotors, not just wings (that describes fixed-wing), and
+    # don't say "quadcopter rotors" (that pulls ordinary quadcopters in).
+    "hybrid_vtol": (
+        "a photo of a VTOL drone with fixed wings and vertical lift rotors",
+        "a photo of a fixed-wing drone with extra vertical lift propellers",
+        "a photo of a winged VTOL drone with lift propellers on booms under the wing",
+        "a photo of a tiltrotor drone",
+    ),
+}
+
+# Rough size class by largest flying dimension (span):
+#   small   up to 0.5 m  consumer / hobby drones (DJI Mini, Mavic, FPV)
+#   medium  0.5-2 m      professional and hand-launched (Matrice 600, Raven, Wingcopter)
+#   large   over 2 m     aircraft-scale (Reaper, ScanEagle, Camcopter, Agras T50)
+# A single camera can't measure size without knowing the distance, so for
+# unknown models this is an appearance-based estimate only.
+SIZE_CLASSES = ("small", "medium", "large")
+_SIZE_CLASS_MAX_SPAN_MM = (("small", 500.0), ("medium", 2000.0))
+# Don't describe camera gimbals as "medium": small consumer drones have them too.
+_SIZE_PROMPTS: dict[str, tuple[str, ...]] = {
+    "small": (
+        "a photo of a small consumer camera drone",
+        "a photo of a small foldable consumer drone with four propeller arms",
+        "a photo of a small hobby quadcopter",
+        "a photo of a small racing FPV drone",
+    ),
+    "medium": (
+        "a photo of a medium-sized hexacopter",
+        "a photo of a heavy enterprise drone with large propellers and tall landing gear",
+        "a photo of a hand-launched military drone",
+        "a photo of a medium-sized fixed-wing survey drone",
+    ),
+    "large": (
+        "a photo of a large military UAV",
+        "a photo of a large unmanned helicopter",
+        "a photo of a large agricultural spraying drone",
+        "a photo of a large drone the size of a small aircraft",
+    ),
+}
+# Typical size mix per airframe type (small, medium, large), used as a prior:
+# multi-rotors are mostly small consumer drones, winged and helicopter UAVs larger.
+_SIZE_PRIOR_BY_AIRFRAME: dict[str, tuple[float, float, float]] = {
+    "multirotor": (0.6, 0.3, 0.1),
+    "fixed_wing": (0.15, 0.45, 0.4),
+    "single_rotor": (0.05, 0.35, 0.6),
+    "hybrid_vtol": (0.1, 0.6, 0.3),
+}
+# Track positions kept per track for the hover check.
+_MOTION_HISTORY_LENGTH = 256
+
+
+def resolve_backbone(name: str | None = None) -> str:
+    """Backbone preset to use: `name`, else $DRONE_ID_BACKBONE (also read from
+    .env), else "auto"."""
+    if name is None and BACKBONE_ENV_VAR not in os.environ:
+        load_dotenv(override=False)
+    choice = (name or os.getenv(BACKBONE_ENV_VAR) or "auto").strip().lower()
+    if choice == "auto":
+        if (
+            torch.cuda.is_available()
+            and torch.cuda.get_device_properties(0).total_memory >= _AUTO_ACCURATE_MIN_GPU_BYTES
+        ):
+            return "accurate"
+        return "balanced"
+    if choice not in CLIP_BACKBONES:
+        raise ValueError(
+            f"Unknown drone identification backbone {choice!r}; "
+            f"use auto or one of {', '.join(CLIP_BACKBONES)}"
+        )
+    return choice
 
 IdentificationLevel = Literal["exact_model", "model_family", "unknown"]
 
@@ -45,8 +165,24 @@ class DroneClassificationResult(TypedDict):
     confidence: float
 
 
+AttributeSource = Literal["model", "specs", "appearance"]
+
+
 class DroneIdentificationResult(DroneClassificationResult):
     track_id: str
+    # General type (see AIRFRAME_TYPES), or None while undecided. Taken from
+    # the identified model when there is one ("model"), else estimated from
+    # the crops and the hover check ("appearance").
+    airframe: str | None
+    airframe_confidence: float
+    airframe_source: AttributeSource | None
+    # "small" / "medium" / "large", or None while undecided. From the model's
+    # measurements when known ("specs"), else a rough appearance estimate.
+    size_class: str | None
+    size_confidence: float
+    size_source: AttributeSource | None
+    # True once the track has stayed in place (so it can't be fixed-wing).
+    hovering_observed: bool
 
 
 @dataclass(frozen=True)
@@ -56,6 +192,7 @@ class _DroneCandidate:
     model_id: str | None
     identification_level: IdentificationLevel
     prompt: str
+    airframe: str = "multirotor"
 
 
 _DRONE_CANDIDATES = (
@@ -123,7 +260,31 @@ _DISPLAY_NAME_BY_MODEL_ID = {
     for candidate in _DRONE_CANDIDATES
     if candidate.model_id is not None
 }
-_UNKNOWN_DRONE_LABEL = "Unknown quadcopter"
+_UNKNOWN_DRONE_LABEL = "Unknown drone"
+
+
+def size_class_from_specs(model_id: str | None) -> str | None:
+    """Size class from a model's published flying dimensions, or None without specs."""
+    specs = get_drone_specs(model_id) if model_id is not None else None
+    if specs is None:
+        return None
+    span = max(specs["length_mm"], specs["width_mm"])
+    for size_class, max_span_mm in _SIZE_CLASS_MAX_SPAN_MM:
+        if span <= max_span_mm:
+            return size_class
+    return "large"
+
+
+def _format_unknown_drone_label(airframe: str | None, size_class: str | None) -> str:
+    """e.g. "Unknown fixed-wing drone (large, est.)"; parts that are undecided are left out."""
+    label = (
+        f"Unknown {AIRFRAME_DISPLAY_NAMES.get(airframe, airframe)} drone"
+        if airframe is not None
+        else _UNKNOWN_DRONE_LABEL
+    )
+    if size_class is not None:
+        label += f" ({size_class}, est.)"
+    return label
 
 
 def _format_drone_label(
@@ -145,7 +306,10 @@ def _format_drone_label(
 
 class DroneIdentificationModel(Protocol):
     """A crop classifier. It may also provide `class_scores(crop)`, returning
-    probabilities over `_DRONE_CANDIDATES`; the runtime prefers it when present."""
+    probabilities over `_DRONE_CANDIDATES`, or `crop_scores(crop)`, returning
+    {"model": ..., "airframe": ..., "size": ...} probabilities (over
+    candidates, AIRFRAME_TYPES and SIZE_CLASSES); the runtime prefers
+    crop_scores, then class_scores, then identify."""
 
     def identify(self, image_crop: Any) -> DroneClassificationResult: ...
 
@@ -182,14 +346,37 @@ def _load_class_prompts(
     return prompts
 
 
+def _load_attribute_prompts(
+    builtin: dict[str, Sequence[str]],
+    prompts_path: Path | None,
+    key: str,
+) -> list[list[str]]:
+    """Built-in prompts per class, plus any listed under `key` in drone_prompts.json
+    (e.g. "airframes": {"fixed_wing": ["a photo of ..."]})."""
+    extra: Any = {}
+    if prompts_path is not None and prompts_path.is_file():
+        try:
+            extra = json.loads(prompts_path.read_text(encoding="utf-8")).get(key, {})
+        except (OSError, ValueError, AttributeError):
+            extra = {}
+    if not isinstance(extra, dict):
+        extra = {}
+    prompts: list[list[str]] = []
+    for class_id, class_prompts in builtin.items():
+        added = extra.get(class_id, [])
+        added = [p for p in added if isinstance(p, str)] if isinstance(added, list) else []
+        prompts.append(list(dict.fromkeys([*class_prompts, *added])))
+    return prompts
+
+
 def _reference_image_paths(
-    candidates: Sequence[_DroneCandidate],
+    class_ids: Sequence[str | None],
     reference_dir: Path | None,
 ) -> list[list[Path]]:
-    """Image files in `<reference_dir>/<model_id>/`, per candidate."""
+    """Image files in `<reference_dir>/<class id>/`, per class (e.g. model_id)."""
     paths: list[list[Path]] = []
-    for candidate in candidates:
-        folder = reference_dir / candidate.model_id if reference_dir and candidate.model_id else None
+    for class_id in class_ids:
+        folder = reference_dir / class_id if reference_dir and class_id else None
         if folder is None or not folder.is_dir():
             paths.append([])
             continue
@@ -220,8 +407,36 @@ def _load_reference_image(path: Path) -> Image.Image | None:
     return image.convert("RGB")
 
 
-def _reference_cache_key(paths: Sequence[Sequence[Path]]) -> list[str]:
-    key = [_CLIP_MODEL_NAME, _CLIP_PRETRAINED]
+def _blur_augmentations(image: Image.Image) -> list[Image.Image]:
+    """Blurred, low-resolution and mirrored copies of a reference image.
+
+    Live crops are often small, out of focus or motion-blurred. Training the
+    reference-image classifier on these copies teaches it which features
+    survive blur (this raised blurred-query accuracy; averaging the copies
+    into prototypes did not).
+    """
+    padded = ImageOps.pad(image, (_CLIP_INPUT_PX, _CLIP_INPUT_PX), color=_PAD_COLOR)
+    variants = [padded.filter(ImageFilter.GaussianBlur(radius)) for radius in (1.5, 3.0)]
+    for side in (32, 56):
+        variants.append(
+            padded.resize((side, side), Image.Resampling.BILINEAR).resize(
+                (_CLIP_INPUT_PX, _CLIP_INPUT_PX), Image.Resampling.BICUBIC
+            )
+        )
+    pixels = np.asarray(padded)
+    for kernel_px in (9, 15):
+        kernel = np.zeros((kernel_px, kernel_px), dtype=np.float32)
+        kernel[kernel_px // 2, :] = 1.0 / kernel_px
+        variants.append(Image.fromarray(cv2.filter2D(pixels, -1, kernel)))
+    vertical = np.zeros((9, 9), dtype=np.float32)
+    vertical[:, 4] = 1.0 / 9
+    variants.append(Image.fromarray(cv2.filter2D(pixels, -1, vertical)))
+    variants.append(ImageOps.mirror(padded))
+    return variants
+
+
+def _reference_cache_key(backbone: str, paths: Sequence[Sequence[Path]]) -> list[str]:
+    key = [backbone, *CLIP_BACKBONES[backbone], _CLASSIFIER_VERSION]
     for class_paths in paths:
         for path in class_paths:
             stat = path.stat()
@@ -235,44 +450,73 @@ class DroneIdentifier:
         self,
         config: AggregationConfig | None = None,
         *,
+        backbone: str | None = None,
         prompts_path: Path | None = DEFAULT_PROMPTS_PATH,
         reference_dir: Path | None = DEFAULT_REFERENCE_DIR,
-        prototype_cache: Path | None = DEFAULT_PROTOTYPE_CACHE,
+        classifier_cache_dir: Path | None = DEFAULT_CLASSIFIER_CACHE_DIR,
         image_weight: float = DEFAULT_IMAGE_WEIGHT,
+        airframe_reference_dir: Path | None = DEFAULT_AIRFRAME_REFERENCE_DIR,
     ) -> None:
-        """Load OpenCLIP and build one text embedding (and, when reference
-        images exist for every candidate, one image prototype) per class.
+        """Load an OpenCLIP backbone, build one text embedding per class and,
+        when every candidate has reference images, train a small classifier
+        on them (with blur augmentation).
 
-        Pass `prompts_path=None` / `reference_dir=None` / `image_weight=0` to
-        fall back to the original single-prompt zero-shot behaviour.
+        Airframe types and size classes get their own text embeddings from the
+        same backbone, so scoring them costs no extra image encoding. Airframe
+        types also get a reference classifier when every type has images in
+        `airframe_reference_dir`.
+
+        `backbone` is "fast", "balanced", "accurate" or "auto"; by default it
+        comes from $DRONE_ID_BACKBONE (see `CLIP_BACKBONES`). Pass
+        `reference_dir=None` or `image_weight=0` for text prompts only.
         """
         if not 0.0 <= image_weight <= 1.0:
             raise ValueError("image_weight must be between 0 and 1")
         # Supplies the abstention thresholds that identify() applies to one crop.
         self.config = config or AggregationConfig()
+        self.backbone = resolve_backbone(backbone)
+        model_name, pretrained = CLIP_BACKBONES[self.backbone]
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.model, _, self.preprocess = open_clip.create_model_and_transforms(
-            _CLIP_MODEL_NAME,
-            pretrained=_CLIP_PRETRAINED,
+        LOGGER.info(
+            "Drone identification backbone: %s (%s, %s) on %s", self.backbone, model_name, pretrained, self.device
         )
+        self.model, _, self.preprocess = open_clip.create_model_and_transforms(model_name, pretrained=pretrained)
         self.model = self.model.to(self.device)
         self.model.eval()
         self.drone_candidates = _DRONE_CANDIDATES
 
         self.text_features = self._build_text_features(
-            _load_class_prompts(self.drone_candidates, prompts_path)
+            model_name, _load_class_prompts(self.drone_candidates, prompts_path)
+        )
+        self.airframe_text_features = self._build_text_features(
+            model_name, _load_attribute_prompts(_AIRFRAME_PROMPTS, prompts_path, "airframes")
+        )
+        self.size_text_features = self._build_text_features(
+            model_name, _load_attribute_prompts(_SIZE_PROMPTS, prompts_path, "sizes")
         )
         self.image_weight = image_weight
-        self.image_prototypes: torch.Tensor | None = None
+        # (weight, bias) of the reference-image classifiers, or None for text only.
+        self.probe: tuple[torch.Tensor, torch.Tensor] | None = None
+        self.airframe_probe: tuple[torch.Tensor, torch.Tensor] | None = None
+
+        def cache_path(name: str) -> Path | None:
+            return classifier_cache_dir / f"{name}_{self.backbone}.pt" if classifier_cache_dir is not None else None
+
         if image_weight > 0 and reference_dir is not None:
-            self.image_prototypes = self._build_image_prototypes(
-                _reference_image_paths(self.drone_candidates, reference_dir),
-                prototype_cache,
+            model_ids = [candidate.model_id for candidate in self.drone_candidates]
+            self.probe = self._build_reference_classifier(
+                _reference_image_paths(model_ids, reference_dir), cache_path("probe"), model_ids
+            )
+        if image_weight > 0 and airframe_reference_dir is not None:
+            self.airframe_probe = self._build_reference_classifier(
+                _reference_image_paths(AIRFRAME_TYPES, airframe_reference_dir),
+                cache_path("probe_airframe"),
+                AIRFRAME_TYPES,
             )
 
-    def _build_text_features(self, prompts: Sequence[Sequence[str]]) -> torch.Tensor:
+    def _build_text_features(self, model_name: str, prompts: Sequence[Sequence[str]]) -> torch.Tensor:
         """Average the normalised embeddings of each class's prompts (prompt ensembling)."""
-        tokenizer = open_clip.get_tokenizer(_CLIP_MODEL_NAME)
+        tokenizer = open_clip.get_tokenizer(model_name)
         class_features = []
         with torch.inference_mode():
             for class_prompts in prompts:
@@ -291,24 +535,31 @@ class DroneIdentifier:
             ]
         ).to(self.device)
         with torch.inference_mode():
-            features = self.model.encode_image(batch)
+            features = self.model.encode_image(batch).float()
         return features / features.norm(dim=-1, keepdim=True)
 
-    def _build_image_prototypes(
+    def _encode_many(self, images: Sequence[Image.Image]) -> torch.Tensor:
+        return torch.cat(
+            [
+                self._encode_images(images[start : start + _REFERENCE_BATCH_SIZE])
+                for start in range(0, len(images), _REFERENCE_BATCH_SIZE)
+            ]
+        )
+
+    def _build_reference_classifier(
         self,
         paths: Sequence[Sequence[Path]],
         cache_path: Path | None,
-    ) -> torch.Tensor | None:
-        """Mean reference-image embedding per class, or None if any class has no images.
+        class_ids: Sequence[str | None],
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """Logistic-regression (weight, bias) over CLIP image features, trained on
+        the reference images plus blurred copies; None if any class has no images.
 
-        Prototypes for only some classes would bias scores toward those
-        classes, so they are all-or-nothing.
+        A classifier that only knows some classes would bias scores toward
+        them, so it is all-or-nothing. The result is cached per backbone and
+        rebuilt when reference images change.
         """
-        missing = [
-            candidate.model_id
-            for candidate, class_paths in zip(self.drone_candidates, paths)
-            if not class_paths
-        ]
+        missing = [class_id for class_id, class_paths in zip(class_ids, paths) if not class_paths]
         if missing:
             if any(paths):
                 LOGGER.warning(
@@ -316,44 +567,59 @@ class DroneIdentifier:
                 )
             return None
 
-        key = _reference_cache_key(paths)
+        key = _reference_cache_key(self.backbone, paths)
         if cache_path is not None and cache_path.is_file():
             try:
                 cached = torch.load(cache_path, map_location=self.device, weights_only=True)
                 if cached.get("key") == key:
-                    return cached["prototypes"].to(self.device)
+                    return cached["weight"].to(self.device), cached["bias"].to(self.device)
             except Exception:
-                LOGGER.warning("Ignoring unreadable prototype cache %s", cache_path)
+                LOGGER.warning("Ignoring unreadable reference classifier cache %s", cache_path)
 
-        prototypes = []
+        started = time.perf_counter()
+        features: list[torch.Tensor] = []
+        labels: list[int] = []
         counts = []
-        for candidate, class_paths in zip(self.drone_candidates, paths):
-            features = []
+        for class_index, (class_id, class_paths) in enumerate(zip(class_ids, paths)):
             images = [image for image in map(_load_reference_image, class_paths) if image is not None]
             if not images:
-                LOGGER.warning("No readable reference images for %s; using text prompts only", candidate.model_id)
+                LOGGER.warning("No readable reference images for %s; using text prompts only", class_id)
                 return None
-            for start in range(0, len(images), _REFERENCE_BATCH_SIZE):
-                features.append(self._encode_images(images[start : start + _REFERENCE_BATCH_SIZE]))
-            mean = torch.cat(features).mean(dim=0)
-            prototypes.append(mean / mean.norm())
+            training_images = images + [variant for image in images for variant in _blur_augmentations(image)]
+            features.append(self._encode_many(training_images))
+            labels += [class_index] * len(training_images)
             counts.append(len(images))
-        result = torch.stack(prototypes)
+
+        # clone(): features made under inference_mode can't be used for training.
+        inputs = torch.cat(features).clone() * _PROBE_INPUT_SCALE
+        targets = torch.tensor(labels, device=self.device)
+        layer = torch.nn.Linear(inputs.shape[1], len(class_ids)).to(self.device)
+        torch.nn.init.zeros_(layer.weight)
+        torch.nn.init.zeros_(layer.bias)
+        optimizer = torch.optim.AdamW(layer.parameters(), lr=1e-2, weight_decay=1e-3)
+        with torch.enable_grad():
+            for _ in range(_PROBE_EPOCHS):
+                optimizer.zero_grad()
+                torch.nn.functional.cross_entropy(layer(inputs), targets).backward()
+                optimizer.step()
+        weight, bias = layer.weight.detach(), layer.bias.detach()
         LOGGER.info(
-            "Built drone image prototypes from %s reference images",
-            dict(zip((c.model_id for c in self.drone_candidates), counts)),
+            "Trained drone reference classifier (%s) on %s reference images in %.1f s",
+            self.backbone,
+            dict(zip(class_ids, counts)),
+            time.perf_counter() - started,
         )
 
         if cache_path is not None:
             try:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
-                torch.save({"key": key, "prototypes": result.cpu()}, cache_path)
+                torch.save({"key": key, "weight": weight.cpu(), "bias": bias.cpu()}, cache_path)
             except OSError:
-                LOGGER.warning("Could not write prototype cache %s", cache_path)
-        return result
+                LOGGER.warning("Could not write reference classifier cache %s", cache_path)
+        return weight, bias
 
-    def class_scores(self, image_crop: Any) -> np.ndarray:
-        """Probabilities over `drone_candidates`, in candidate order."""
+    def _encode_crop(self, image_crop: Any) -> torch.Tensor:
+        """Normalised CLIP embedding of one BGR crop, padded like the reference images."""
         if image_crop is None or getattr(image_crop, "ndim", 0) != 3:
             raise ValueError("Drone identification requires a color image crop.")
         if image_crop.shape[0] == 0 or image_crop.shape[1] == 0 or image_crop.shape[2] < 3:
@@ -362,18 +628,40 @@ class DroneIdentifier:
         image = Image.fromarray(image_crop[:, :, :3][:, :, ::-1].copy())
         image = ImageOps.pad(image, (_CLIP_INPUT_PX, _CLIP_INPUT_PX), color=_PAD_COLOR)
         image_tensor = self.preprocess(image).unsqueeze(0).to(self.device)
-
         with torch.inference_mode():
-            image_features = self.model.encode_image(image_tensor)
-            image_features /= image_features.norm(dim=-1, keepdim=True)
-            similarity = image_features @ self.text_features.T
-            prototypes = getattr(self, "image_prototypes", None)
-            if prototypes is not None:
-                weight = self.image_weight
-                similarity = (1 - weight) * similarity + weight * (image_features @ prototypes.T)
-            logits = self.model.logit_scale.exp() * similarity
+            image_features = self.model.encode_image(image_tensor).float()
+            return image_features / image_features.norm(dim=-1, keepdim=True)
+
+    def _scores(
+        self,
+        image_features: torch.Tensor,
+        text_features: torch.Tensor,
+        probe: tuple[torch.Tensor, torch.Tensor] | None,
+    ) -> np.ndarray:
+        """Text-prompt probabilities, averaged with the reference classifier's when there is one."""
+        with torch.inference_mode():
+            logits = self.model.logit_scale.exp() * image_features @ text_features.T
             scores = logits.softmax(dim=-1)[0]
+            if probe is not None:
+                weight, bias = probe
+                probe_scores = ((image_features * _PROBE_INPUT_SCALE) @ weight.T + bias).softmax(dim=-1)[0]
+                scores = (1 - self.image_weight) * scores + self.image_weight * probe_scores
         return scores.detach().float().cpu().numpy().astype(np.float64)
+
+    def class_scores(self, image_crop: Any) -> np.ndarray:
+        """Probabilities over `drone_candidates`, in candidate order."""
+        return self._scores(self._encode_crop(image_crop), self.text_features, getattr(self, "probe", None))
+
+    def crop_scores(self, image_crop: Any) -> dict[str, np.ndarray]:
+        """Model, airframe-type and size-class probabilities from one image encoding."""
+        image_features = self._encode_crop(image_crop)
+        return {
+            "model": self._scores(image_features, self.text_features, getattr(self, "probe", None)),
+            "airframe": self._scores(
+                image_features, self.airframe_text_features, getattr(self, "airframe_probe", None)
+            ),
+            "size": self._scores(image_features, self.size_text_features, None),
+        }
 
     def identify(self, image_crop: Any) -> DroneClassificationResult:
         scores = self.class_scores(image_crop)
@@ -435,10 +723,63 @@ class AggregationConfig:
     # haven't been tuned on labelled data yet; see docs/eval_baseline.md.
     min_confidence: float = 0.5
     min_margin: float = 0.2
+    # Each crop's probabilities are mixed with this much of a uniform
+    # distribution before aggregating, so one bad (e.g. blurry) crop that gives
+    # the right model ~0 probability can't veto the evidence of the others.
+    probability_floor: float = 0.05
+    # A model that was confidently identified recently (on any track) is
+    # accepted with these looser thresholds, so a drone that gets a new track
+    # id after a brief loss is recognised again quickly.
+    known_model_min_confidence: float = 0.35
+    known_model_min_margin: float = 0.1
+    known_model_memory_seconds: float = 120.0
+    # Once a track has been identified, it keeps that model instead of falling
+    # back to unknown on weaker evidence. It is released only if another model
+    # wins outright or the committed model's probability drops below this.
+    commitment_release_confidence: float = 0.2
+    # Thresholds for reporting an airframe type or size class (fewer, more
+    # distinct classes than models, so a smaller margin is enough).
+    attribute_min_confidence: float = 0.5
+    attribute_min_margin: float = 0.15
+    # Hover check: a track hovers if, over a full window of this many seconds,
+    # its box centre moves less than hover_max_body_lengths box sizes and its
+    # size changes by less than hover_max_scale_change. Measuring in box sizes
+    # makes it independent of distance. Fixed-wing aircraft can't hover, so a
+    # hovering track's fixed-wing probability is multiplied by
+    # hover_fixed_wing_factor. Assumes a fixed (not panning) camera.
+    hover_window_seconds: float = 2.0
+    hover_max_body_lengths: float = 0.5
+    hover_max_scale_change: float = 0.25
+    hover_min_observations: int = 5
+    hover_fixed_wing_factor: float = 0.1
+    # The model classifier has no "none of these" class, so e.g. a fixed-wing
+    # UAV can still score highest as some known quadcopter. A model is only
+    # accepted while the track's airframe scores give the model's own type
+    # (multi-rotor for all current candidates) at least this probability.
+    airframe_veto_probability: float = 0.25
 
     def __post_init__(self) -> None:
-        if not 0.0 <= self.min_confidence <= 1.0 or not 0.0 <= self.min_margin <= 1.0:
-            raise ValueError("min_confidence and min_margin must be between 0 and 1")
+        for name in (
+            "min_confidence",
+            "min_margin",
+            "known_model_min_confidence",
+            "known_model_min_margin",
+            "commitment_release_confidence",
+            "attribute_min_confidence",
+            "attribute_min_margin",
+            "hover_fixed_wing_factor",
+            "airframe_veto_probability",
+        ):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ValueError(f"{name} must be between 0 and 1")
+        if not 0.0 <= self.probability_floor < 1.0:
+            raise ValueError("probability_floor must be in [0, 1)")
+        if self.known_model_memory_seconds < 0:
+            raise ValueError("known_model_memory_seconds must not be negative")
+        if self.hover_window_seconds <= 0 or self.hover_max_body_lengths < 0 or self.hover_max_scale_change < 0:
+            raise ValueError("invalid hover check parameters")
+        if self.hover_min_observations < 2:
+            raise ValueError("hover_min_observations must be at least 2")
         for name in (
             "sample_interval_frames",
             "max_samples_per_track",
@@ -469,9 +810,12 @@ class ScoreAggregator:
     abstention thresholds meaningful at any sample count.
     """
 
-    def __init__(self, num_classes: int) -> None:
+    def __init__(self, num_classes: int, probability_floor: float = 0.0) -> None:
         if num_classes < 1:
             raise ValueError("num_classes must be at least 1")
+        if not 0.0 <= probability_floor < 1.0:
+            raise ValueError("probability_floor must be in [0, 1)")
+        self._probability_floor = probability_floor
         self._log_sum = np.zeros(num_classes, dtype=np.float64)
         self._weight_sum = 0.0
         self.samples = 0
@@ -487,7 +831,10 @@ class ScoreAggregator:
         if not isfinite(weight) or weight <= 0:
             raise ValueError("sample weight must be positive and finite")
 
-        scores = np.clip(scores / scores.sum(), _MIN_PROBABILITY, 1.0)
+        scores = scores / scores.sum()
+        if self._probability_floor > 0:
+            scores = (1.0 - self._probability_floor) * scores + self._probability_floor / scores.size
+        scores = np.clip(scores, _MIN_PROBABILITY, 1.0)
         self._log_sum += weight * np.log(scores)
         self._weight_sum += weight
         self.samples += 1
@@ -508,29 +855,176 @@ class ScoreAggregator:
         return int(self.distribution().argmax())
 
 
-def decide(distribution: Any, config: AggregationConfig) -> int | None:
-    """Index of the class to report, or None to abstain."""
+def decide(
+    distribution: Any,
+    config: AggregationConfig,
+    known_indices: Iterable[int] = (),
+) -> int | None:
+    """Index of the class to report, or None to abstain.
+
+    Classes in `known_indices` (recently identified models) need only the
+    looser `known_model_*` thresholds.
+    """
     scores = np.asarray(distribution, dtype=np.float64)
+    top_index = int(scores.argmax())
+    if top_index in set(known_indices):
+        min_confidence = min(config.min_confidence, config.known_model_min_confidence)
+        min_margin = min(config.min_margin, config.known_model_min_margin)
+    else:
+        min_confidence, min_margin = config.min_confidence, config.min_margin
+    return _decide_with(scores, min_confidence, min_margin)
+
+
+def _decide_with(scores: np.ndarray, min_confidence: float, min_margin: float) -> int | None:
     order = np.argsort(scores)[::-1]
-    top = float(scores[order[0]])
+    top_index = int(order[0])
+    top = float(scores[top_index])
     runner_up = float(scores[order[1]]) if len(order) > 1 else 0.0
-    if top < config.min_confidence or top - runner_up < config.min_margin:
+    if top < min_confidence or top - runner_up < min_margin:
         return None
-    return int(order[0])
+    return top_index
+
+
+def is_hovering(
+    observations: Sequence[tuple[float, float, float, float]],
+    now: float,
+    config: AggregationConfig,
+) -> bool:
+    """Whether a track stayed in place over the last `hover_window_seconds`.
+
+    `observations` are (time, centre x, centre y, box size) in time order;
+    box size is the longer box side in pixels.
+    """
+    window = [obs for obs in observations if obs[0] >= now - config.hover_window_seconds]
+    if len(window) < config.hover_min_observations:
+        return False
+    # The observations must cover (almost) the whole window.
+    if window[-1][0] - window[0][0] < 0.8 * config.hover_window_seconds:
+        return False
+    xs = [obs[1] for obs in window]
+    ys = [obs[2] for obs in window]
+    sizes = [obs[3] for obs in window]
+    body = float(np.median(sizes))
+    if body <= 0 or min(sizes) <= 0:
+        return False
+    travel = float(np.hypot(max(xs) - min(xs), max(ys) - min(ys))) / body
+    scale_change = max(sizes) / min(sizes) - 1.0
+    return travel <= config.hover_max_body_lengths and scale_change <= config.hover_max_scale_change
+
+
+def adjusted_airframe_distribution(
+    airframe_distribution: Any | None,
+    hovering: bool,
+    config: AggregationConfig,
+) -> np.ndarray | None:
+    """Airframe probabilities with fixed-wing ruled down if the track hovered."""
+    if airframe_distribution is None:
+        return None
+    probabilities = np.asarray(airframe_distribution, dtype=np.float64).copy()
+    if hovering:
+        probabilities[AIRFRAME_TYPES.index("fixed_wing")] *= config.hover_fixed_wing_factor
+    return probabilities / probabilities.sum()
+
+
+def airframe_contradicts_model(
+    candidate: _DroneCandidate,
+    airframe_probabilities: np.ndarray | None,
+    config: AggregationConfig,
+) -> bool:
+    """True if the airframe scores make the candidate's own type implausible."""
+    if airframe_probabilities is None:
+        return False
+    return bool(
+        airframe_probabilities[AIRFRAME_TYPES.index(candidate.airframe)] < config.airframe_veto_probability
+    )
+
+
+class _AttributeEstimate(TypedDict):
+    airframe: str | None
+    airframe_confidence: float
+    airframe_source: AttributeSource | None
+    size_class: str | None
+    size_confidence: float
+    size_source: AttributeSource | None
+
+
+def estimate_attributes(
+    model_index: int | None,
+    model_confidence: float,
+    airframe_distribution: Any | None,
+    size_distribution: Any | None,
+    hovering: bool,
+    candidates: Sequence[_DroneCandidate],
+    config: AggregationConfig,
+) -> _AttributeEstimate:
+    """Airframe type and size class for a track.
+
+    An identified model fixes both (size from its published measurements).
+    Otherwise the airframe comes from the aggregated crop scores, with
+    fixed-wing ruled down if the track hovered, and the size from the crop
+    scores weighted by what is typical for the likely airframe types.
+    Confidence is the probability of the reported (or, if undecided, the
+    most likely) class.
+    """
+    estimate: _AttributeEstimate = {
+        "airframe": None,
+        "airframe_confidence": 0.0,
+        "airframe_source": None,
+        "size_class": None,
+        "size_confidence": 0.0,
+        "size_source": None,
+    }
+    airframe_probs: np.ndarray | None = None
+    if model_index is not None:
+        candidate = candidates[model_index]
+        airframe_probs = np.array([float(t == candidate.airframe) for t in AIRFRAME_TYPES])
+        estimate.update(
+            airframe=candidate.airframe, airframe_confidence=model_confidence, airframe_source="model"
+        )
+        size_class = size_class_from_specs(candidate.model_id)
+        if size_class is not None:
+            estimate.update(size_class=size_class, size_confidence=model_confidence, size_source="specs")
+            return estimate
+    elif airframe_distribution is not None:
+        airframe_probs = adjusted_airframe_distribution(airframe_distribution, hovering, config)
+        index = _decide_with(airframe_probs, config.attribute_min_confidence, config.attribute_min_margin)
+        estimate["airframe_confidence"] = float(airframe_probs.max())
+        if index is not None:
+            estimate.update(airframe=AIRFRAME_TYPES[index], airframe_source="appearance")
+
+    if size_distribution is not None:
+        size_probs = np.asarray(size_distribution, dtype=np.float64)
+        if airframe_probs is not None:
+            prior = sum(
+                probability * np.array(_SIZE_PRIOR_BY_AIRFRAME[airframe])
+                for airframe, probability in zip(AIRFRAME_TYPES, airframe_probs)
+            )
+            size_probs = size_probs * prior
+        size_probs = size_probs / size_probs.sum()
+        index = _decide_with(size_probs, config.attribute_min_confidence, config.attribute_min_margin)
+        estimate["size_confidence"] = float(size_probs.max())
+        if index is not None:
+            estimate.update(size_class=SIZE_CLASSES[index], size_source="appearance")
+    return estimate
 
 
 def _classification_from_distribution(
     distribution: Any,
     candidates: Sequence[_DroneCandidate],
     config: AggregationConfig,
+    index: int | None | Literal["decide"] = "decide",
 ) -> DroneClassificationResult:
     """Build a result from class probabilities, abstaining when evidence is weak.
+
+    `index` is the class already chosen by the caller (None = abstain);
+    by default it is chosen with `decide()`.
 
     When abstaining, `confidence` is still the best class's probability, i.e.
     how close the evidence came to a decision.
     """
     scores = np.asarray(distribution, dtype=np.float64)
-    index = decide(scores, config)
+    if index == "decide":
+        index = decide(scores, config)
     if index is None:
         return {
             "manufacturer": None,
@@ -616,6 +1110,16 @@ class _TrackState:
     submitted: int = 0
     last_submit_frame: int | None = None
     finalized: bool = False
+    # The model this track has been identified as, kept through weaker evidence.
+    committed_index: int | None = None
+    # Aggregated airframe-type and size-class scores (identifiers with crop_scores only).
+    airframe: ScoreAggregator | None = None
+    size: ScoreAggregator | None = None
+
+
+# What the worker returns per crop: model scores, sample weight, and
+# {"airframe": ..., "size": ...} scores when the identifier provides them.
+_CropResult = tuple[np.ndarray, float, dict[str, np.ndarray]]
 
 
 class AsyncDroneIdentificationRuntime:
@@ -634,8 +1138,12 @@ class AsyncDroneIdentificationRuntime:
         max_pending_tasks: int = 8,
         max_cached_tracks: int = 1024,
         config: AggregationConfig | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._identifier_factory = identifier_factory
+        self._clock = clock
+        # Candidate index -> clock time it was last confidently identified.
+        self._known_models: dict[int, float] = {}
         self._identifier: DroneIdentificationModel | None = None
         self._executor = ThreadPoolExecutor(
             max_workers=1,
@@ -645,8 +1153,11 @@ class AsyncDroneIdentificationRuntime:
         self._candidates = _DRONE_CANDIDATES
         self._max_pending_tasks = max(1, int(max_pending_tasks))
         self._max_cached_tracks = max(1, int(max_cached_tracks))
-        self._pending: dict[str, Future[tuple[np.ndarray, float]]] = {}
+        self._pending: dict[str, Future[_CropResult]] = {}
         self._tracks: OrderedDict[str, _TrackState] = OrderedDict()
+        # Recent (time, centre x, centre y, box size) per track, for the hover check.
+        self._motion: OrderedDict[str, deque[tuple[float, float, float, float]]] = OrderedDict()
+        self._hovering: set[str] = set()
         self._frame_index = 0
         self._lock = Lock()
         self._closed = False
@@ -656,6 +1167,7 @@ class AsyncDroneIdentificationRuntime:
         with self._lock:
             self._frame_index += 1
             frame_index = self._frame_index
+        now = self._clock()
 
         for detection in detections:
             track_id = getattr(detection, "yolo_track_id", None)
@@ -664,6 +1176,7 @@ class AsyncDroneIdentificationRuntime:
             track_id = track_id.strip()
 
             with self._lock:
+                self._record_motion_locked(track_id, getattr(detection, "pixel_bbox", None), now)
                 if not self._wants_sample_locked(track_id, frame_index):
                     continue
 
@@ -676,7 +1189,9 @@ class AsyncDroneIdentificationRuntime:
                     continue
                 state = self._tracks.get(track_id)
                 if state is None:
-                    state = _TrackState(ScoreAggregator(len(self._candidates)))
+                    state = _TrackState(
+                        ScoreAggregator(len(self._candidates), self._config.probability_floor)
+                    )
                     self._tracks[track_id] = state
                 state.submitted += 1
                 state.last_submit_frame = frame_index
@@ -691,13 +1206,27 @@ class AsyncDroneIdentificationRuntime:
             for track_id, state in self._tracks.items():
                 if state.aggregator.samples == 0:
                     continue
+                classification = _classification_from_distribution(
+                    state.aggregator.distribution(),
+                    self._candidates,
+                    self._config,
+                    index=state.committed_index,
+                )
+                hovering = track_id in self._hovering
+                attributes = estimate_attributes(
+                    state.committed_index,
+                    classification["confidence"],
+                    state.airframe.distribution() if state.airframe and state.airframe.samples else None,
+                    state.size.distribution() if state.size and state.size.samples else None,
+                    hovering,
+                    self._candidates,
+                    self._config,
+                )
                 results[track_id] = {
                     "track_id": track_id,
-                    **_classification_from_distribution(
-                        state.aggregator.distribution(),
-                        self._candidates,
-                        self._config,
-                    ),
+                    **classification,
+                    **attributes,
+                    "hovering_observed": hovering,
                 }
             return results
 
@@ -705,11 +1234,10 @@ class AsyncDroneIdentificationRuntime:
         labels: dict[str, str] = {}
         for track_id, result in self.results_snapshot().items():
             model_id = result["model_id"]
-            display_name = (
-                _DISPLAY_NAME_BY_MODEL_ID.get(model_id, _UNKNOWN_DRONE_LABEL)
-                if model_id is not None
-                else _UNKNOWN_DRONE_LABEL
-            )
+            if model_id is None or model_id not in _DISPLAY_NAME_BY_MODEL_ID:
+                labels[track_id] = _format_unknown_drone_label(result["airframe"], result["size_class"])
+                continue
+            display_name = _DISPLAY_NAME_BY_MODEL_ID[model_id]
             labels[track_id] = _format_drone_label(
                 display_name,
                 model_id,
@@ -741,14 +1269,39 @@ class AsyncDroneIdentificationRuntime:
             or frame_index - state.last_submit_frame >= self._config.sample_interval_frames
         )
 
-    def _score_crop(self, crop: Any) -> tuple[np.ndarray, float]:
+    def _record_motion_locked(self, track_id: str, bbox: Any, now: float) -> None:
+        try:
+            x1, y1, x2, y2 = (float(bbox.x1), float(bbox.y1), float(bbox.x2), float(bbox.y2))
+        except (AttributeError, TypeError, ValueError):
+            return
+        if not all(isfinite(value) for value in (x1, y1, x2, y2)) or x2 <= x1 or y2 <= y1:
+            return
+        history = self._motion.get(track_id)
+        if history is None:
+            history = deque(maxlen=_MOTION_HISTORY_LENGTH)
+            self._motion[track_id] = history
+        self._motion.move_to_end(track_id)
+        history.append((now, (x1 + x2) / 2, (y1 + y2) / 2, max(x2 - x1, y2 - y1)))
+        # Hovering is sticky: once seen, the track is known not to be fixed-wing.
+        if track_id not in self._hovering and is_hovering(history, now, self._config):
+            self._hovering.add(track_id)
+        while len(self._motion) > self._max_cached_tracks:
+            evicted, _ = self._motion.popitem(last=False)
+            self._hovering.discard(evicted)
+
+    def _score_crop(self, crop: Any) -> _CropResult:
         if self._identifier is None:
             self._identifier = self._identifier_factory()
         weight = crop_sample_weight(crop, self._config)
+        crop_scores = getattr(self._identifier, "crop_scores", None)
+        if callable(crop_scores):
+            scores = crop_scores(crop)
+            extras = {key: np.asarray(scores[key], dtype=np.float64) for key in ("airframe", "size") if key in scores}
+            return np.asarray(scores["model"], dtype=np.float64), weight, extras
         class_scores = getattr(self._identifier, "class_scores", None)
         if callable(class_scores):
-            return np.asarray(class_scores(crop), dtype=np.float64), weight
-        return _scores_from_classification(self._identifier.identify(crop), self._candidates), weight
+            return np.asarray(class_scores(crop), dtype=np.float64), weight, {}
+        return _scores_from_classification(self._identifier.identify(crop), self._candidates), weight, {}
 
     def _collect_completed(self) -> None:
         with self._lock:
@@ -760,8 +1313,16 @@ class AsyncDroneIdentificationRuntime:
                 if state is None or future.cancelled():
                     continue
                 try:
-                    scores, weight = future.result()
+                    scores, weight, extras = future.result()
                     state.aggregator.add(scores, weight)
+                    if "airframe" in extras:
+                        if state.airframe is None:
+                            state.airframe = ScoreAggregator(len(AIRFRAME_TYPES), self._config.probability_floor)
+                        state.airframe.add(extras["airframe"], weight)
+                    if "size" in extras:
+                        if state.size is None:
+                            state.size = ScoreAggregator(len(SIZE_CLASSES), self._config.probability_floor)
+                        state.size.add(extras["size"], weight)
                 except ValueError:
                     LOGGER.error(
                         "Drone identification returned an invalid result for track %s",
@@ -770,16 +1331,55 @@ class AsyncDroneIdentificationRuntime:
                 except Exception:
                     LOGGER.exception("Drone identification failed for track %s", track_id)
 
+                fresh_decision = self._update_commitment_locked(state, track_id in self._hovering)
+
                 # Finalize early only on a stable, confident decision; while the
                 # track would still abstain, keep sampling up to the limit.
                 stable_decision = (
-                    state.aggregator.samples > 0
+                    fresh_decision is not None
                     and state.aggregator.stable_count >= self._config.stable_samples
-                    and decide(state.aggregator.distribution(), self._config) is not None
                 )
                 if stable_decision or state.submitted >= self._config.max_samples_per_track:
                     state.finalized = True
             self._prune_cache_locked()
+
+    def _recently_known_models_locked(self) -> set[int]:
+        cutoff = self._clock() - self._config.known_model_memory_seconds
+        return {index for index, seen_at in self._known_models.items() if seen_at >= cutoff}
+
+    def _update_commitment_locked(self, state: _TrackState, hovering: bool = False) -> int | None:
+        """Re-decide a track after a new sample; returns the fresh decision.
+
+        A fresh confident decision (re)commits the track and marks the model as
+        recently seen. Without one, an existing commitment is kept unless its
+        probability has collapsed, so a few poor crops don't turn an identified
+        drone back into "unknown". Either way, a model whose airframe type the
+        track's airframe scores contradict is not accepted.
+        """
+        if state.aggregator.samples == 0:
+            return None
+        distribution = state.aggregator.distribution()
+        airframe = adjusted_airframe_distribution(
+            state.airframe.distribution() if state.airframe and state.airframe.samples else None,
+            hovering,
+            self._config,
+        )
+
+        def contradicted(index: int) -> bool:
+            return airframe_contradicts_model(self._candidates[index], airframe, self._config)
+
+        fresh = decide(distribution, self._config, self._recently_known_models_locked())
+        if fresh is not None and contradicted(fresh):
+            fresh = None
+        if fresh is not None:
+            state.committed_index = fresh
+            self._known_models[fresh] = self._clock()
+        elif state.committed_index is not None and (
+            distribution[state.committed_index] < self._config.commitment_release_confidence
+            or contradicted(state.committed_index)
+        ):
+            state.committed_index = None
+        return fresh
 
     @staticmethod
     def _is_valid_result(result: Any, track_id: str) -> bool:

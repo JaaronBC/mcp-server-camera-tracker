@@ -163,7 +163,7 @@ def aggregate_strategy(outputs: Sequence[CropOutput], config: Any = None) -> str
     if not usable:
         return UNKNOWN
     labels = sorted({label for output in usable for label in output.scores})
-    aggregator = ScoreAggregator(len(labels))
+    aggregator = ScoreAggregator(len(labels), getattr(config, "probability_floor", 0.0))
     for output in usable[: config.max_samples_per_track]:
         aggregator.add([output.scores.get(label, 0.0) for label in labels], output.weight)
         if (
@@ -369,11 +369,15 @@ def _load_bgr_image(path: Path) -> Any:
     return image
 
 
-def build_zero_shot_classifier(image_weight: float | None = None) -> CropClassifier:
+def build_zero_shot_classifier(
+    image_weight: float | None = None,
+    backbone: str | None = None,
+) -> CropClassifier:
     """Wrap the runtime's DroneIdentifier (downloads CLIP weights on first use).
 
-    `image_weight` overrides how much the reference-image prototypes count;
-    0 gives text prompts only.
+    `image_weight` overrides how much the reference-image classifier counts
+    (0 = text prompts only); `backbone` picks the CLIP preset (default:
+    $DRONE_ID_BACKBONE or auto).
     """
     from agents.drone_identification import (
         DEFAULT_IMAGE_WEIGHT,
@@ -383,7 +387,8 @@ def build_zero_shot_classifier(image_weight: float | None = None) -> CropClassif
     )
 
     identifier = DroneIdentifier(
-        image_weight=DEFAULT_IMAGE_WEIGHT if image_weight is None else image_weight
+        backbone=backbone,
+        image_weight=DEFAULT_IMAGE_WEIGHT if image_weight is None else image_weight,
     )
     labels = [candidate.model_id or UNKNOWN for candidate in identifier.drone_candidates]
     weight_config = AggregationConfig()
@@ -421,7 +426,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--image-weight",
         type=float,
-        help="Weight of reference-image prototypes (0 = text prompts only; default from the runtime)",
+        help="Weight of the reference-image classifier (0 = text prompts only; default from the runtime)",
+    )
+    parser.add_argument(
+        "--backbone",
+        choices=["auto", "fast", "balanced", "accurate"],
+        help="CLIP backbone preset (default: $DRONE_ID_BACKBONE or auto)",
     )
     args = parser.parse_args(argv)
 
@@ -431,7 +441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     strategies = {name: TRACK_STRATEGIES[name] for name in args.strategy}
-    results = evaluate(tracks, build_zero_shot_classifier(args.image_weight), strategies, _load_bgr_image)
+    results = evaluate(tracks, build_zero_shot_classifier(args.image_weight, args.backbone), strategies, _load_bgr_image)
     report = format_report(
         [compute_metrics(results, name) for name in strategies],
         f"{args.title} (split: {args.split})",

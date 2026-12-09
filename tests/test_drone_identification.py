@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from threading import Event
 import unittest
@@ -10,12 +11,14 @@ import numpy as np
 import torch
 
 from agents.drone_identification import (
+    BACKBONE_ENV_VAR,
     AggregationConfig,
     AsyncDroneIdentificationRuntime,
     DroneIdentifier,
     _DRONE_CANDIDATES,
     _crop_detection,
     _format_drone_label,
+    resolve_backbone,
 )
 from agents.drone_specifications import (
     DRONE_SPECS,
@@ -25,6 +28,12 @@ from agents.drone_specifications import (
 
 # The runtime skips crops under 64 px by default; these tests use tiny frames.
 _SMALL_CROPS = AggregationConfig(min_crop_px=1)
+
+
+def _with_probability_floor(probability: float) -> float:
+    """`probability` after the runtime mixes in `probability_floor` (rounded like the runtime's float math)."""
+    floor = _SMALL_CROPS.probability_floor
+    return float(np.float64((1 - floor) * probability + floor / len(_DRONE_CANDIDATES)))
 
 
 class _FakeIdentifier:
@@ -114,6 +123,41 @@ class TestDroneIdentifier(unittest.TestCase):
         self.assertTrue(
             all(candidate.identification_level != "unknown" for candidate in _DRONE_CANDIDATES)
         )
+
+
+class TestBackboneSelection(unittest.TestCase):
+    def test_explicit_and_env_choices(self) -> None:
+        self.assertEqual(resolve_backbone("fast"), "fast")
+        self.assertEqual(resolve_backbone(" Accurate "), "accurate")
+        with patch.dict(os.environ, {BACKBONE_ENV_VAR: "balanced"}):
+            self.assertEqual(resolve_backbone(), "balanced")
+            self.assertEqual(resolve_backbone("fast"), "fast")  # argument wins
+        with self.assertRaises(ValueError):
+            resolve_backbone("huge")
+
+    def test_auto_uses_accurate_only_on_a_large_gpu(self) -> None:
+        big = SimpleNamespace(total_memory=8 * 1024**3)
+        small = SimpleNamespace(total_memory=4 * 1024**3)
+        with patch.dict(os.environ, {BACKBONE_ENV_VAR: ""}):
+            with patch("torch.cuda.is_available", return_value=False):
+                self.assertEqual(resolve_backbone(), "balanced")
+            with patch("torch.cuda.is_available", return_value=True):
+                with patch("torch.cuda.get_device_properties", return_value=big):
+                    self.assertEqual(resolve_backbone("auto"), "accurate")
+                with patch("torch.cuda.get_device_properties", return_value=small):
+                    self.assertEqual(resolve_backbone("auto"), "balanced")
+
+    def test_reference_classifier_is_mixed_with_text_scores(self) -> None:
+        identifier = _fake_identifier(None)  # text scores are uniform
+        identifier.image_weight = 0.5
+        weight = torch.zeros((len(_DRONE_CANDIDATES), len(_DRONE_CANDIDATES)))
+        bias = torch.zeros(len(_DRONE_CANDIDATES))
+        bias[3] = 50.0  # classifier is certain of class 3
+        identifier.probe = (weight, bias)
+        scores = identifier.class_scores(np.zeros((8, 8, 3), dtype=np.uint8))
+        uniform = 1 / len(_DRONE_CANDIDATES)
+        self.assertAlmostEqual(float(scores[3]), 0.5 * uniform + 0.5, places=5)
+        self.assertAlmostEqual(float(scores.sum()), 1.0, places=5)
 
 
 class TestDroneSpecificationLookup(unittest.TestCase):
@@ -215,7 +259,16 @@ class TestAsyncDroneIdentificationRuntime(unittest.TestCase):
                         "manufacturer": "DJI",
                         "model_id": "dji_mini_4_pro",
                         "identification_level": "exact_model",
-                        "confidence": 0.8,
+                        # 0.8 after mixing in the probability floor.
+                        "confidence": _with_probability_floor(0.8),
+                        # Known model: type from the model, size from its specs (373 mm span).
+                        "airframe": "multirotor",
+                        "airframe_confidence": _with_probability_floor(0.8),
+                        "airframe_source": "model",
+                        "size_class": "small",
+                        "size_confidence": _with_probability_floor(0.8),
+                        "size_source": "specs",
+                        "hovering_observed": False,
                     }
                 },
             )

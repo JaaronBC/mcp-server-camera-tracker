@@ -16,6 +16,24 @@ data/reference/
 `agents/drone_identification.py`. Use `unknown` for negatives (birds, planes,
 other quadcopters) if you later train a linear probe with a reject class.
 
+## Airframe types (optional)
+
+Unknown drones are described by general type (multi-rotor, fixed-wing,
+single-rotor, hybrid VTOL) and a rough size class. This works from text
+prompts alone. To make the type more accurate, add 5-10 in-flight images per
+type:
+
+```text
+data/reference/airframes/multirotor/     quadcopters, hexacopters (not only DJI)
+data/reference/airframes/fixed_wing/     small UAV planes, flying wings
+data/reference/airframes/single_rotor/   unmanned / RC helicopters
+data/reference/airframes/hybrid_vtol/    quadplanes, tiltrotors
+```
+
+It is all-or-nothing: the classifier is only trained once **every** type
+folder has images. It is cached as `cache/probe_airframe_<backbone>.pt` and
+retrained automatically when the images change.
+
 ## manifest.csv columns
 
 | Column | Required | Meaning |

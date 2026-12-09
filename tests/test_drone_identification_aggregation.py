@@ -327,6 +327,90 @@ class TestRuntimeAggregation(unittest.TestCase):
             runtime.shutdown()
 
 
+class _SequenceIdentifier:
+    """Returns the given score vectors in order, repeating the last one."""
+
+    def __init__(self, sequence: list[np.ndarray]) -> None:
+        self.sequence = sequence
+        self.calls = 0
+
+    def class_scores(self, crop: np.ndarray) -> np.ndarray:
+        scores = self.sequence[min(self.calls, len(self.sequence) - 1)]
+        self.calls += 1
+        return scores
+
+
+def _peaked(index: int, top: float) -> np.ndarray:
+    scores = np.full(_NUM_CLASSES, (1.0 - top) / (_NUM_CLASSES - 1))
+    scores[index] = top
+    return scores
+
+
+class TestFoundModelsArePrioritised(unittest.TestCase):
+    def _step(self, runtime: AsyncDroneIdentificationRuntime, detections) -> None:
+        runtime.submit_new_tracks(_FRAME, detections)
+        self.assertTrue(_wait_until(lambda: runtime.results_snapshot() is not None and not runtime._pending))
+
+    def test_probability_floor_limits_one_bad_crop(self) -> None:
+        bad_crop = _peaked(2, 0.999999)
+        bad_crop[_TRUE_INDEX] = 1e-9
+        bad_crop /= bad_crop.sum()
+        without_floor, with_floor = ScoreAggregator(_NUM_CLASSES), ScoreAggregator(_NUM_CLASSES, 0.05)
+        for aggregator in (without_floor, with_floor):
+            for _ in range(2):
+                aggregator.add(_peaked(_TRUE_INDEX, 0.9), 1.0)
+            aggregator.add(bad_crop, 1.0)
+        self.assertNotEqual(without_floor.top_index, _TRUE_INDEX)
+        self.assertEqual(with_floor.top_index, _TRUE_INDEX)
+
+    def test_identified_track_does_not_fall_back_to_unknown(self) -> None:
+        identifier = _SequenceIdentifier([_peaked(_TRUE_INDEX, 0.9)] * 2 + [np.full(_NUM_CLASSES, 1 / _NUM_CLASSES)])
+        config = AggregationConfig(sample_interval_frames=1, stable_samples=50, max_samples_per_track=8)
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
+        try:
+            self._step(runtime, [_detection("5")])
+            self.assertEqual(runtime.results_snapshot()["5"]["model_id"], "dji_air_3")
+            for _ in range(5):  # uninformative (e.g. blurry) crops
+                self._step(runtime, [_detection("5")])
+            distribution = runtime._tracks["5"].aggregator.distribution()
+            self.assertIsNone(decide(distribution, config))  # would have flipped to unknown before
+            self.assertEqual(runtime.results_snapshot()["5"]["model_id"], "dji_air_3")
+        finally:
+            runtime.shutdown()
+
+    def test_commitment_released_when_another_model_wins(self) -> None:
+        identifier = _SequenceIdentifier([_peaked(_TRUE_INDEX, 0.9)] + [_peaked(4, 0.95)])
+        config = AggregationConfig(sample_interval_frames=1, stable_samples=50, max_samples_per_track=12)
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
+        try:
+            for _ in range(10):
+                self._step(runtime, [_detection("5")])
+            self.assertEqual(runtime.results_snapshot()["5"]["model_id"], _DRONE_CANDIDATES[4].model_id)
+        finally:
+            runtime.shutdown()
+
+    def test_recently_found_model_is_recognised_on_a_new_track(self) -> None:
+        now = [100.0]
+        weak = _peaked(_TRUE_INDEX, 0.42)  # below the 0.5 default, above the 0.35 known-model bar
+        identifier = _SequenceIdentifier([_peaked(_TRUE_INDEX, 0.9), weak])
+        config = AggregationConfig(sample_interval_frames=1, max_samples_per_track=1, known_model_memory_seconds=60)
+        runtime = AsyncDroneIdentificationRuntime(
+            identifier_factory=lambda: identifier, config=config, clock=lambda: now[0]
+        )
+        try:
+            self._step(runtime, [_detection("old")])
+            self.assertEqual(runtime.results_snapshot()["old"]["model_id"], "dji_air_3")
+            self.assertIsNone(decide(weak, config))
+            self._step(runtime, [_detection("new")])
+            self.assertEqual(runtime.results_snapshot()["new"]["model_id"], "dji_air_3")
+
+            now[0] += 61  # memory expired
+            self._step(runtime, [_detection("newer")])
+            self.assertIsNone(runtime.results_snapshot()["newer"]["model_id"])
+        finally:
+            runtime.shutdown()
+
+
 class _IdentifyOnly:
     def __init__(self, result: dict[str, object]) -> None:
         self.result = result
@@ -366,9 +450,12 @@ class TestAbstention(unittest.TestCase):
                 {key: result[key] for key in ("manufacturer", "model_id", "identification_level")},
                 {"manufacturer": None, "model_id": None, "identification_level": "unknown"},
             )
-            self.assertAlmostEqual(result["confidence"], 0.44, places=6)
+            # 0.44 after mixing in the probability floor.
+            floor = config.probability_floor
+            self.assertAlmostEqual(result["confidence"], (1 - floor) * 0.44 + floor / _NUM_CLASSES, places=6)
             self.assertTrue(runtime._is_valid_result(result, "5"))
-            self.assertEqual(runtime.labels_snapshot(), {"5": "Unknown quadcopter"})
+            # No airframe/size scores from this identifier, so nothing more to say.
+            self.assertEqual(runtime.labels_snapshot(), {"5": "Unknown drone"})
         finally:
             runtime.shutdown()
 

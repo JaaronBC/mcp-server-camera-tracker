@@ -457,4 +457,12 @@ data/reference/images/**/*.jpg
 data/reference/images/**/*.jpeg
 data/reference/images/**/*.png
 data/reference/images/**/*.webp
+data/reference/images/**/*.avif
+data/reference/images/**/*.bmp
+data/reference/airframes/**/*.jpg
+data/reference/airframes/**/*.jpeg
+data/reference/airframes/**/*.png
+data/reference/airframes/**/*.webp
+data/reference/airframes/**/*.avif
+data/reference/airframes/**/*.bmp
 data/reference/cache/
