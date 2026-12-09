@@ -60,26 +60,33 @@ class _BlockingIdentifier(_FakeIdentifier):
 
 
 class _FakeClipModel:
-    def __init__(self, feature: int) -> None:
+    def __init__(self, feature: int | None) -> None:
+        # feature=None produces identical scores for every candidate.
         self.feature = feature
         self.logit_scale = torch.tensor(4.6)
 
     def encode_image(self, image_tensor: torch.Tensor) -> torch.Tensor:
-        features = torch.zeros((image_tensor.shape[0], len(_DRONE_CANDIDATES)))
-        features[0, self.feature] = 10.0
+        features = torch.ones((image_tensor.shape[0], len(_DRONE_CANDIDATES)))
+        if self.feature is not None:
+            features = torch.zeros_like(features)
+            features[0, self.feature] = 10.0
         return features
+
+
+def _fake_identifier(feature: int | None) -> DroneIdentifier:
+    identifier = DroneIdentifier.__new__(DroneIdentifier)
+    identifier.config = AggregationConfig()
+    identifier.device = "cpu"
+    identifier.model = _FakeClipModel(feature)
+    identifier.preprocess = lambda image: torch.zeros((3, image.height, image.width))
+    identifier.text_features = torch.eye(len(_DRONE_CANDIDATES))
+    identifier.drone_candidates = _DRONE_CANDIDATES
+    return identifier
 
 
 class TestDroneIdentifier(unittest.TestCase):
     def test_identification_returns_standard_model_id_fields(self) -> None:
-        identifier = DroneIdentifier.__new__(DroneIdentifier)
-        identifier.device = "cpu"
-        identifier.model = _FakeClipModel(2)
-        identifier.preprocess = lambda image: torch.zeros(
-            (3, image.height, image.width)
-        )
-        identifier.text_features = torch.eye(len(_DRONE_CANDIDATES))
-        identifier.drone_candidates = _DRONE_CANDIDATES
+        identifier = _fake_identifier(2)
 
         result = identifier.identify(np.zeros((8, 8, 3), dtype=np.uint8))
 
@@ -88,21 +95,25 @@ class TestDroneIdentifier(unittest.TestCase):
         self.assertEqual(result["identification_level"], "exact_model")
         self.assertGreater(result["confidence"], 0.99)
 
-    def test_unknown_candidate_has_no_model_id(self) -> None:
-        identifier = DroneIdentifier.__new__(DroneIdentifier)
-        identifier.device = "cpu"
-        identifier.model = _FakeClipModel(len(_DRONE_CANDIDATES) - 1)
-        identifier.preprocess = lambda image: torch.zeros(
-            (3, image.height, image.width)
-        )
-        identifier.text_features = torch.eye(len(_DRONE_CANDIDATES))
-        identifier.drone_candidates = _DRONE_CANDIDATES
+    def test_class_scores_are_probabilities_in_candidate_order(self) -> None:
+        scores = _fake_identifier(2).class_scores(np.zeros((8, 8, 3), dtype=np.uint8))
+        self.assertEqual(scores.shape, (len(_DRONE_CANDIDATES),))
+        self.assertAlmostEqual(float(scores.sum()), 1.0, places=5)
+        self.assertEqual(int(scores.argmax()), 2)
 
-        result = identifier.identify(np.zeros((8, 8, 3), dtype=np.uint8))
+    def test_ambiguous_crop_abstains_with_no_model_id(self) -> None:
+        result = _fake_identifier(None).identify(np.zeros((8, 8, 3), dtype=np.uint8))
 
         self.assertIsNone(result["manufacturer"])
         self.assertIsNone(result["model_id"])
         self.assertEqual(result["identification_level"], "unknown")
+        self.assertAlmostEqual(result["confidence"], 1 / len(_DRONE_CANDIDATES), places=5)
+
+    def test_candidates_have_no_catch_all_unknown_class(self) -> None:
+        self.assertTrue(all(candidate.model_id for candidate in _DRONE_CANDIDATES))
+        self.assertTrue(
+            all(candidate.identification_level != "unknown" for candidate in _DRONE_CANDIDATES)
+        )
 
 
 class TestDroneSpecificationLookup(unittest.TestCase):

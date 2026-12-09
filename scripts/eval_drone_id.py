@@ -145,14 +145,14 @@ def majority_vote_strategy(outputs: Sequence[CropOutput]) -> str:
 
 
 def aggregate_strategy(outputs: Sequence[CropOutput], config: Any = None) -> str:
-    """The runtime's multi-crop aggregation (agents.drone_identification).
+    """The runtime's multi-crop aggregation and abstention (agents.drone_identification).
 
     Crops are taken in order, like the runtime: small crops are skipped, and
-    sampling stops once the top class is stable or the sample limit is reached.
-    Crops on disk are assumed to be sampled already, so the frame interval
-    isn't applied.
+    sampling stops once a confident decision is stable or the sample limit is
+    reached. Returns UNKNOWN when the runtime would abstain. Crops on disk are
+    assumed to be sampled already, so the frame interval isn't applied.
     """
-    from agents.drone_identification import AggregationConfig, ScoreAggregator
+    from agents.drone_identification import AggregationConfig, ScoreAggregator, decide
 
     config = config or AggregationConfig()
     usable = [
@@ -166,9 +166,13 @@ def aggregate_strategy(outputs: Sequence[CropOutput], config: Any = None) -> str
     aggregator = ScoreAggregator(len(labels))
     for output in usable[: config.max_samples_per_track]:
         aggregator.add([output.scores.get(label, 0.0) for label in labels], output.weight)
-        if aggregator.stable_count >= config.stable_samples:
+        if (
+            aggregator.stable_count >= config.stable_samples
+            and decide(aggregator.distribution(), config) is not None
+        ):
             break
-    return labels[aggregator.top_index]
+    index = decide(aggregator.distribution(), config)
+    return UNKNOWN if index is None else labels[index]
 
 
 TRACK_STRATEGIES: dict[str, TrackStrategy] = {
@@ -246,6 +250,58 @@ def compute_metrics(results: Sequence[TrackResult], strategy: str) -> dict[str, 
         "track_confusion": Counter(track_pairs),
         "crop_confusion": Counter((truth, output.prediction) for truth, output in crop_pairs),
     }
+
+
+DEFAULT_SWEEP_CONFIDENCES = (0.0, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8)
+DEFAULT_SWEEP_MARGINS = (0.0, 0.1, 0.2, 0.3)
+
+
+def sweep_thresholds(
+    results: Sequence[TrackResult],
+    confidences: Sequence[float] = DEFAULT_SWEEP_CONFIDENCES,
+    margins: Sequence[float] = DEFAULT_SWEEP_MARGINS,
+) -> list[dict[str, Any]]:
+    """Aggregate-strategy metrics for each (min_confidence, min_margin) pair.
+
+    Tune on a validation split, then report the chosen pair on the test split.
+    """
+    from dataclasses import replace
+
+    from agents.drone_identification import AggregationConfig
+
+    base = AggregationConfig()
+    rows = []
+    for min_confidence in confidences:
+        for min_margin in margins:
+            config = replace(base, min_confidence=min_confidence, min_margin=min_margin)
+            swept = [
+                TrackResult(
+                    result.track,
+                    result.crop_outputs,
+                    {"aggregate": aggregate_strategy(result.crop_outputs, config)},
+                )
+                for result in results
+            ]
+            metrics = compute_metrics(swept, "aggregate")
+            rows.append({"min_confidence": min_confidence, "min_margin": min_margin, **metrics})
+    return rows
+
+
+def format_sweep(rows: Sequence[Mapping[str, Any]]) -> str:
+    lines = [
+        "## Abstention threshold sweep (aggregate)",
+        "",
+        "| min_confidence | min_margin | Per-track acc. | Abstention | Acc. when not abstaining |",
+        "| ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for row in rows:
+        lines.append(
+            f"| {row['min_confidence']:.2f} | {row['min_margin']:.2f} | "
+            f"{_format_ratio(row['track_accuracy'])} | {_format_ratio(row['abstention_rate'])} | "
+            f"{_format_ratio(row['committed_accuracy'])} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
 
 
 def _format_ratio(value: float | None) -> str:
@@ -350,6 +406,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--title", default="Drone identification evaluation")
     parser.add_argument("--output", type=Path, help="Also write the report to this file")
+    parser.add_argument(
+        "--sweep",
+        action="store_true",
+        help="Also tabulate abstention thresholds for the aggregate strategy",
+    )
     args = parser.parse_args(argv)
 
     tracks = load_tracks(args.crops_root, args.labels, args.split)
@@ -363,6 +424,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         [compute_metrics(results, name) for name in strategies],
         f"{args.title} (split: {args.split})",
     )
+    if args.sweep:
+        report += "\n" + format_sweep(sweep_thresholds(results))
     print(report)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
