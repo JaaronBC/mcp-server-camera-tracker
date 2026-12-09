@@ -89,6 +89,319 @@ from .timestamped_bytetrack import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FOLLOW_UP_INVESTIGATION_PREFIX = "followup_investigation_id:"
+FOLLOW_UP_REQUEST_PREFIX = "followup_request_id:"
+FOLLOW_UP_RESULT_KEY_PREFIX = "followup_result_key:"
+FOLLOW_UP_RESULT_STATUS_PREFIX = "followup_result_status:"
+UNSUCCESSFUL_DECISION_RESULT_STATUSES = {
+    "timeout",
+    "unavailable",
+    "stale",
+    "incompatible",
+    "expired",
+    "terminal",
+    "rejected",
+}
+FOLLOW_UP_TIMEOUT_GRACE_SECONDS = max(5.0, float(TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS) * 2.0)
+
+
+def _nonempty_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    return normalized if normalized else None
+
+
+def _extract_follow_up_metadata_from_observation(observation: Any) -> dict[str, str | None]:
+    uncertainties = getattr(observation, "uncertainties", None)
+    if not isinstance(uncertainties, list):
+        uncertainties = []
+
+    investigation_id = None
+    request_id = None
+    result_key = None
+    result_status = None
+
+    for item in uncertainties:
+        if not isinstance(item, str):
+            continue
+        if item.startswith(FOLLOW_UP_INVESTIGATION_PREFIX):
+            investigation_id = _nonempty_str(item[len(FOLLOW_UP_INVESTIGATION_PREFIX):])
+        elif item.startswith(FOLLOW_UP_REQUEST_PREFIX):
+            request_id = _nonempty_str(item[len(FOLLOW_UP_REQUEST_PREFIX):])
+        elif item.startswith(FOLLOW_UP_RESULT_KEY_PREFIX):
+            result_key = _nonempty_str(item[len(FOLLOW_UP_RESULT_KEY_PREFIX):])
+        elif item.startswith(FOLLOW_UP_RESULT_STATUS_PREFIX):
+            result_status = _nonempty_str(item[len(FOLLOW_UP_RESULT_STATUS_PREFIX):])
+
+    return {
+        "investigation_id": investigation_id,
+        "request_id": request_id,
+        "result_key": result_key,
+        "result_status": result_status,
+    }
+
+
+def _build_inconclusive_follow_up_decision(
+    *,
+    investigation_id: str,
+    reason: str,
+    correlation_id: str | None,
+    request_id: str | None,
+    result_key: str | None,
+    initial_decision: dict[str, Any] | None,
+    evidence_references: dict[str, Any] | None,
+    result_payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    decision: dict[str, Any] = {
+        "action": "inconclusive",
+        "investigation_id": investigation_id,
+        "reason": reason,
+        "follow_up": {
+            "status": "failed",
+            "request_id": request_id,
+            "result_key": result_key,
+        },
+    }
+    if correlation_id is not None:
+        decision["correlation_id"] = correlation_id
+    if isinstance(initial_decision, dict):
+        decision["initial_decision"] = dict(initial_decision)
+    if isinstance(evidence_references, dict):
+        decision["evidence_references"] = dict(evidence_references)
+    if isinstance(result_payload, dict):
+        decision["mcp_result"] = dict(result_payload)
+    return decision
+
+
+def _append_jsonl_record(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _persist_terminal_follow_up_decision_event(
+    *,
+    now: float,
+    observation: Any,
+    follow_up_meta: dict[str, str | None],
+    decision_payload: dict[str, Any] | None,
+    validation_errors: list[str],
+    status: str,
+    reason: str,
+    investigation_state: dict[str, Any] | None,
+) -> None:
+    record: dict[str, Any] = {
+        "schema_version": "1.0",
+        "event_type": "tracking_terminal_follow_up_decision",
+        "timestamp": float(now),
+        "status": status,
+        "reason": reason,
+        "observation_id": _nonempty_str(getattr(observation, "observation_id", None)),
+        "llm_correlation_id": _nonempty_str(getattr(observation, "llm_correlation_id", None)),
+        "investigation_id": _nonempty_str(follow_up_meta.get("investigation_id")),
+        "request_id": _nonempty_str(follow_up_meta.get("request_id")),
+        "result_key": _nonempty_str(follow_up_meta.get("result_key")),
+        "result_status": _nonempty_str(follow_up_meta.get("result_status")),
+        "validation": {
+            "valid": len(validation_errors) == 0,
+            "errors": list(validation_errors),
+        },
+    }
+
+    if isinstance(decision_payload, dict):
+        record["decision"] = dict(decision_payload)
+        record["action"] = _nonempty_str(decision_payload.get("action"))
+        record["decision_reason"] = _nonempty_str(decision_payload.get("reason"))
+        uncertainty = decision_payload.get("uncertainty")
+        if isinstance(uncertainty, list):
+            record["decision_uncertainty"] = [
+                str(item) for item in uncertainty if isinstance(item, (str, int, float, bool)) or item is None
+            ]
+        provenance = decision_payload.get("provenance")
+        if isinstance(provenance, dict):
+            attempt_id = _nonempty_str(provenance.get("attempt_id"))
+            if attempt_id is not None:
+                record["llm_attempt_id"] = attempt_id
+        evidence_references = decision_payload.get("evidence_references")
+        if isinstance(evidence_references, dict):
+            record["evidence_references"] = dict(evidence_references)
+
+    if isinstance(investigation_state, dict):
+        if "evidence_references" not in record and isinstance(investigation_state.get("evidence_references"), dict):
+            record["evidence_references"] = dict(investigation_state.get("evidence_references"))
+        if record.get("request_id") is None:
+            record["request_id"] = _nonempty_str(investigation_state.get("request_id"))
+        if record.get("result_key") is None:
+            record["result_key"] = _nonempty_str(investigation_state.get("result_key"))
+        if record.get("investigation_id") is None:
+            record["investigation_id"] = _nonempty_str(investigation_state.get("investigation_id"))
+        if record.get("llm_correlation_id") is None:
+            record["llm_correlation_id"] = _nonempty_str(investigation_state.get("correlation_id"))
+
+    _append_jsonl_record(TRACKING_TERMINAL_FOLLOW_UP_DECISIONS_PATH, record)
+
+
+def _snapshot_constraints_satisfied(
+    *,
+    tool_name: str,
+    result_payload: dict[str, Any],
+    initial_decision: dict[str, Any] | None,
+) -> tuple[bool, str | None]:
+    if tool_name != "get_identity_snapshot":
+        return True, None
+
+    if bool(result_payload.get("stale_snapshot", False)):
+        return False, "identity_snapshot_stale"
+
+    compatibility = result_payload.get("compatibility")
+    if isinstance(compatibility, dict) and compatibility.get("compatible") is False:
+        return False, "snapshot_incompatible_with_minimum_requirements"
+
+    constraints = None
+    if isinstance(initial_decision, dict):
+        constraints = initial_decision.get("snapshot_constraints")
+    if not isinstance(constraints, dict):
+        return True, None
+
+    min_generation = constraints.get("min_source_generation")
+    min_version = constraints.get("min_source_version")
+    source_generation = result_payload.get("source_generation")
+    source_version = result_payload.get("source_version")
+
+    if isinstance(min_generation, int):
+        if not isinstance(source_generation, int) or source_generation < min_generation:
+            return False, "snapshot_generation_mismatch"
+
+    if isinstance(min_version, int):
+        if not isinstance(source_version, int) or source_version < min_version:
+            return False, "snapshot_version_mismatch"
+
+    return True, None
+
+
+def _pending_investigation_follow_up_context_locked(
+    state: SharedDashboardState,
+    *,
+    now: float,
+) -> tuple[str | None, dict[str, Any] | None]:
+    selected_id: str | None = None
+    selected_state: dict[str, Any] | None = None
+
+    for investigation_id, investigation_state in state.tracking_decision_investigations.items():
+        if not isinstance(investigation_state, dict):
+            continue
+        if bool(investigation_state.get("terminal", False)):
+            continue
+
+        result_status = _nonempty_str(investigation_state.get("result_status"))
+        follow_up_completed = bool(investigation_state.get("follow_up_completed", False))
+        follow_up_submitted = bool(investigation_state.get("follow_up_submitted", False))
+
+        if result_status is None or follow_up_completed or follow_up_submitted:
+            continue
+
+        selected_id = _nonempty_str(investigation_id)
+        selected_state = investigation_state
+        break
+
+    if selected_id is None or not isinstance(selected_state, dict):
+        return None, None
+
+    result_payload = selected_state.get("result_payload")
+    if not isinstance(result_payload, dict):
+        result_payload = {}
+
+    return selected_id, {
+        "investigation_id": selected_id,
+        "request_id": _nonempty_str(selected_state.get("request_id")),
+        "idempotency_key": _nonempty_str(selected_state.get("result_key")),
+        "result_status": _nonempty_str(selected_state.get("result_status")),
+        "tool_name": _nonempty_str(selected_state.get("tool_name")),
+        "correlation_id": _nonempty_str(selected_state.get("correlation_id")),
+        "initial_decision": (
+            dict(selected_state.get("initial_decision"))
+            if isinstance(selected_state.get("initial_decision"), dict)
+            else {}
+        ),
+        "evidence_references": (
+            dict(selected_state.get("evidence_references"))
+            if isinstance(selected_state.get("evidence_references"), dict)
+            else {}
+        ),
+        "mcp_result": dict(result_payload),
+    }
+
+
+def _enforce_investigation_follow_up_timeout_locked(
+    state: SharedDashboardState,
+    *,
+    now: float,
+) -> None:
+    for investigation_id, investigation_state in state.tracking_decision_investigations.items():
+        if not isinstance(investigation_state, dict):
+            continue
+        if bool(investigation_state.get("terminal", False)):
+            continue
+
+        result_status = _nonempty_str(investigation_state.get("result_status"))
+        follow_up_completed = bool(investigation_state.get("follow_up_completed", False))
+        if follow_up_completed:
+            continue
+
+        updated_at = investigation_state.get("updated_at")
+        if not isinstance(updated_at, (int, float)):
+            continue
+
+        if (float(now) - float(updated_at)) < FOLLOW_UP_TIMEOUT_GRACE_SECONDS:
+            continue
+
+        timeout_reason = "follow_up_timeout"
+        if result_status is None:
+            timeout_reason = "mcp_result_timeout"
+
+        investigation_state["terminal"] = True
+        investigation_state["follow_up_completed"] = True
+        investigation_state["final_decision"] = _build_inconclusive_follow_up_decision(
+            investigation_id=_nonempty_str(investigation_id) or str(investigation_id),
+            reason=timeout_reason,
+            correlation_id=_nonempty_str(investigation_state.get("correlation_id")),
+            request_id=_nonempty_str(investigation_state.get("request_id")),
+            result_key=_nonempty_str(investigation_state.get("result_key")),
+            initial_decision=(
+                dict(investigation_state.get("initial_decision"))
+                if isinstance(investigation_state.get("initial_decision"), dict)
+                else None
+            ),
+            evidence_references=(
+                dict(investigation_state.get("evidence_references"))
+                if isinstance(investigation_state.get("evidence_references"), dict)
+                else None
+            ),
+            result_payload=(
+                dict(investigation_state.get("result_payload"))
+                if isinstance(investigation_state.get("result_payload"), dict)
+                else None
+            ),
+        )
+        investigation_state["updated_at"] = now
+
+
+def _active_nonterminal_investigation_locked(state: SharedDashboardState) -> tuple[str | None, dict[str, Any] | None]:
+    for investigation_id, investigation_state in state.tracking_decision_investigations.items():
+        if not isinstance(investigation_state, dict):
+            continue
+        if bool(investigation_state.get("terminal", False)):
+            continue
+
+        selected_id = _nonempty_str(investigation_id)
+        if selected_id is not None:
+            return selected_id, investigation_state
+    return None, None
+
+
 TRACKER_CONFIG_PATH = Path(__file__).with_name("bytetrack.yaml")
 YOLO_INFERENCE_INTERVAL_SECONDS = TRACKER_TIMEBASE_SECONDS
 
@@ -2047,7 +2360,7 @@ def run_live_tracking_loop(
                 tracking_runtime=tracking_runtime,
                 frame=frame,
                 tracking_candidates=tracking_candidates,
-                now=now,
+                now=processing_now,
             )
 
             tracking_agent_observation = _apply_tracking_agent_runtime_cycle(
@@ -2151,6 +2464,12 @@ def run_live_tracking_loop(
             state.tracking_stable_identity_visualization_enabled = False
             state.latest_tracking_display_identity_by_track = {}
             state.latest_tracking_display_identity_summary = None
+            state.tracking_decision_ipc_enabled = False
+            state.tracking_decision_ipc_transport = None
+            state.latest_tracking_decision_ipc_summary = None
+            state.tracking_decision_investigations = {}
+            state.tracking_decision_consumed_result_keys = set()
+            state.tracking_decision_followup_result_keys = set()
         capture_stop_event.set()
         frame_buffer.finish()
         if capture_thread.is_alive():
