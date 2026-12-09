@@ -11,7 +11,7 @@ two splits.
 
 Usage:
 
-    python -m scripts.eval_drone_id --split test --strategy first vote
+    python -m scripts.eval_drone_id --split test --strategy first vote aggregate
     python -m scripts.eval_drone_id --split test --output docs/eval_baseline_run.md
 """
 
@@ -48,12 +48,14 @@ class CropOutput:
     """One classifier output for one crop.
 
     `prediction` is a model_id or UNKNOWN. `scores` optionally maps every class
-    label to a probability, for track strategies that aggregate across crops.
+    label to a probability, and `weight` is the crop's sample weight; the
+    `aggregate` strategy uses both.
     """
 
     prediction: str
     short_side: int
     scores: Mapping[str, float] | None = None
+    weight: float = 1.0
 
 
 CropClassifier = Callable[[Any], CropOutput]
@@ -142,9 +144,37 @@ def majority_vote_strategy(outputs: Sequence[CropOutput]) -> str:
     return UNKNOWN
 
 
+def aggregate_strategy(outputs: Sequence[CropOutput], config: Any = None) -> str:
+    """The runtime's multi-crop aggregation (agents.drone_identification).
+
+    Crops are taken in order, like the runtime: small crops are skipped, and
+    sampling stops once the top class is stable or the sample limit is reached.
+    Crops on disk are assumed to be sampled already, so the frame interval
+    isn't applied.
+    """
+    from agents.drone_identification import AggregationConfig, ScoreAggregator
+
+    config = config or AggregationConfig()
+    usable = [
+        output
+        for output in outputs
+        if output.scores is not None and output.short_side >= config.min_crop_px
+    ]
+    if not usable:
+        return UNKNOWN
+    labels = sorted({label for output in usable for label in output.scores})
+    aggregator = ScoreAggregator(len(labels))
+    for output in usable[: config.max_samples_per_track]:
+        aggregator.add([output.scores.get(label, 0.0) for label in labels], output.weight)
+        if aggregator.stable_count >= config.stable_samples:
+            break
+    return labels[aggregator.top_index]
+
+
 TRACK_STRATEGIES: dict[str, TrackStrategy] = {
     "first": first_crop_strategy,
     "vote": majority_vote_strategy,
+    "aggregate": aggregate_strategy,
 }
 
 
@@ -285,15 +315,23 @@ def _load_bgr_image(path: Path) -> Any:
 
 def build_zero_shot_classifier() -> CropClassifier:
     """Wrap the runtime's DroneIdentifier (downloads CLIP weights on first use)."""
-    from agents.drone_identification import DroneIdentifier
+    from agents.drone_identification import (
+        AggregationConfig,
+        DroneIdentifier,
+        crop_sample_weight,
+    )
 
     identifier = DroneIdentifier()
+    labels = [candidate.model_id or UNKNOWN for candidate in identifier.drone_candidates]
+    weight_config = AggregationConfig()
 
     def classify(crop: Any) -> CropOutput:
-        result = identifier.identify(crop)
+        scores = identifier.class_scores(crop)
         return CropOutput(
-            prediction=result["model_id"] or UNKNOWN,
+            prediction=labels[int(scores.argmax())],
             short_side=int(min(crop.shape[:2])),
+            scores=dict(zip(labels, (float(score) for score in scores))),
+            weight=crop_sample_weight(crop, weight_config),
         )
 
     return classify
@@ -307,7 +345,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--strategy",
         nargs="+",
-        default=["first", "vote"],
+        default=["first", "vote", "aggregate"],
         choices=sorted(TRACK_STRATEGIES),
     )
     parser.add_argument("--title", default="Drone identification evaluation")

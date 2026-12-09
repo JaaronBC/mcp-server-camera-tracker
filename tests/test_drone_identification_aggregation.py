@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import time
+import unittest
+from threading import Event
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+
+from agents.drone_identification import (
+    _DRONE_CANDIDATES,
+    AggregationConfig,
+    AsyncDroneIdentificationRuntime,
+    ScoreAggregator,
+    _scores_from_classification,
+    crop_sample_weight,
+)
+from scripts.eval_drone_id import (
+    CropOutput,
+    aggregate_strategy,
+    first_crop_strategy,
+    majority_vote_strategy,
+)
+
+_NUM_CLASSES = len(_DRONE_CANDIDATES)
+_TRUE_INDEX = 1  # dji_air_3
+_FRAME = np.zeros((200, 200, 3), dtype=np.uint8)
+
+
+def _noisy_scores(rng: np.random.Generator, true_index: int, num_classes: int) -> np.ndarray:
+    """Probabilities where the true class is only slightly favoured on each crop."""
+    logits = rng.normal(0.0, 1.0, num_classes)
+    logits[true_index] += 0.7
+    exponentiated = np.exp(2.0 * logits)
+    return exponentiated / exponentiated.sum()
+
+
+def _detection(track_id: str, size: int = 100) -> SimpleNamespace:
+    return SimpleNamespace(
+        yolo_track_id=track_id,
+        pixel_bbox=SimpleNamespace(x1=10, y1=10, x2=10 + size, y2=10 + size),
+    )
+
+
+def _wait_until(predicate, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+class _ScoringIdentifier:
+    """Fake identifier exposing class_scores with seeded noise."""
+
+    def __init__(self, seed: int = 0, true_index: int = _TRUE_INDEX) -> None:
+        self.rng = np.random.default_rng(seed)
+        self.true_index = true_index
+        self.calls = 0
+
+    def class_scores(self, crop: np.ndarray) -> np.ndarray:
+        self.calls += 1
+        return _noisy_scores(self.rng, self.true_index, _NUM_CLASSES)
+
+    def identify(self, crop: np.ndarray) -> dict[str, object]:  # pragma: no cover - unused
+        raise AssertionError("class_scores should be preferred")
+
+
+class _FixedIdentifier:
+    def __init__(self, scores: np.ndarray) -> None:
+        self.scores = scores
+        self.calls = 0
+
+    def class_scores(self, crop: np.ndarray) -> np.ndarray:
+        self.calls += 1
+        return self.scores
+
+
+class TestScoreAggregator(unittest.TestCase):
+    def test_single_sample_returns_its_own_distribution(self) -> None:
+        aggregator = ScoreAggregator(3)
+        aggregator.add([0.2, 0.5, 0.3], weight=0.4)
+        np.testing.assert_allclose(aggregator.distribution(), [0.2, 0.5, 0.3])
+
+    def test_weighted_geometric_mean(self) -> None:
+        aggregator = ScoreAggregator(2)
+        aggregator.add([0.9, 0.1], weight=1.0)
+        aggregator.add([0.1, 0.9], weight=3.0)
+        expected = np.array([0.9 ** 0.25 * 0.1 ** 0.75, 0.1 ** 0.25 * 0.9 ** 0.75])
+        np.testing.assert_allclose(aggregator.distribution(), expected / expected.sum())
+        self.assertEqual(aggregator.top_index, 1)
+
+    def test_consistently_likely_class_beats_occasional_winner(self) -> None:
+        aggregator = ScoreAggregator(3)
+        # Class 0 wins one crop outright; class 1 is a close second everywhere.
+        aggregator.add([0.90, 0.09, 0.01], weight=1.0)
+        aggregator.add([0.01, 0.45, 0.54], weight=1.0)
+        aggregator.add([0.01, 0.45, 0.54], weight=1.0)
+        self.assertEqual(aggregator.top_index, 1)
+
+    def test_stable_count_tracks_consecutive_top_class(self) -> None:
+        aggregator = ScoreAggregator(2)
+        aggregator.add([0.8, 0.2], 1.0)
+        aggregator.add([0.7, 0.3], 1.0)
+        self.assertEqual(aggregator.stable_count, 2)
+        aggregator.add([0.0, 1.0], 5.0)
+        self.assertEqual(aggregator.top_index, 1)
+        self.assertEqual(aggregator.stable_count, 1)
+
+    def test_rejects_invalid_samples(self) -> None:
+        aggregator = ScoreAggregator(2)
+        for scores, weight in (
+            ([0.5], 1.0),
+            ([np.nan, 0.5], 1.0),
+            ([-0.1, 1.1], 1.0),
+            ([0.0, 0.0], 1.0),
+            ([0.5, 0.5], 0.0),
+        ):
+            with self.subTest(scores=scores, weight=weight), self.assertRaises(ValueError):
+                aggregator.add(scores, weight)
+        self.assertEqual(aggregator.samples, 0)
+        with self.assertRaises(ValueError):
+            aggregator.distribution()
+
+
+class TestAggregationBeatsSingleFrameDecisions(unittest.TestCase):
+    def test_aggregation_beats_first_crop_and_majority_vote_on_noisy_tracks(self) -> None:
+        rng = np.random.default_rng(1234)
+        labels = [f"class_{index}" for index in range(_NUM_CLASSES)]
+        config = AggregationConfig(min_crop_px=0, stable_samples=15, max_samples_per_track=15)
+        correct = {"first": 0, "vote": 0, "aggregate": 0}
+        per_crop_correct = 0
+        tracks, crops_per_track = 300, 12
+
+        for _ in range(tracks):
+            outputs = []
+            for _ in range(crops_per_track):
+                scores = _noisy_scores(rng, _TRUE_INDEX, _NUM_CLASSES)
+                prediction = labels[int(scores.argmax())]
+                per_crop_correct += prediction == labels[_TRUE_INDEX]
+                outputs.append(CropOutput(prediction, 100, dict(zip(labels, scores))))
+            correct["first"] += first_crop_strategy(outputs) == labels[_TRUE_INDEX]
+            correct["vote"] += majority_vote_strategy(outputs) == labels[_TRUE_INDEX]
+            correct["aggregate"] += aggregate_strategy(outputs, config) == labels[_TRUE_INDEX]
+
+        # Sanity: single crops really are unreliable in this simulation.
+        self.assertLess(per_crop_correct / (tracks * crops_per_track), 0.5)
+        self.assertGreater(correct["aggregate"], correct["vote"])
+        self.assertGreater(correct["vote"], correct["first"])
+        self.assertGreater(correct["aggregate"] / tracks, 0.75)
+
+
+class TestCropSampleWeight(unittest.TestCase):
+    def test_small_and_blurry_crops_weigh_less(self) -> None:
+        config = AggregationConfig()
+        rng = np.random.default_rng(0)
+        sharp = rng.integers(0, 255, (160, 160, 3), dtype=np.uint8)
+        blurry = cv2.GaussianBlur(sharp, (31, 31), 10)
+        small = sharp[:64, :64]
+
+        self.assertEqual(crop_sample_weight(sharp, config), 1.0)
+        self.assertLess(crop_sample_weight(small, config), crop_sample_weight(sharp, config))
+        self.assertLess(crop_sample_weight(blurry, config), crop_sample_weight(sharp, config))
+        flat = np.zeros((160, 160, 3), dtype=np.uint8)
+        self.assertEqual(crop_sample_weight(flat, config), config.min_sample_weight)
+
+
+class TestScoresFromClassification(unittest.TestCase):
+    def test_identify_result_becomes_distribution_with_same_top_class(self) -> None:
+        scores = _scores_from_classification(
+            {
+                "manufacturer": "DJI",
+                "model_id": "dji_air_3",
+                "identification_level": "exact_model",
+                "confidence": 0.05,
+            },
+            _DRONE_CANDIDATES,
+        )
+        self.assertEqual(int(scores.argmax()), _TRUE_INDEX)
+
+    def test_unknown_model_id_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            _scores_from_classification(
+                {
+                    "manufacturer": "Acme",
+                    "model_id": "acme_1",
+                    "identification_level": "exact_model",
+                    "confidence": 0.5,
+                },
+                _DRONE_CANDIDATES,
+            )
+
+
+class TestRuntimeAggregation(unittest.TestCase):
+    def _run_frames(self, runtime: AsyncDroneIdentificationRuntime, detections, frames: int) -> None:
+        for _ in range(frames):
+            runtime.submit_new_tracks(_FRAME, detections)
+            # Let the single worker finish so every eligible frame can sample.
+            self.assertTrue(_wait_until(lambda: runtime.results_snapshot() is not None and not runtime._pending))
+
+    def test_samples_every_interval_and_converges_to_true_class(self) -> None:
+        identifier = _ScoringIdentifier(seed=7)
+        config = AggregationConfig(sample_interval_frames=3, max_samples_per_track=20, stable_samples=20)
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
+        try:
+            self._run_frames(runtime, [_detection("5")], 60)
+            self.assertEqual(identifier.calls, 20)
+            result = runtime.results_snapshot()["5"]
+            self.assertEqual(result["model_id"], "dji_air_3")
+            self.assertTrue(0.0 < result["confidence"] <= 1.0)
+            self.assertTrue(runtime._tracks["5"].finalized)
+        finally:
+            runtime.shutdown()
+
+    def test_interval_skips_frames_between_samples(self) -> None:
+        identifier = _ScoringIdentifier()
+        config = AggregationConfig(sample_interval_frames=5)
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
+        try:
+            self._run_frames(runtime, [_detection("5")], 11)
+            # Frames 1, 6 and 11.
+            self.assertEqual(identifier.calls, 3)
+        finally:
+            runtime.shutdown()
+
+    def test_stable_track_is_finalized_and_no_longer_sampled(self) -> None:
+        scores = np.full(_NUM_CLASSES, 0.01)
+        scores[_TRUE_INDEX] = 0.9
+        identifier = _FixedIdentifier(scores)
+        config = AggregationConfig(sample_interval_frames=1, stable_samples=3, max_samples_per_track=15)
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
+        try:
+            self._run_frames(runtime, [_detection("5")], 10)
+            self.assertEqual(identifier.calls, 3)
+            self.assertTrue(runtime._tracks["5"].finalized)
+            self.assertEqual(runtime.results_snapshot()["5"]["model_id"], "dji_air_3")
+        finally:
+            runtime.shutdown()
+
+    def test_estimate_is_available_before_finalization(self) -> None:
+        identifier = _ScoringIdentifier()
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier)
+        try:
+            self._run_frames(runtime, [_detection("5")], 1)
+            self.assertIn("5", runtime.labels_snapshot())
+            self.assertFalse(runtime._tracks["5"].finalized)
+        finally:
+            runtime.shutdown()
+
+    def test_small_crops_are_skipped(self) -> None:
+        identifier = _ScoringIdentifier()
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier)
+        try:
+            # A 40 px box pads to 52 px, below the 64 px default.
+            self._run_frames(runtime, [_detection("5", size=40)], 6)
+            self.assertEqual(identifier.calls, 0)
+            self.assertEqual(runtime.results_snapshot(), {})
+        finally:
+            runtime.shutdown()
+
+    def test_invalid_scores_are_logged_and_ignored(self) -> None:
+        identifier = _FixedIdentifier(np.array([0.5, 0.5]))  # wrong length
+        config = AggregationConfig(sample_interval_frames=1, max_samples_per_track=2)
+        runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
+        try:
+            with self.assertLogs("agents.drone_identification", level="ERROR"):
+                self._run_frames(runtime, [_detection("5")], 4)
+            self.assertEqual(identifier.calls, 2)
+            self.assertEqual(runtime.results_snapshot(), {})
+            self.assertTrue(runtime._tracks["5"].finalized)
+        finally:
+            runtime.shutdown()
+
+    def test_cache_pruning_never_evicts_a_pending_track(self) -> None:
+        release = Event()
+        started = Event()
+
+        class _Blocking(_ScoringIdentifier):
+            def class_scores(self, crop: np.ndarray) -> np.ndarray:
+                started.set()
+                release.wait(timeout=2.0)
+                return super().class_scores(crop)
+
+        identifier = _Blocking()
+        runtime = AsyncDroneIdentificationRuntime(
+            identifier_factory=lambda: identifier,
+            max_pending_tasks=4,
+            max_cached_tracks=2,
+            config=AggregationConfig(sample_interval_frames=1),
+        )
+        try:
+            runtime.submit_new_tracks(_FRAME, [_detection("a")])
+            self.assertTrue(started.wait(timeout=1.0))
+            runtime.submit_new_tracks(_FRAME, [_detection("b"), _detection("c"), _detection("d")])
+            with runtime._lock:
+                # Every track has a pending future, so none could be evicted.
+                self.assertEqual(set(runtime._tracks), {"a", "b", "c", "d"})
+            release.set()
+            # results_snapshot() collects finished futures, so call it before checking _pending.
+            self.assertTrue(_wait_until(lambda: len(runtime.results_snapshot()) == 2 and not runtime._pending))
+            with runtime._lock:
+                self.assertEqual(list(runtime._tracks), ["c", "d"])
+        finally:
+            release.set()
+            runtime.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

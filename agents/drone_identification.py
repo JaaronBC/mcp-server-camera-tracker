@@ -6,8 +6,10 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from math import ceil, floor, isfinite
 from threading import Lock
-from typing import Any, Callable, Iterable, Literal, Protocol, TypedDict
+from typing import Any, Callable, Iterable, Literal, Protocol, Sequence, TypedDict
 
+import cv2
+import numpy as np
 import open_clip
 import torch
 from PIL import Image, ImageOps
@@ -131,6 +133,9 @@ def _format_drone_label(
 
 
 class DroneIdentificationModel(Protocol):
+    """A crop classifier. It may also provide `class_scores(crop)`, returning
+    probabilities over `_DRONE_CANDIDATES`; the runtime prefers it when present."""
+
     def identify(self, image_crop: Any) -> DroneClassificationResult: ...
 
 
@@ -153,7 +158,8 @@ class DroneIdentifier:
             self.text_features = self.model.encode_text(text_tokens)
             self.text_features /= self.text_features.norm(dim=-1, keepdim=True)
 
-    def identify(self, image_crop: Any) -> DroneClassificationResult:
+    def class_scores(self, image_crop: Any) -> np.ndarray:
+        """Probabilities over `drone_candidates`, in candidate order."""
         if image_crop is None or getattr(image_crop, "ndim", 0) != 3:
             raise ValueError("Drone identification requires a color image crop.")
         if image_crop.shape[0] == 0 or image_crop.shape[1] == 0 or image_crop.shape[2] < 3:
@@ -168,14 +174,17 @@ class DroneIdentifier:
             image_features /= image_features.norm(dim=-1, keepdim=True)
             logits = self.model.logit_scale.exp() * image_features @ self.text_features.T
             scores = logits.softmax(dim=-1)[0]
+        return scores.detach().float().cpu().numpy().astype(np.float64)
 
-        best_index = int(scores.argmax().item())
+    def identify(self, image_crop: Any) -> DroneClassificationResult:
+        scores = self.class_scores(image_crop)
+        best_index = int(scores.argmax())
         candidate = self.drone_candidates[best_index]
         return {
             "manufacturer": candidate.manufacturer,
             "model_id": candidate.model_id,
             "identification_level": candidate.identification_level,
-            "confidence": float(scores[best_index].item()),
+            "confidence": float(scores[best_index]),
         }
 
 
@@ -211,13 +220,173 @@ def _crop_detection(frame: Any, bbox: Any) -> Any | None:
     return frame[y1:y2, x1:x2].copy()
 
 
+@dataclass(frozen=True)
+class AggregationConfig:
+    """How the runtime samples and combines crops for each track."""
+
+    # Sample a track at most once every N calls to submit_new_tracks.
+    sample_interval_frames: int = 5
+    # Stop sampling a track after this many crops.
+    max_samples_per_track: int = 15
+    # Skip crops whose short side (after context padding) is below this, in px.
+    min_crop_px: int = 64
+    # Finalize once the aggregated top class is unchanged for this many samples.
+    stable_samples: int = 5
+    # Crops whose short side reaches this size get full size weight.
+    full_weight_crop_px: int = 128
+    # Variance of the Laplacian at which a crop gets full sharpness weight.
+    full_weight_sharpness: float = 100.0
+    # Lower bound on a sample's weight, so poor crops still count a little.
+    min_sample_weight: float = 0.1
+
+    def __post_init__(self) -> None:
+        for name in (
+            "sample_interval_frames",
+            "max_samples_per_track",
+            "stable_samples",
+            "full_weight_crop_px",
+        ):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1")
+        if self.min_crop_px < 0:
+            raise ValueError("min_crop_px must not be negative")
+        if self.full_weight_sharpness <= 0 or not 0 < self.min_sample_weight <= 1:
+            raise ValueError("invalid sample weighting parameters")
+
+
+_MIN_PROBABILITY = 1e-6
+
+
+class ScoreAggregator:
+    """Combines per-crop class probabilities as a weighted geometric mean.
+
+    Summing weighted log-probabilities rewards a class that is consistently
+    likely across crops, rather than one that wins a few crops outright.
+    """
+
+    def __init__(self, num_classes: int) -> None:
+        if num_classes < 1:
+            raise ValueError("num_classes must be at least 1")
+        self._log_sum = np.zeros(num_classes, dtype=np.float64)
+        self._weight_sum = 0.0
+        self.samples = 0
+        self.stable_count = 0
+        self._last_top: int | None = None
+
+    def add(self, probabilities: Any, weight: float) -> None:
+        scores = np.asarray(probabilities, dtype=np.float64)
+        if scores.shape != self._log_sum.shape:
+            raise ValueError(f"expected {self._log_sum.shape[0]} class scores, got shape {scores.shape}")
+        if not np.all(np.isfinite(scores)) or np.any(scores < 0) or scores.sum() <= 0:
+            raise ValueError("class scores must be finite, non-negative and not all zero")
+        if not isfinite(weight) or weight <= 0:
+            raise ValueError("sample weight must be positive and finite")
+
+        scores = np.clip(scores / scores.sum(), _MIN_PROBABILITY, 1.0)
+        self._log_sum += weight * np.log(scores)
+        self._weight_sum += weight
+        self.samples += 1
+
+        top = self.top_index
+        self.stable_count = self.stable_count + 1 if top == self._last_top else 1
+        self._last_top = top
+
+    def distribution(self) -> np.ndarray:
+        if self.samples == 0:
+            raise ValueError("no samples aggregated")
+        mean_log = self._log_sum / self._weight_sum
+        exponentiated = np.exp(mean_log - mean_log.max())
+        return exponentiated / exponentiated.sum()
+
+    @property
+    def top_index(self) -> int:
+        return int(self.distribution().argmax())
+
+
+def crop_sample_weight(crop: Any, config: AggregationConfig) -> float:
+    """Weight a crop by its size and sharpness (variance of the Laplacian)."""
+    short_side = min(crop.shape[:2])
+    size_factor = min(1.0, short_side / config.full_weight_crop_px)
+    gray = cv2.cvtColor(np.ascontiguousarray(crop[:, :, :3]), cv2.COLOR_BGR2GRAY)
+    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    sharpness_factor = min(1.0, sharpness / config.full_weight_sharpness)
+    return max(config.min_sample_weight, size_factor * sharpness_factor)
+
+
+def _is_valid_classification(result: Any) -> bool:
+    if not isinstance(result, dict):
+        return False
+    manufacturer = result.get("manufacturer")
+    model_id = result.get("model_id")
+    identification_level = result.get("identification_level")
+    confidence = result.get("confidence")
+    if manufacturer is not None and not isinstance(manufacturer, str):
+        return False
+    if model_id is not None and not isinstance(model_id, str):
+        return False
+    if identification_level not in {"exact_model", "model_family", "unknown"}:
+        return False
+    if not isinstance(confidence, (int, float)):
+        return False
+    if not isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+        return False
+    if identification_level == "unknown":
+        return manufacturer is None and model_id is None
+    return bool(manufacturer and model_id)
+
+
+def _scores_from_classification(
+    result: Any,
+    candidates: Sequence[_DroneCandidate],
+) -> np.ndarray:
+    """Turn an identify() result into class scores for identifiers without class_scores().
+
+    The predicted candidate gets the reported confidence and the rest is spread
+    evenly over the other candidates.
+    """
+    if not _is_valid_classification(result):
+        raise ValueError("invalid classification result")
+    index = next(
+        (i for i, candidate in enumerate(candidates) if candidate.model_id == result["model_id"]),
+        None,
+    )
+    if index is None:
+        raise ValueError(f"unknown model_id {result['model_id']!r}")
+    confidence = float(result["confidence"])
+    if len(candidates) == 1:
+        return np.ones(1)
+    rest = (1.0 - confidence) / (len(candidates) - 1)
+    if rest >= confidence:
+        rest = confidence / 2 if confidence > 0 else 0.0
+    scores = np.full(len(candidates), rest, dtype=np.float64)
+    scores[index] = max(confidence, _MIN_PROBABILITY)
+    return scores
+
+
+@dataclass
+class _TrackState:
+    aggregator: ScoreAggregator
+    submitted: int = 0
+    last_submit_frame: int | None = None
+    finalized: bool = False
+
+
 class AsyncDroneIdentificationRuntime:
+    """Identifies drone models per track from several crops, off the tracking thread.
+
+    Each track is sampled every `config.sample_interval_frames` calls to
+    `submit_new_tracks` until its aggregated top class has been stable for
+    `config.stable_samples` samples or `config.max_samples_per_track` crops have
+    been submitted. The snapshots always return the current best estimate.
+    """
+
     def __init__(
         self,
         *,
         identifier_factory: Callable[[], DroneIdentificationModel] = DroneIdentifier,
         max_pending_tasks: int = 8,
         max_cached_tracks: int = 1024,
+        config: AggregationConfig | None = None,
     ) -> None:
         self._identifier_factory = identifier_factory
         self._identifier: DroneIdentificationModel | None = None
@@ -225,16 +394,22 @@ class AsyncDroneIdentificationRuntime:
             max_workers=1,
             thread_name_prefix="drone-identification",
         )
+        self._config = config or AggregationConfig()
+        self._candidates = _DRONE_CANDIDATES
         self._max_pending_tasks = max(1, int(max_pending_tasks))
         self._max_cached_tracks = max(1, int(max_cached_tracks))
-        self._pending: dict[str, Future[DroneIdentificationResult]] = {}
-        self._attempted_track_ids: OrderedDict[str, None] = OrderedDict()
-        self._drone_results_by_track: OrderedDict[str, DroneIdentificationResult] = OrderedDict()
+        self._pending: dict[str, Future[tuple[np.ndarray, float]]] = {}
+        self._tracks: OrderedDict[str, _TrackState] = OrderedDict()
+        self._frame_index = 0
         self._lock = Lock()
         self._closed = False
 
     def submit_new_tracks(self, frame: Any, detections: Iterable[Any]) -> None:
         self._collect_completed()
+        with self._lock:
+            self._frame_index += 1
+            frame_index = self._frame_index
+
         for detection in detections:
             track_id = getattr(detection, "yolo_track_id", None)
             if not isinstance(track_id, str) or not track_id.strip():
@@ -242,45 +417,44 @@ class AsyncDroneIdentificationRuntime:
             track_id = track_id.strip()
 
             with self._lock:
-                if (
-                    self._closed
-                    or track_id in self._attempted_track_ids
-                    or len(self._pending) >= self._max_pending_tasks
-                ):
+                if not self._wants_sample_locked(track_id, frame_index):
                     continue
 
             crop = _crop_detection(frame, getattr(detection, "pixel_bbox", None))
-            if crop is None:
+            if crop is None or min(crop.shape[:2]) < self._config.min_crop_px:
                 continue
 
             with self._lock:
-                if (
-                    self._closed
-                    or track_id in self._attempted_track_ids
-                    or len(self._pending) >= self._max_pending_tasks
-                ):
+                if not self._wants_sample_locked(track_id, frame_index):
                     continue
-                self._attempted_track_ids[track_id] = None
-                self._pending[track_id] = self._executor.submit(
-                    self._identify_crop,
-                    track_id,
-                    crop,
-                )
+                state = self._tracks.get(track_id)
+                if state is None:
+                    state = _TrackState(ScoreAggregator(len(self._candidates)))
+                    self._tracks[track_id] = state
+                state.submitted += 1
+                state.last_submit_frame = frame_index
+                self._tracks.move_to_end(track_id)
+                self._pending[track_id] = self._executor.submit(self._score_crop, crop)
                 self._prune_cache_locked()
 
     def results_snapshot(self) -> dict[str, DroneIdentificationResult]:
         self._collect_completed()
         with self._lock:
-            return {
-                track_id: {
-                    "track_id": result["track_id"],
-                    "manufacturer": result["manufacturer"],
-                    "model_id": result["model_id"],
-                    "identification_level": result["identification_level"],
-                    "confidence": result["confidence"],
+            results: dict[str, DroneIdentificationResult] = {}
+            for track_id, state in self._tracks.items():
+                if state.aggregator.samples == 0:
+                    continue
+                distribution = state.aggregator.distribution()
+                best_index = int(distribution.argmax())
+                candidate = self._candidates[best_index]
+                results[track_id] = {
+                    "track_id": track_id,
+                    "manufacturer": candidate.manufacturer,
+                    "model_id": candidate.model_id,
+                    "identification_level": candidate.identification_level,
+                    "confidence": float(distribution[best_index]),
                 }
-                for track_id, result in self._drone_results_by_track.items()
-            }
+            return results
 
     def labels_snapshot(self) -> dict[str, str]:
         labels: dict[str, str] = {}
@@ -305,13 +479,31 @@ class AsyncDroneIdentificationRuntime:
             self._closed = True
         self._executor.shutdown(wait=False, cancel_futures=True)
 
-    def _identify_crop(self, track_id: str, crop: Any) -> DroneIdentificationResult:
+    def _wants_sample_locked(self, track_id: str, frame_index: int) -> bool:
+        if (
+            self._closed
+            or track_id in self._pending
+            or len(self._pending) >= self._max_pending_tasks
+        ):
+            return False
+        state = self._tracks.get(track_id)
+        if state is None:
+            return True
+        if state.finalized or state.submitted >= self._config.max_samples_per_track:
+            return False
+        return (
+            state.last_submit_frame is None
+            or frame_index - state.last_submit_frame >= self._config.sample_interval_frames
+        )
+
+    def _score_crop(self, crop: Any) -> tuple[np.ndarray, float]:
         if self._identifier is None:
             self._identifier = self._identifier_factory()
-        return {
-            "track_id": track_id,
-            **self._identifier.identify(crop),
-        }
+        weight = crop_sample_weight(crop, self._config)
+        class_scores = getattr(self._identifier, "class_scores", None)
+        if callable(class_scores):
+            return np.asarray(class_scores(crop), dtype=np.float64), weight
+        return _scores_from_classification(self._identifier.identify(crop), self._candidates), weight
 
     def _collect_completed(self) -> None:
         with self._lock:
@@ -319,56 +511,43 @@ class AsyncDroneIdentificationRuntime:
                 if not future.done():
                     continue
                 self._pending.pop(track_id, None)
-                try:
-                    results = future.result()
-                except Exception:
-                    LOGGER.exception("Drone identification failed for track %s", track_id)
+                state = self._tracks.get(track_id)
+                if state is None or future.cancelled():
                     continue
-
-                if not self._is_valid_result(results, track_id):
+                try:
+                    scores, weight = future.result()
+                    state.aggregator.add(scores, weight)
+                except ValueError:
                     LOGGER.error(
                         "Drone identification returned an invalid result for track %s",
                         track_id,
                     )
-                    continue
+                except Exception:
+                    LOGGER.exception("Drone identification failed for track %s", track_id)
 
-                self._drone_results_by_track[track_id] = results
-                self._drone_results_by_track.move_to_end(track_id)
+                if (
+                    state.aggregator.stable_count >= self._config.stable_samples
+                    or state.submitted >= self._config.max_samples_per_track
+                ):
+                    state.finalized = True
             self._prune_cache_locked()
 
     @staticmethod
     def _is_valid_result(result: Any, track_id: str) -> bool:
         if not isinstance(result, dict) or result.get("track_id") != track_id:
             return False
-        manufacturer = result.get("manufacturer")
-        model_id = result.get("model_id")
-        identification_level = result.get("identification_level")
-        confidence = result.get("confidence")
-        if manufacturer is not None and not isinstance(manufacturer, str):
-            return False
-        if model_id is not None and not isinstance(model_id, str):
-            return False
-        if identification_level not in {"exact_model", "model_family", "unknown"}:
-            return False
-        if not isinstance(confidence, (int, float)):
-            return False
-        if not isfinite(confidence) or not 0.0 <= confidence <= 1.0:
-            return False
-        if identification_level == "unknown":
-            return manufacturer is None and model_id is None
-        return bool(manufacturer and model_id)
+        return _is_valid_classification(result)
 
     def _prune_cache_locked(self) -> None:
-        while len(self._attempted_track_ids) > self._max_cached_tracks:
+        while len(self._tracks) > self._max_cached_tracks:
             oldest_track_id = next(
                 (
                     track_id
-                    for track_id in self._attempted_track_ids
+                    for track_id in self._tracks
                     if track_id not in self._pending
                 ),
                 None,
             )
             if oldest_track_id is None:
                 return
-            self._attempted_track_ids.pop(oldest_track_id, None)
-            self._drone_results_by_track.pop(oldest_track_id, None)
+            self._tracks.pop(oldest_track_id, None)
