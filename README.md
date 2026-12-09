@@ -30,6 +30,29 @@ prints that it is using the CPU fallback. Verify GPU support in the project envi
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
 ```
 
+### Drone model identification
+
+The dashboard identifies a persistent YOLO drone track using Google Cloud Vision Web Detection,
+then asks the configured OpenAI-compatible reasoning endpoint to resolve the product model. To
+enable image and product lookup, configure:
+
+- `GOOGLE_API_KEY` with Google Cloud Vision API access.
+- `GOOGLE_CSE_ID` with a Programmable Search Engine configured for product-specification search
+  (optional; without it, the system may identify a model but will not display size).
+- `OPENROUTER_API_KEY` and `OPENAI_BASE_URL` for the reasoning request.
+- `DRONE_IDENTIFICATION_AGENT_MODEL` (default: `gpt-oss-120b`).
+
+The system keeps the best crop from three YOLO observations, makes at most one image lookup per
+track, and bounds concurrent work to a single worker with two pending jobs. If the initial product
+search does not support dimensions, it makes at most one additional model-specific product search.
+Search results from any domain may be used. Dimensions quoted in a result snippet are shown as
+source-reported; if snippets do not state dimensions, the reasoning agent may provide a cautious
+estimated size from its product knowledge when its confidence is at least 0.6 and a search result
+supports the model match. Estimates are labeled `est.` in the feed and are not measurements inferred
+from pixel scale. Follow-up results and validated dimensions are cached by model. Image crops are
+sent to the configured Google Vision API. Tracks without a supported estimate show the model name
+and match confidence only.
+
 Mac:
 python3.13 -m venv .venv
 source .venv/bin/activate

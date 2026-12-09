@@ -355,9 +355,9 @@ def _publish_tracking_outputs(
     udp_socket,
     stable_identity_visualization_enabled: bool,
     display_identity_by_track: dict[str, dict[str, Any]] | None = None,
-    drone_labels_by_track: dict[str, str] | None = None,
+    drone_identifications_by_track: dict[str, dict[str, Any]] | None = None,
 ) -> None:
-    if stable_identity_visualization_enabled or drone_labels_by_track:
+    if stable_identity_visualization_enabled or drone_identifications_by_track:
         annotated = result.plot(labels=False)
     else:
         annotated = result.plot()
@@ -366,7 +366,7 @@ def _publish_tracking_outputs(
         tracking_candidates=tracking_candidates,
         stable_identity_visualization_enabled=stable_identity_visualization_enabled,
         display_identity_by_track=display_identity_by_track,
-        drone_labels_by_track=drone_labels_by_track,
+        drone_identifications_by_track=drone_identifications_by_track,
         result_names=getattr(result, "names", None),
     )
     commit_live_tracking_frame_state(
@@ -515,10 +515,10 @@ def _apply_stable_identity_webcam_overlays(
     tracking_candidates,
     stable_identity_visualization_enabled: bool,
     display_identity_by_track: dict[str, dict[str, Any]] | None,
-    drone_labels_by_track: dict[str, str] | None = None,
+    drone_identifications_by_track: dict[str, dict[str, Any]] | None = None,
     result_names: dict[int, str] | None = None,
 ) -> None:
-    if not stable_identity_visualization_enabled and not drone_labels_by_track:
+    if not stable_identity_visualization_enabled and not drone_identifications_by_track:
         return
 
     annotator = Annotator(frame, line_width=None, font_size=None, pil=False)
@@ -564,13 +564,69 @@ def _apply_stable_identity_webcam_overlays(
         identity_label = display_label if has_mapped_identity else f"id:{track_id}"
 
         label_parts = [class_name, identity_label]
-        drone_label = (
-            drone_labels_by_track.get(track_id)
-            if isinstance(drone_labels_by_track, dict)
+        drone_identification = (
+            drone_identifications_by_track.get(track_id)
+            if isinstance(drone_identifications_by_track, dict)
             else None
         )
-        if isinstance(drone_label, str) and drone_label.strip():
-            label_parts.append(drone_label.strip())
+        if isinstance(drone_identification, dict):
+            drone_model = drone_identification.get("model")
+            if (
+                isinstance(drone_model, str)
+                and drone_model.strip()
+                and drone_model.strip().casefold() != "unidentified drone"
+            ):
+                label_parts.append(drone_model.strip())
+            product_type = drone_identification.get("product_type")
+            if (
+                isinstance(product_type, str)
+                and product_type.strip()
+                and product_type.strip().casefold()
+                not in {"drone", "quadcopter", "uav", "aircraft"}
+                and (
+                    not isinstance(drone_model, str)
+                    or product_type.strip().casefold() not in drone_model.casefold()
+                )
+            ):
+                label_parts.append(f"type:{product_type.strip()}")
+            elif (
+                isinstance(drone_identification.get("manufacturer"), str)
+                and drone_identification["manufacturer"].strip()
+                and isinstance(drone_model, str)
+                and drone_model.strip().casefold() == "unidentified drone"
+            ):
+                label_parts.append(
+                    f"{drone_identification['manufacturer'].strip()} model unknown"
+                )
+            elif (
+                isinstance(drone_model, str)
+                and drone_model.strip().casefold() == "unidentified drone"
+            ):
+                label_parts.append("model unknown")
+            dimensions = drone_identification.get("dimensions_cm")
+            if isinstance(dimensions, dict):
+                try:
+                    length_cm = float(dimensions["length"])
+                    width_cm = float(dimensions["width"])
+                    height_cm = float(dimensions["height"])
+                except (KeyError, TypeError, ValueError):
+                    pass
+                else:
+                    if all(
+                        math.isfinite(value) and value > 0
+                        for value in (length_cm, width_cm, height_cm)
+                    ):
+                        size_prefix = (
+                            "est."
+                            if drone_identification.get("dimension_basis") == "model_estimate"
+                            else "approx"
+                        )
+                        label_parts.append(
+                            f"{size_prefix} {length_cm:g} x {width_cm:g} x {height_cm:g} cm"
+                        )
+            match_confidence = drone_identification.get("confidence")
+            if isinstance(match_confidence, (int, float)) and math.isfinite(float(match_confidence)):
+                label_parts.append(f"match {float(match_confidence):.2f}")
         if isinstance(confidence_text, str):
             label_parts.append(confidence_text)
         rendered_label = " ".join(label_parts)
@@ -1255,9 +1311,9 @@ def run_live_tracking_loop(
                 for candidate in tracking_candidates
                 if isinstance(candidate.yolo_track_id, str)
             }
-            drone_labels_by_track = {
-                track_id: label
-                for track_id, label in drone_identification_runtime.labels_snapshot().items()
+            drone_identifications_by_track = {
+                track_id: identification
+                for track_id, identification in drone_identification_runtime.labels_snapshot().items()
                 if track_id in visible_track_ids
             }
 
@@ -1329,7 +1385,7 @@ def run_live_tracking_loop(
                     TRACKING_STABLE_IDENTITY_VISUALIZATION_ENABLED
                 ),
                 display_identity_by_track=display_identity_by_track,
-                drone_labels_by_track=drone_labels_by_track,
+                drone_identifications_by_track=drone_identifications_by_track,
             )
             publish_ms = (time.perf_counter() - publish_started) * 1000.0
             frame_age_ms = max(

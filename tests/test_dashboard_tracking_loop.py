@@ -488,12 +488,58 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
                 udp_socket=None,
                 stable_identity_visualization_enabled=False,
                 display_identity_by_track={},
-                drone_labels_by_track={"12": "DJI Mini 4 Pro"},
+                drone_identifications_by_track={
+                    "12": {
+                        "model": "DJI Mini 4 Pro",
+                        "product_type": "foldable camera quadcopter",
+                        "status": "identified",
+                        "confidence": 0.91,
+                        "dimension_basis": "model_estimate",
+                        "dimensions_cm": {
+                            "length": 29.8,
+                            "width": 37.3,
+                            "height": 10.1,
+                        },
+                    }
+                },
             )
 
         self.assertEqual(fake_result.plot_calls[0].get("labels"), False)
         drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
-        self.assertIn("person id:12 DJI Mini 4 Pro 0.90", drawn_texts)
+        self.assertIn(
+            "person id:12 DJI Mini 4 Pro type:foldable camera quadcopter "
+            "est. 29.8 x 37.3 x 10.1 cm match 0.91 0.90",
+            drawn_texts,
+        )
+
+    def test_product_type_is_drawn_when_model_is_unidentified(self) -> None:
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        fake_annotator = _FakeAnnotator()
+        candidate = _candidate(
+            detection_id="det-14",
+            yolo_track_id="14",
+            timestamp=360.0,
+            detection_reference="fdet-14",
+        )
+
+        with patch.object(tracking_loop, "Annotator", return_value=fake_annotator):
+            tracking_loop._apply_stable_identity_webcam_overlays(
+                frame=frame,
+                tracking_candidates=[candidate],
+                stable_identity_visualization_enabled=False,
+                display_identity_by_track={},
+                result_names={0: "drone"},
+                drone_identifications_by_track={
+                    "14": {
+                        "model": "Unidentified drone",
+                        "product_type": "camera quadcopter",
+                        "status": "candidate",
+                    }
+                },
+            )
+
+        drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
+        self.assertIn("person id:14 type:camera quadcopter 0.90", drawn_texts)
 
     def test_stable_overlay_formats_provisional_confirmed_and_fallback_labels(self) -> None:
         frame = np.zeros((120, 160, 3), dtype=np.uint8)
