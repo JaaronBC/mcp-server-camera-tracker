@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
 import os
 import re
@@ -28,11 +29,24 @@ from ..orchestration.runtime.identity_snapshot_service import (
     find_identity_candidates,
     load_identity_snapshot,
 )
+from .tools.capabilities import (
+    TRACKING_ACTION_REQUEST_ADDITIONAL_TRACKING_EVIDENCE,
+    TRACKING_ACTION_REQUEST_IDENTITY_SNAPSHOT,
+    TRACKING_DECISION_ACTIONS,
+    TRACKING_DECISION_REQUEST_ACTIONS,
+    TRACKING_DECISION_TOOL_ALLOWLIST,
+    TRACKING_REQUEST_ACTION_TO_TOOL_NAME,
+    TRACKING_TOOL_GET_IDENTITY_SNAPSHOT,
+    TRACKING_TOOL_GET_TRACK_EVIDENCE_HISTORY,
+)
 
 TRACKING_VLM_MODEL = "qwen-3.8-27b"
 DEFAULT_OPENAI_BASE_URL = "https://128.171.10.83:9443/v1"
 DEFAULT_TRACKING_AGENT_MAX_OUTPUT_TOKENS = 384
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_TRACKING_VLM_DIAGNOSTICS_PATH = (
+    PROJECT_ROOT / "captures" / "diagnostics" / "tracking_vlm_attempt_diagnostics.jsonl"
+)
 DEFAULT_TRACKING_SKILL_PATH = PROJECT_ROOT / "skills" / "object-identity-tracking" / "runtime.md"
 TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK = (
     "You are a visual tracking agent for continuity-preserving identity association. "
@@ -364,6 +378,317 @@ def _resolve_tracking_max_output_tokens() -> int | None:
     )
 
 
+def _tracking_compact_decision_mode_enabled() -> bool:
+    return _env_flag_enabled("TRACKING_AGENT_COMPACT_DECISION_MODE")
+
+
+def _resolve_tracking_vlm_diagnostics_path() -> Path:
+    configured = os.getenv("TRACKING_VLM_ATTEMPT_DIAGNOSTICS_PATH")
+    if isinstance(configured, str) and configured.strip():
+        candidate = Path(configured.strip()).expanduser()
+        if not candidate.is_absolute():
+            return (PROJECT_ROOT / candidate).resolve()
+        return candidate.resolve()
+    return DEFAULT_TRACKING_VLM_DIAGNOSTICS_PATH
+
+
+def _append_tracking_vlm_attempt_diagnostic_record(payload: dict[str, object]) -> None:
+    path = _resolve_tracking_vlm_diagnostics_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
+
+
+def _is_usable_identity_proposal(proposal: VisualAssociationProposal) -> bool:
+    if not isinstance(proposal.proposed_app_identity_id, str) or not proposal.proposed_app_identity_id.strip():
+        return False
+    if not isinstance(proposal.detection_reference, str) or not proposal.detection_reference.strip():
+        return False
+    if not isinstance(proposal.identity_snapshot_generation, int):
+        return False
+    if not isinstance(proposal.identity_snapshot_version, int):
+        return False
+    if not isinstance(proposal.identity_resolution_status, str) or not proposal.identity_resolution_status.strip():
+        return False
+    if proposal.identity_resolution_status.strip().lower().startswith("unresolved"):
+        return False
+    return True
+
+
+def _collect_identity_diagnostic_details(
+    *,
+    raw_proposals: list[object] | None,
+    normalized_proposals: list[VisualAssociationProposal] | None,
+) -> dict[str, object]:
+    raw_items = raw_proposals if isinstance(raw_proposals, list) else []
+    normalized_items = normalized_proposals if isinstance(normalized_proposals, list) else []
+
+    raw_identity_candidate_count = sum(1 for item in raw_items if isinstance(item, dict))
+    normalized_identity_candidate_count = len(normalized_items)
+    usable_identity_proposal_count = sum(1 for item in normalized_items if _is_usable_identity_proposal(item))
+
+    normalized_by_detection_id: dict[str, VisualAssociationProposal] = {}
+    for proposal in normalized_items:
+        detection_id = proposal.detection_id
+        if isinstance(detection_id, str) and detection_id and detection_id not in normalized_by_detection_id:
+            normalized_by_detection_id[detection_id] = proposal
+
+    rejected_identity_candidate_count = 0
+    rejection_reasons: set[str] = set()
+
+    for raw_item in raw_items:
+        if not isinstance(raw_item, dict):
+            continue
+        has_identity_keys = any(
+            key in raw_item
+            for key in (
+                "proposed_app_identity_id",
+                "identity_evidence_refs",
+                "identity_snapshot_generation",
+                "identity_snapshot_version",
+                "identity_resolution_status",
+                "rejected_app_identity_ids",
+            )
+        )
+        if not has_identity_keys:
+            continue
+
+        detection_id = raw_item.get("detection_id")
+        normalized = (
+            normalized_by_detection_id.get(detection_id)
+            if isinstance(detection_id, str)
+            else None
+        )
+
+        if normalized is None:
+            rejected_identity_candidate_count += 1
+            rejection_reasons.add("identity_candidate_failed_normalization")
+            continue
+
+        if _is_usable_identity_proposal(normalized):
+            continue
+
+        rejected_identity_candidate_count += 1
+        if not isinstance(normalized.proposed_app_identity_id, str) or not normalized.proposed_app_identity_id.strip():
+            rejection_reasons.add("missing_proposed_app_identity_id")
+        if not isinstance(normalized.identity_snapshot_generation, int):
+            rejection_reasons.add("missing_identity_snapshot_generation")
+        if not isinstance(normalized.identity_snapshot_version, int):
+            rejection_reasons.add("missing_identity_snapshot_version")
+        if isinstance(normalized.identity_resolution_status, str) and normalized.identity_resolution_status:
+            if normalized.identity_resolution_status.startswith("unresolved"):
+                rejection_reasons.add(normalized.identity_resolution_status)
+        for uncertainty in normalized.uncertainties:
+            if isinstance(uncertainty, str) and uncertainty.startswith("identity_claim_"):
+                rejection_reasons.add(uncertainty)
+
+    return {
+        "raw_identity_candidate_count": raw_identity_candidate_count,
+        "normalized_identity_candidate_count": normalized_identity_candidate_count,
+        "usable_identity_proposal_count": usable_identity_proposal_count,
+        "rejected_identity_candidate_count": rejected_identity_candidate_count,
+        "rejection_reasons": sorted(rejection_reasons),
+    }
+
+
+def _sanitize_runtime_exception_class_name(error: Exception) -> str | None:
+    return _sanitize_provider_error_code(type(error).__name__)
+
+
+def _classify_runtime_exception_category(error: Exception) -> str:
+    status_code = getattr(error, "status_code", None)
+    if isinstance(status_code, int):
+        if status_code in {401, 403}:
+            return "auth_error"
+        if status_code == 429:
+            return "rate_limit"
+        if 500 <= status_code <= 599:
+            return "provider_server_error"
+        return "provider_http_error"
+
+    provider_code = _sanitize_provider_error_code(getattr(error, "code", None))
+    if provider_code is not None:
+        if "timeout" in provider_code:
+            return "provider_timeout"
+        if "rate" in provider_code and "limit" in provider_code:
+            return "rate_limit"
+        return "provider_error"
+
+    if isinstance(error, ConnectionError):
+        return "network_error"
+    if isinstance(error, OSError):
+        return "io_error"
+    return "runtime_exception"
+
+
+def _sanitize_validation_error_codes(error_codes: list[str] | None) -> list[str]:
+    if not isinstance(error_codes, list):
+        return []
+
+    output: list[str] = []
+    seen: set[str] = set()
+    for item in error_codes:
+        sanitized = _sanitize_provider_error_code(item)
+        if sanitized is None or sanitized in seen:
+            continue
+        seen.add(sanitized)
+        output.append(sanitized)
+    return output
+
+
+def _coerce_timestamp(value: Any) -> float | None:
+    if not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _sanitize_timing_markers(payload: dict[str, Any] | None) -> dict[str, float | None] | None:
+    if not isinstance(payload, dict):
+        return None
+
+    output: dict[str, float | None] = {}
+    for key in (
+        "runtime_candidate_submitted_at",
+        "runtime_worker_started_at",
+        "provider_request_started_at",
+        "provider_response_completed_at",
+        "provider_timeout_at",
+        "provider_error_at",
+        "observation_published_at",
+    ):
+        output[key] = _coerce_timestamp(payload.get(key))
+
+    if any(value is not None for value in output.values()):
+        return output
+    return None
+
+
+def _sanitize_request_metadata(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return None
+
+    output: dict[str, Any] = {}
+    model_identifier = payload.get("model_identifier")
+    if isinstance(model_identifier, str) and model_identifier.strip():
+        output["model_identifier"] = model_identifier.strip()
+
+    for key in (
+        "image_count",
+        "detection_count",
+        "output_token_limit",
+        "request_size_estimate_bytes",
+    ):
+        value = payload.get(key)
+        if isinstance(value, int):
+            output[key] = value
+
+    configured_timeout_seconds = payload.get("configured_timeout_seconds")
+    if isinstance(configured_timeout_seconds, (int, float)):
+        output["configured_timeout_seconds"] = float(configured_timeout_seconds)
+
+    for key in (
+        "follow_up_mcp_result_present",
+        "follow_up_evidence_refs_present",
+    ):
+        value = payload.get(key)
+        if isinstance(value, bool):
+            output[key] = value
+
+    for key in (
+        "follow_up_investigation_id",
+        "follow_up_request_id",
+        "follow_up_result_status",
+    ):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            output[key] = value.strip()
+
+    return output if output else None
+
+
+def _emit_tracking_vlm_attempt_diagnostic(
+    *,
+    attempt_id: str | None,
+    llm_correlation_id: str | None,
+    provider_outcome: str,
+    parse_status: str,
+    parse_error_code: str | None,
+    schema_status: str,
+    result_available: bool,
+    result_error_code: str | None,
+    finish_reason: str | None = None,
+    latency_ms: float | None = None,
+    usage: dict[str, int] | None = None,
+    raw_proposals: list[object] | None = None,
+    normalized_proposals: list[VisualAssociationProposal] | None = None,
+    decision_validation_error_codes: list[str] | None = None,
+    runtime_exception_class: str | None = None,
+    runtime_exception_category: str | None = None,
+    timing_markers: dict[str, Any] | None = None,
+    request_metadata: dict[str, Any] | None = None,
+) -> None:
+    identity_metrics = _collect_identity_diagnostic_details(
+        raw_proposals=raw_proposals,
+        normalized_proposals=normalized_proposals,
+    )
+    payload: dict[str, object] = {
+        "schema_version": "1.0",
+        "event_type": "tracking_vlm_attempt_completed",
+        "timestamp": time.time(),
+        "attempt_id": attempt_id,
+        "llm_correlation_id": llm_correlation_id,
+        "provider_outcome": provider_outcome,
+        "parse_status": parse_status,
+        "parse_error_code": parse_error_code,
+        "finish_reason": finish_reason,
+        "schema_status": schema_status,
+        "result_available": bool(result_available),
+        "result_error_code": result_error_code,
+        "latency_ms": latency_ms,
+        "usage": usage,
+        "decision_validation_error_codes": (
+            _sanitize_validation_error_codes(decision_validation_error_codes)
+            if isinstance(decision_validation_error_codes, list)
+            else None
+        ),
+        "runtime_exception_class": _sanitize_provider_error_code(runtime_exception_class),
+        "runtime_exception_category": _sanitize_provider_error_code(runtime_exception_category),
+        "raw_identity_candidate_count": identity_metrics["raw_identity_candidate_count"],
+        "normalized_identity_candidate_count": identity_metrics["normalized_identity_candidate_count"],
+        "usable_identity_proposal_count": identity_metrics["usable_identity_proposal_count"],
+        "rejected_identity_candidate_count": identity_metrics["rejected_identity_candidate_count"],
+        "rejection_reasons": identity_metrics["rejection_reasons"],
+        "timing_markers": _sanitize_timing_markers(timing_markers),
+        "request_metadata": _sanitize_request_metadata(request_metadata),
+    }
+    try:
+        _append_tracking_vlm_attempt_diagnostic_record(payload)
+    except Exception:
+        return
+
+
+def _emit_tracking_vlm_observation_timing_diagnostic(
+    *,
+    attempt_id: str | None,
+    llm_correlation_id: str | None,
+    timing_markers: dict[str, Any] | None,
+    request_metadata: dict[str, Any] | None,
+) -> None:
+    payload: dict[str, object] = {
+        "schema_version": "1.0",
+        "event_type": "tracking_vlm_observation_published",
+        "timestamp": time.time(),
+        "attempt_id": attempt_id,
+        "llm_correlation_id": llm_correlation_id,
+        "timing_markers": _sanitize_timing_markers(timing_markers),
+        "request_metadata": _sanitize_request_metadata(request_metadata),
+    }
+    try:
+        _append_tracking_vlm_attempt_diagnostic_record(payload)
+    except Exception:
+        return
+
+
 @dataclass(slots=True)
 class VisualTrackingAgentResult:
     available: bool
@@ -373,6 +698,10 @@ class VisualTrackingAgentResult:
     latency_ms: float | None
     error: str | None = None
     llm_correlation_id: str | None = None
+    decision: dict[str, Any] | None = None
+    attempt_id: str | None = None
+    timing_markers: dict[str, float | None] | None = None
+    request_metadata: dict[str, Any] | None = None
 
 
 class VisualTrackingAgentProtocol(Protocol):
@@ -383,6 +712,8 @@ class VisualTrackingAgentProtocol(Protocol):
         frame_reference: str | None,
         detections: list[DetectionCandidate],
         event_reasons: list[str] | None = None,
+        follow_up_context: dict[str, Any] | None = None,
+        runtime_timing: dict[str, Any] | None = None,
         request_timeout_seconds: float = 2.0,
     # Implements propose associations behavior for this module.
     ) -> VisualTrackingAgentResult: ...
@@ -414,6 +745,8 @@ class LLMVisualTrackingAgent:
         frame_reference: str | None,
         detections: list[DetectionCandidate],
         event_reasons: list[str] | None = None,
+        follow_up_context: dict[str, Any] | None = None,
+        runtime_timing: dict[str, Any] | None = None,
         request_timeout_seconds: float = 2.0,
     ) -> VisualTrackingAgentResult:
         # Implements propose associations behavior for this module.
@@ -456,6 +789,8 @@ class LLMVisualTrackingAgent:
                 "return_json_only": True,
             },
         }
+        if isinstance(follow_up_context, dict):
+            payload["investigation_follow_up"] = dict(follow_up_context)
         if identity_evidence_bundle is not None:
             payload["identity_candidate_evidence"] = identity_evidence_bundle
 
@@ -463,22 +798,104 @@ class LLMVisualTrackingAgent:
             {
                 "type": "text",
                 "text": (
-                    "Analyze visual continuity and propose track associations. "
-                    "Return JSON object with keys: proposals, uncertainty_flags, supporting_evidence. "
-                    "Each proposal should include detection_id, proposed_track_id, association_confidence, "
-                    "occlusion_likelihood, id_switch_risk, depth_conflict_flag, position_conflict_flag, "
-                    "uncertainties, supporting_evidence. When identity_candidate_evidence is provided, each proposal "
-                    "must also include detection_reference and should include proposed_app_identity_id (or null for inconclusive), "
-                    "rejected_app_identity_ids, identity_evidence_refs, identity_snapshot_generation, identity_snapshot_version, "
-                    "and identity_resolution_status. Preserve one proposal per detection requiring evaluation; "
-                    "do not omit detections because of output length. Keep uncertainty/supporting_evidence entries concise "
-                    "short phrases while preserving material information. Return JSON only, with no Markdown or extra explanation.\n"
-                    f"Structured input:\n{json.dumps(payload)}"
+                    (
+                        "Analyze visual continuity and propose conservative track associations. "
+                        "Return exactly one compact JSON object with top-level keys: proposals, uncertainty_flags, supporting_evidence. "
+                        "You may optionally include a top-level decision object with action, investigation_id, optional correlation_id, "
+                        "optional uncertainty/evidence_references/provenance/snapshot_constraints, and optional tool_requests. "
+                        "Allowed decision actions are: request_identity_snapshot, request_additional_tracking_evidence, "
+                        "propose_identity_association, inconclusive. "
+                        "Use request_identity_snapshot when identity continuity is plausible but current identity snapshot/candidate context is insufficient. "
+                        "Use request_additional_tracking_evidence when you need more historical evidence for a track before deciding. "
+                        "Use inconclusive when current evidence is insufficient or conflicting; include a concise reason and do not guess. "
+                        "Use propose_identity_association only when evidence supports a concrete association proposal. "
+                        "For request_identity_snapshot/request_additional_tracking_evidence/inconclusive decisions, do not emit actionable association proposals. "
+                        "Return no markdown, no commentary, and no prose outside JSON. "
+                        "Empty proposals are allowed when no supported association is available. "
+                        "For each proposal, include: detection_id, proposed_track_id, association_confidence, occlusion_likelihood, "
+                        "id_switch_risk, depth_conflict_flag, position_conflict_flag, uncertainties, supporting_evidence. "
+                        "When identity_candidate_evidence is provided and evidence_usable is true with candidate_lookup_state found/none, "
+                        "include detection_reference, proposed_app_identity_id (or null), rejected_app_identity_ids, identity_evidence_refs, "
+                        "identity_snapshot_generation, identity_snapshot_version, identity_resolution_status. "
+                        "If identity evidence is ambiguous, stale, missing, or otherwise unusable, do not force a match; "
+                        "set proposed_app_identity_id to null and use concise reason tags in identity_resolution_status and uncertainties. "
+                        "Keep uncertainty and evidence values short tag-like strings; avoid repeated descriptions.\n"
+                        if not _tracking_compact_decision_mode_enabled()
+                        else (
+                            "Return one compact JSON object only. Decision-first format is preferred. "
+                            "Allowed actions: request_identity_snapshot, request_additional_tracking_evidence, propose_identity_association, inconclusive. "
+                            "Semantic-first decision contract: provide action, target selector, concise reason/uncertainty, and optional evidence_bounds. "
+                            "For request_identity_snapshot, provide exactly one selector: app_identity_id or detection_reference. "
+                            "For request_additional_tracking_evidence, provide track_id. "
+                            "For inconclusive, provide a concise reason and no tool request. "
+                            "Runtime binds investigation_id, request_id, correlation_id, canonical tool_name, and canonical tool_requests structure. "
+                            "If you include explicit tool_name/tool/tool_request, it must exactly match action mapping or the decision is rejected. "
+                            "Tool mapping is strict: request_identity_snapshot -> get_identity_snapshot; request_additional_tracking_evidence -> get_track_evidence_history. "
+                            "If including provenance, it must be a flat object with non-empty string keys and scalar values only (string, number, boolean, or null); do not use nested objects or arrays. "
+                            "evidence_bounds must be an object when present. Supported identity-snapshot bounds: include_history, max_history_entries, max_candidates, min_source_generation, min_source_version, stale_after_seconds. "
+                            "Supported track-evidence bounds: max_messages, max_history_records, max_scan_records, now_timestamp. "
+                            "For initial decisions, prioritize one evidence request or inconclusive. "
+                            "For follow-up decisions, return propose_identity_association or inconclusive. "
+                            "Do not fabricate investigation_id, request_id, correlation_id, or evidence references. "
+                            "If trusted runtime identifiers are unavailable, you may omit them and runtime will bind IDs. "
+                            "Examples: {\"action\":\"request_identity_snapshot\",\"detection_reference\":\"<trusted_ref>\",\"evidence_bounds\":{\"include_history\":true,\"max_candidates\":4}}; {\"action\":\"request_additional_tracking_evidence\",\"track_id\":\"<trusted_track_id>\",\"evidence_bounds\":{\"max_messages\":5}}; {\"action\":\"inconclusive\",\"reason\":\"insufficient_evidence\",\"uncertainty\":[\"needs_more_evidence\"]}. "
+                            "Do not emit actionable proposals for evidence-request or inconclusive actions. "
+                            "Use short uncertainty tags and compact provenance fields.\n"
+                        )
+                    )
+                    + f"Structured input:\n{json.dumps(payload)}"
                 ),
             }
         ]
         if frame_reference:
             user_content.append({"type": "image_url", "image_url": {"url": frame_reference}})
+
+        max_output_tokens = _resolve_tracking_max_output_tokens()
+        request_size_estimate_bytes = (
+            len(self._system_prompt.encode("utf-8"))
+            + len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+            + (len(frame_reference.encode("utf-8")) if isinstance(frame_reference, str) else 0)
+        )
+        request_metadata = {
+            "model_identifier": self.model,
+            "image_count": 1 if isinstance(frame_reference, str) and frame_reference else 0,
+            "detection_count": len(detections),
+            "configured_timeout_seconds": float(request_timeout_seconds),
+            "output_token_limit": max_output_tokens,
+            "request_size_estimate_bytes": request_size_estimate_bytes,
+        }
+        if isinstance(follow_up_context, dict):
+            follow_up_investigation_id = _nonempty_str(follow_up_context.get("investigation_id"))
+            if follow_up_investigation_id is not None:
+                request_metadata["follow_up_investigation_id"] = follow_up_investigation_id
+            follow_up_request_id = _nonempty_str(follow_up_context.get("request_id"))
+            if follow_up_request_id is not None:
+                request_metadata["follow_up_request_id"] = follow_up_request_id
+            follow_up_result_status = _nonempty_str(follow_up_context.get("result_status"))
+            if follow_up_result_status is not None:
+                request_metadata["follow_up_result_status"] = follow_up_result_status
+            request_metadata["follow_up_mcp_result_present"] = isinstance(follow_up_context.get("mcp_result"), dict)
+            request_metadata["follow_up_evidence_refs_present"] = isinstance(
+                follow_up_context.get("evidence_references"),
+                dict,
+            )
+        timing_markers: dict[str, float | None] = {
+            "runtime_candidate_submitted_at": _coerce_timestamp(
+                runtime_timing.get("runtime_candidate_submitted_at")
+                if isinstance(runtime_timing, dict)
+                else None
+            ),
+            "runtime_worker_started_at": _coerce_timestamp(
+                runtime_timing.get("runtime_worker_started_at")
+                if isinstance(runtime_timing, dict)
+                else None
+            ),
+            "provider_request_started_at": None,
+            "provider_response_completed_at": None,
+            "provider_timeout_at": None,
+            "provider_error_at": None,
+            "observation_published_at": None,
+        }
 
         try:
             reservation = provider_call_budget.reserve_or_raise(provider_call_budget.ROLE_TRACKING_VLM)
@@ -492,6 +909,7 @@ class LLMVisualTrackingAgent:
                 error="vlm_budget_exhausted",
                 llm_correlation_id=request_correlation_id,
             )
+        attempt_id = getattr(reservation, "attempt_id", None)
         started = time.perf_counter()
         latency_instrumentation.emit_event(
             "llm_request_started",
@@ -509,7 +927,6 @@ class LLMVisualTrackingAgent:
             frame_reference_present=bool(frame_reference),
         )
         try:
-            max_output_tokens = _resolve_tracking_max_output_tokens()
             request_kwargs: dict[str, object] = {
                 "model": self.model,
                 "messages": [
@@ -522,15 +939,18 @@ class LLMVisualTrackingAgent:
             }
             if max_output_tokens is not None:
                 request_kwargs["max_tokens"] = max_output_tokens
+            timing_markers["provider_request_started_at"] = time.time()
             response = await asyncio.wait_for(
                 self._client.chat.completions.create(**request_kwargs),
                 timeout=request_timeout_seconds,
             )
+            timing_markers["provider_response_completed_at"] = time.time()
+            usage_payload = llm_call.extract_usage_dict(response)
             provider_call_budget.finalize_provider_call_attempt(
                 reservation,
                 outcome="ok",
                 latency_ms=(time.perf_counter() - started) * 1000.0,
-                usage=llm_call.extract_usage_dict(response),
+                usage=usage_payload,
             )
             latency_instrumentation.emit_event(
                 "llm_request_completed",
@@ -545,9 +965,10 @@ class LLMVisualTrackingAgent:
                 attempts_total=1,
                 correlation_id=request_correlation_id,
                 status="ok",
-                usage=llm_call.extract_usage_dict(response),
+                usage=usage_payload,
             )
         except asyncio.TimeoutError:
+            timing_markers["provider_timeout_at"] = time.time()
             provider_call_budget.finalize_provider_call_attempt(
                 reservation,
                 outcome="error",
@@ -569,6 +990,23 @@ class LLMVisualTrackingAgent:
                 status="error",
                 error_code="timeout",
             )
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="error",
+                parse_status="not_attempted",
+                parse_error_code=None,
+                schema_status="unknown",
+                result_available=False,
+                result_error_code="vlm_timeout",
+                finish_reason=None,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                usage=None,
+                raw_proposals=None,
+                normalized_proposals=None,
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+            )
             return VisualTrackingAgentResult(
                 available=False,
                 proposals=[],
@@ -577,8 +1015,12 @@ class LLMVisualTrackingAgent:
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error="vlm_timeout",
                 llm_correlation_id=request_correlation_id,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
             )
         except Exception as error:
+            timing_markers["provider_error_at"] = time.time()
             provider_call_budget.finalize_provider_call_attempt(
                 reservation,
                 outcome="error",
@@ -605,6 +1047,25 @@ class LLMVisualTrackingAgent:
                 error_code="runtime_error",
                 **exception_fields,
             )
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="error",
+                parse_status="not_attempted",
+                parse_error_code=None,
+                schema_status="unknown",
+                result_available=False,
+                result_error_code="vlm_unavailable",
+                finish_reason=None,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                usage=None,
+                raw_proposals=None,
+                normalized_proposals=None,
+                runtime_exception_class=_sanitize_runtime_exception_class_name(error),
+                runtime_exception_category=_classify_runtime_exception_category(error),
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+            )
             return VisualTrackingAgentResult(
                 available=False,
                 proposals=[],
@@ -613,10 +1074,32 @@ class LLMVisualTrackingAgent:
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error="vlm_unavailable",
                 llm_correlation_id=request_correlation_id,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
             )
 
         latency_ms = (time.perf_counter() - started) * 1000.0
+        finish_reason = str(getattr(response.choices[0], "finish_reason", "")) if response.choices else None
+        usage_payload = llm_call.extract_usage_dict(response)
         if not response.choices:
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="ok",
+                parse_status="parse_failed",
+                parse_error_code="vlm_empty_response",
+                schema_status="invalid",
+                result_available=False,
+                result_error_code="vlm_empty_response",
+                finish_reason=finish_reason,
+                latency_ms=latency_ms,
+                usage=usage_payload,
+                raw_proposals=None,
+                normalized_proposals=None,
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+            )
             return VisualTrackingAgentResult(
                 available=False,
                 proposals=[],
@@ -625,10 +1108,30 @@ class LLMVisualTrackingAgent:
                 latency_ms=latency_ms,
                 error="vlm_empty_response",
                 llm_correlation_id=request_correlation_id,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
             )
 
         content = response.choices[0].message.content or ""
         if getattr(response.choices[0], "finish_reason", None) == "length":
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="ok",
+                parse_status="parse_failed",
+                parse_error_code="vlm_output_truncated",
+                schema_status="invalid",
+                result_available=False,
+                result_error_code="vlm_output_truncated",
+                finish_reason=finish_reason,
+                latency_ms=latency_ms,
+                usage=usage_payload,
+                raw_proposals=None,
+                normalized_proposals=None,
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+            )
             return VisualTrackingAgentResult(
                 available=False,
                 proposals=[],
@@ -637,9 +1140,29 @@ class LLMVisualTrackingAgent:
                 latency_ms=latency_ms,
                 error="vlm_output_truncated",
                 llm_correlation_id=request_correlation_id,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
             )
         parsed = _extract_json_object(content)
         if parsed is None:
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="ok",
+                parse_status="parse_failed",
+                parse_error_code="vlm_invalid_json_response",
+                schema_status="invalid",
+                result_available=False,
+                result_error_code="vlm_invalid_json_response",
+                finish_reason=finish_reason,
+                latency_ms=latency_ms,
+                usage=usage_payload,
+                raw_proposals=None,
+                normalized_proposals=None,
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+            )
             return VisualTrackingAgentResult(
                 available=False,
                 proposals=[],
@@ -648,11 +1171,23 @@ class LLMVisualTrackingAgent:
                 latency_ms=latency_ms,
                 error="vlm_invalid_json_response",
                 llm_correlation_id=request_correlation_id,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
+            )
+
+        if _tracking_compact_decision_mode_enabled():
+            parsed = _normalize_compact_response_payload(
+                parsed,
+                request_correlation_id=request_correlation_id,
+                follow_up_context=follow_up_context,
+                detections=detections,
             )
 
         raw_proposals = parsed.get("proposals")
         uncertainty_flags = parsed.get("uncertainty_flags")
         supporting_evidence = parsed.get("supporting_evidence")
+        decision_payload, decision_errors = _validate_tracking_decision_payload(parsed.get("decision"))
 
         schema_complete = (
             isinstance(raw_proposals, list)
@@ -665,6 +1200,72 @@ class LLMVisualTrackingAgent:
             uncertainty_flags = []
         if not isinstance(supporting_evidence, list):
             supporting_evidence = []
+
+        if decision_errors:
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="ok",
+                parse_status="parsed",
+                parse_error_code="vlm_invalid_decision_contract",
+                schema_status="invalid",
+                result_available=False,
+                result_error_code="vlm_invalid_decision_contract",
+                finish_reason=finish_reason,
+                latency_ms=latency_ms,
+                usage=usage_payload,
+                raw_proposals=raw_proposals,
+                normalized_proposals=None,
+                decision_validation_error_codes=decision_errors,
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+            )
+            return VisualTrackingAgentResult(
+                available=False,
+                proposals=[],
+                uncertainty_flags=["vlm_invalid_decision_contract", *decision_errors],
+                supporting_evidence=[],
+                latency_ms=latency_ms,
+                error="vlm_invalid_decision_contract",
+                llm_correlation_id=request_correlation_id,
+                decision=None,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
+            )
+
+        if decision_payload is not None and _decision_disallows_actionable_proposals(decision_payload, raw_proposals):
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="ok",
+                parse_status="parsed",
+                parse_error_code="vlm_decision_proposal_conflict",
+                schema_status="invalid",
+                result_available=False,
+                result_error_code="vlm_decision_proposal_conflict",
+                finish_reason=finish_reason,
+                latency_ms=latency_ms,
+                usage=usage_payload,
+                raw_proposals=raw_proposals,
+                normalized_proposals=None,
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+            )
+            return VisualTrackingAgentResult(
+                available=False,
+                proposals=[],
+                uncertainty_flags=["vlm_decision_proposal_conflict"],
+                supporting_evidence=[],
+                latency_ms=latency_ms,
+                error="vlm_decision_proposal_conflict",
+                llm_correlation_id=request_correlation_id,
+                decision=None,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
+            )
+
         normalized_proposals: list[VisualAssociationProposal] = []
         detection_by_id = {
             candidate.detection_id: candidate
@@ -674,6 +1275,8 @@ class LLMVisualTrackingAgent:
         identity_evidence_by_detection_id: dict[str, dict[str, object]] | None = None
         evidence_snapshot_generation: int | None = None
         evidence_snapshot_version: int | None = None
+        evidence_snapshot_available: bool | None = None
+        eligible_identity_ids: set[str] | None = None
         if isinstance(identity_evidence_bundle, dict):
             per_detection = identity_evidence_bundle.get("per_detection")
             if isinstance(per_detection, list):
@@ -682,8 +1285,20 @@ class LLMVisualTrackingAgent:
                     for item in per_detection
                     if isinstance(item, dict) and isinstance(item.get("detection_id"), str)
                 }
+            identity_pool = identity_evidence_bundle.get("identity_pool")
+            if isinstance(identity_pool, list):
+                eligible_identity_ids = {
+                    item.get("app_identity_id")
+                    for item in identity_pool
+                    if isinstance(item, dict)
+                    and isinstance(item.get("app_identity_id"), str)
+                    and item.get("app_identity_id").strip()
+                }
             snapshot_payload = identity_evidence_bundle.get("snapshot")
             if isinstance(snapshot_payload, dict):
+                snapshot_available = snapshot_payload.get("available")
+                if isinstance(snapshot_available, bool):
+                    evidence_snapshot_available = snapshot_available
                 source_generation = snapshot_payload.get("source_generation")
                 if isinstance(source_generation, int):
                     evidence_snapshot_generation = source_generation
@@ -699,6 +1314,8 @@ class LLMVisualTrackingAgent:
                     identity_evidence_by_detection_id=identity_evidence_by_detection_id,
                     evidence_snapshot_generation=evidence_snapshot_generation,
                     evidence_snapshot_version=evidence_snapshot_version,
+                    evidence_snapshot_available=evidence_snapshot_available,
+                    eligible_identity_ids=eligible_identity_ids,
                 )
                 if normalized is not None:
                     normalized_proposals.append(normalized)
@@ -709,6 +1326,24 @@ class LLMVisualTrackingAgent:
         else:
             normalized_uncertainty_flags.append("schema_incomplete_response")
 
+        _emit_tracking_vlm_attempt_diagnostic(
+            attempt_id=attempt_id,
+            llm_correlation_id=request_correlation_id,
+            provider_outcome="ok",
+            parse_status="parsed",
+            parse_error_code=None,
+            schema_status=("complete" if schema_complete else "incomplete"),
+            result_available=True,
+            result_error_code=None,
+            finish_reason=finish_reason,
+            latency_ms=latency_ms,
+            usage=usage_payload,
+            raw_proposals=raw_proposals,
+            normalized_proposals=normalized_proposals,
+            timing_markers=timing_markers,
+            request_metadata=request_metadata,
+        )
+
         return VisualTrackingAgentResult(
             available=True,
             proposals=normalized_proposals,
@@ -716,7 +1351,27 @@ class LLMVisualTrackingAgent:
             supporting_evidence=[str(value) for value in supporting_evidence],
             latency_ms=latency_ms,
             llm_correlation_id=request_correlation_id,
+            decision=decision_payload,
+            attempt_id=attempt_id,
+            timing_markers=dict(timing_markers),
+            request_metadata=dict(request_metadata),
         )
+
+    async def aclose(self) -> None:
+        client = self._client
+        self._client = None
+        if client is None:
+            return
+
+        close_method = getattr(client, "aclose", None)
+        if close_method is None:
+            close_method = getattr(client, "close", None)
+        if close_method is None or not callable(close_method):
+            return
+
+        close_result = close_method()
+        if inspect.isawaitable(close_result):
+            await close_result
 
 
 class AsyncVisualTrackingRuntime:
@@ -735,6 +1390,8 @@ class AsyncVisualTrackingRuntime:
         self._pending_future: Future | None = None
         self._last_started_at = 0.0
         self._completed_observations: deque = deque()
+        self._worker_loop: asyncio.AbstractEventLoop | None = None
+        self._shutdown_started = False
 
     def _consume_completed_future_locked(self) -> None:
         pending_future = self._pending_future
@@ -756,12 +1413,15 @@ class AsyncVisualTrackingRuntime:
         frame_reference: str | None,
         detections: list[DetectionCandidate],
         event_reasons: list[str] | None = None,
+        follow_up_context: dict[str, Any] | None = None,
         request_timeout_seconds: float = 2.0,
         frame_reference_factory: Callable[[], str | None] | None = None,
         bypass_cadence: bool | None = None,
     ) -> bool:
         # Implements submit if needed behavior for this module.
         with self._lock:
+            if self._shutdown_started:
+                return False
             self._consume_completed_future_locked()
             if self._pending_future is not None and not self._pending_future.done():
                 return False
@@ -784,9 +1444,27 @@ class AsyncVisualTrackingRuntime:
                 frame_reference,
                 detections,
                 event_reasons or [],
+                (dict(follow_up_context) if isinstance(follow_up_context, dict) else None),
                 request_timeout_seconds,
+                float(now),
             )
             return True
+
+    @staticmethod
+    def _has_priority_event_reasons(event_reasons: list[str] | None) -> bool:
+        if not event_reasons:
+            return False
+
+        for reason in event_reasons:
+            if not isinstance(reason, str):
+                continue
+            normalized = reason.strip()
+            if not normalized:
+                continue
+            if normalized != "periodic_visual_continuity_check":
+                return True
+
+        return False
 
     def poll_latest_observation(self):
         # Implements poll latest observation behavior for this module.
@@ -803,7 +1481,24 @@ class AsyncVisualTrackingRuntime:
 
     def shutdown(self) -> None:
         # Implements shutdown behavior for this module.
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        cleanup_future: Future | None = None
+        with self._lock:
+            if self._shutdown_started:
+                return
+            self._shutdown_started = True
+            pending_future = self._pending_future
+            self._pending_future = None
+            if pending_future is not None and not pending_future.done():
+                pending_future.cancel()
+            cleanup_future = self._executor.submit(self._shutdown_worker_resources)
+
+        if cleanup_future is not None:
+            try:
+                cleanup_future.result()
+            except Exception:
+                pass
+
+        self._executor.shutdown(wait=True, cancel_futures=True)
 
     def _run_once(
         self,
@@ -812,23 +1507,53 @@ class AsyncVisualTrackingRuntime:
         frame_reference: str | None,
         detections: list[DetectionCandidate],
         event_reasons: list[str],
+        follow_up_context: dict[str, Any] | None,
         request_timeout_seconds: float,
+        runtime_candidate_submitted_at: float | None,
     ):
         # Runs once workflow steps and returns status outcomes.
-        result = asyncio.run(
-            self._agent.propose_associations(
-                frame_reference=frame_reference,
-                detections=detections,
-                event_reasons=event_reasons,
-                request_timeout_seconds=request_timeout_seconds,
-            )
-        )
+        runtime_worker_started_at = time.time()
+        call_kwargs: dict[str, Any] = {
+            "frame_reference": frame_reference,
+            "detections": detections,
+            "event_reasons": event_reasons,
+            "request_timeout_seconds": request_timeout_seconds,
+        }
+        try:
+            propose_signature = inspect.signature(self._agent.propose_associations)
+        except (TypeError, ValueError):
+            propose_signature = None
+
+        if isinstance(follow_up_context, dict):
+            if propose_signature is not None and "follow_up_context" in propose_signature.parameters:
+                call_kwargs["follow_up_context"] = follow_up_context
+
+        if propose_signature is not None and "runtime_timing" in propose_signature.parameters:
+            call_kwargs["runtime_timing"] = {
+                "runtime_candidate_submitted_at": _coerce_timestamp(runtime_candidate_submitted_at),
+                "runtime_worker_started_at": float(runtime_worker_started_at),
+            }
+
+        result = self._run_agent_call_on_worker_loop(call_kwargs)
 
         uncertainties = list(result.uncertainty_flags)
         if not result.available and result.error is not None:
             uncertainties.append(result.error)
+        if isinstance(follow_up_context, dict):
+            investigation_id = _nonempty_str(follow_up_context.get("investigation_id"))
+            request_id = _nonempty_str(follow_up_context.get("request_id"))
+            result_key = _nonempty_str(follow_up_context.get("idempotency_key"))
+            result_status = _nonempty_str(follow_up_context.get("result_status"))
+            if investigation_id is not None:
+                uncertainties.append(f"followup_investigation_id:{investigation_id}")
+            if request_id is not None:
+                uncertainties.append(f"followup_request_id:{request_id}")
+            if result_key is not None:
+                uncertainties.append(f"followup_result_key:{result_key}")
+            if result_status is not None:
+                uncertainties.append(f"followup_result_status:{result_status}")
 
-        return self._coordinator.build_tracking_agent_observation(
+        observation = self._coordinator.build_tracking_agent_observation(
             detections=detections,
             proposals=result.proposals,
             timestamp=now,
@@ -838,7 +1563,70 @@ class AsyncVisualTrackingRuntime:
             observation_id=observation_id,
             llm_correlation_id=result.llm_correlation_id,
             additional_uncertainties=uncertainties,
+            decision=result.decision,
         )
+
+        merged_timing_markers = (
+            dict(result.timing_markers)
+            if isinstance(result.timing_markers, dict)
+            else {}
+        )
+        if merged_timing_markers.get("runtime_candidate_submitted_at") is None:
+            merged_timing_markers["runtime_candidate_submitted_at"] = _coerce_timestamp(runtime_candidate_submitted_at)
+        if merged_timing_markers.get("runtime_worker_started_at") is None:
+            merged_timing_markers["runtime_worker_started_at"] = float(runtime_worker_started_at)
+        merged_timing_markers["observation_published_at"] = time.time()
+
+        _emit_tracking_vlm_observation_timing_diagnostic(
+            attempt_id=result.attempt_id,
+            llm_correlation_id=result.llm_correlation_id,
+            timing_markers=merged_timing_markers,
+            request_metadata=(
+                dict(result.request_metadata)
+                if isinstance(result.request_metadata, dict)
+                else None
+            ),
+        )
+
+        return observation
+
+    def _get_or_create_worker_loop(self) -> asyncio.AbstractEventLoop:
+        loop = self._worker_loop
+        if loop is not None and not loop.is_closed():
+            return loop
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._worker_loop = loop
+        return loop
+
+    def _run_agent_call_on_worker_loop(self, call_kwargs: dict[str, Any]) -> VisualTrackingAgentResult:
+        loop = self._get_or_create_worker_loop()
+        return loop.run_until_complete(self._agent.propose_associations(**call_kwargs))
+
+    def _shutdown_worker_resources(self) -> None:
+        loop = self._worker_loop
+        if loop is None or loop.is_closed():
+            return
+
+        async def _close_agent_resources() -> None:
+            close_method = getattr(self._agent, "aclose", None)
+            if close_method is None or not callable(close_method):
+                return
+            close_result = close_method()
+            if inspect.isawaitable(close_result):
+                await close_result
+
+        try:
+            loop.run_until_complete(_close_agent_resources())
+        except Exception:
+            pass
+        finally:
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:
+                pass
+            loop.close()
+            self._worker_loop = None
 
 
 def encode_frame_as_data_url(frame) -> str:
@@ -879,6 +1667,719 @@ def _extract_json_object(raw_text: str) -> dict | None:
     return None
 
 
+def _runtime_fallback_investigation_id(
+    *,
+    request_correlation_id: str | None,
+    follow_up_context: dict[str, Any] | None,
+    detections: list[DetectionCandidate] | None,
+) -> str | None:
+    if isinstance(follow_up_context, dict):
+        follow_up_investigation_id = _nonempty_str(follow_up_context.get("investigation_id"))
+        if follow_up_investigation_id is not None:
+            return follow_up_investigation_id
+
+    if request_correlation_id is None:
+        return None
+
+    first_detection_id: str | None = None
+    if isinstance(detections, list) and detections:
+        detection_id = getattr(detections[0], "detection_id", None)
+        if isinstance(detection_id, str):
+            first_detection_id = detection_id.strip() or None
+
+    if first_detection_id is not None:
+        return f"inv-{request_correlation_id}-{first_detection_id}"
+    return f"inv-{request_correlation_id}"
+
+
+def _runtime_fallback_request_id(
+    *,
+    request_correlation_id: str | None,
+    investigation_id: str | None,
+    action: str | None,
+    follow_up_context: dict[str, Any] | None,
+) -> str | None:
+    if isinstance(follow_up_context, dict):
+        follow_up_request_id = _nonempty_str(follow_up_context.get("request_id"))
+        if follow_up_request_id is not None:
+            return follow_up_request_id
+
+    if request_correlation_id is None:
+        return None
+
+    normalized_action = action if isinstance(action, str) and action.strip() else "request"
+    normalized_investigation = (
+        investigation_id if isinstance(investigation_id, str) and investigation_id.strip() else "unknown"
+    )
+    return f"req-{request_correlation_id}-{normalized_action}-{normalized_investigation}"
+
+
+def _normalize_uncertainty_for_decision(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip()
+        if normalized:
+            return [normalized]
+    return value
+
+
+def _inferred_tool_name_for_action(action: str | None) -> str | None:
+    if action is None:
+        return None
+    return TRACKING_REQUEST_ACTION_TO_TOOL_NAME.get(action)
+
+
+def _collect_semantic_selector(decision: dict[str, Any], key: str) -> Any:
+    value = decision.get(key)
+    if value is not None:
+        return value
+    target = decision.get("target")
+    if isinstance(target, dict):
+        return target.get(key)
+    return None
+
+
+def _collect_semantic_optional_bounds(decision: dict[str, Any], allowed_keys: set[str]) -> dict[str, Any]:
+    arguments: dict[str, Any] = {}
+
+    evidence_bounds = decision.get("evidence_bounds")
+    if isinstance(evidence_bounds, dict):
+        for key, value in evidence_bounds.items():
+            if isinstance(key, str):
+                arguments[key] = value
+
+    for key in allowed_keys:
+        if key in decision:
+            arguments[key] = decision.get(key)
+
+    return arguments
+
+
+def _build_semantic_tool_arguments(action: str | None, decision: dict[str, Any]) -> dict[str, Any] | None:
+    if action == "request_identity_snapshot":
+        arguments: dict[str, Any] = {}
+
+        app_identity_id = _collect_semantic_selector(decision, "app_identity_id")
+        detection_reference = _collect_semantic_selector(decision, "detection_reference")
+        if app_identity_id is not None:
+            arguments["app_identity_id"] = app_identity_id
+        if detection_reference is not None:
+            arguments["detection_reference"] = detection_reference
+
+        target = decision.get("target")
+        if isinstance(target, dict):
+            for key, value in target.items():
+                if not isinstance(key, str):
+                    continue
+                if key in {"app_identity_id", "detection_reference"}:
+                    continue
+                arguments[key] = value
+
+        arguments.update(
+            _collect_semantic_optional_bounds(
+                decision,
+                {
+                    "include_history",
+                    "max_history_entries",
+                    "max_candidates",
+                    "min_source_generation",
+                    "min_source_version",
+                    "stale_after_seconds",
+                    "investigation_id",
+                    "correlation_id",
+                },
+            )
+        )
+        return arguments
+
+    if action == "request_additional_tracking_evidence":
+        arguments = {}
+        track_id = _collect_semantic_selector(decision, "track_id")
+        if track_id is not None:
+            arguments["track_id"] = track_id
+
+        target = decision.get("target")
+        if isinstance(target, dict):
+            for key, value in target.items():
+                if not isinstance(key, str):
+                    continue
+                if key == "track_id":
+                    continue
+                arguments[key] = value
+
+        arguments.update(
+            _collect_semantic_optional_bounds(
+                decision,
+                {
+                    "max_messages",
+                    "max_history_records",
+                    "max_scan_records",
+                    "now_timestamp",
+                    "investigation_id",
+                    "correlation_id",
+                },
+            )
+        )
+        return arguments
+
+    return None
+
+
+def _normalize_compact_response_payload(
+    parsed: dict[str, Any],
+    *,
+    request_correlation_id: str | None,
+    follow_up_context: dict[str, Any] | None,
+    detections: list[DetectionCandidate] | None,
+) -> dict[str, Any]:
+    if not isinstance(parsed, dict):
+        return parsed
+
+    if isinstance(parsed.get("decision"), dict):
+        output = dict(parsed)
+        decision = dict(parsed.get("decision"))
+        trusted_follow_up_investigation_id = (
+            _nonempty_str(follow_up_context.get("investigation_id"))
+            if isinstance(follow_up_context, dict)
+            else None
+        )
+        trusted_follow_up_request_id = (
+            _nonempty_str(follow_up_context.get("request_id"))
+            if isinstance(follow_up_context, dict)
+            else None
+        )
+
+        if trusted_follow_up_investigation_id is not None:
+            decision["investigation_id"] = trusted_follow_up_investigation_id
+        else:
+            action = _nonempty_str(decision.get("action"))
+            if _nonempty_str(decision.get("investigation_id")) is None and action in {
+                "request_identity_snapshot",
+                "request_additional_tracking_evidence",
+            }:
+                fallback_investigation_id = _runtime_fallback_investigation_id(
+                    request_correlation_id=request_correlation_id,
+                    follow_up_context=follow_up_context,
+                    detections=detections,
+                )
+                if fallback_investigation_id is not None:
+                    decision["investigation_id"] = fallback_investigation_id
+        if _nonempty_str(decision.get("correlation_id")) is None and request_correlation_id is not None:
+            decision["correlation_id"] = request_correlation_id
+
+        decision_uncertainty = _normalize_uncertainty_for_decision(decision.get("uncertainty"))
+        if decision_uncertainty is not None:
+            decision["uncertainty"] = decision_uncertainty
+
+        tool_requests = decision.get("tool_requests")
+        if isinstance(tool_requests, list) and tool_requests:
+            action = _nonempty_str(decision.get("action"))
+            inferred_tool_name = _inferred_tool_name_for_action(action)
+            runtime_investigation_id = _nonempty_str(decision.get("investigation_id"))
+            fallback_request_id = _runtime_fallback_request_id(
+                request_correlation_id=request_correlation_id,
+                investigation_id=runtime_investigation_id,
+                action=action,
+                follow_up_context=follow_up_context,
+            )
+            normalized_requests: list[Any] = []
+            for item in tool_requests:
+                if not isinstance(item, dict):
+                    normalized_requests.append(item)
+                    continue
+
+                explicit_tool_name = _nonempty_str(item.get("tool_name"))
+                compact_tool_name = _nonempty_str(item.get("tool")) or _nonempty_str(item.get("name"))
+                supplied_tool_name = explicit_tool_name or compact_tool_name
+                if inferred_tool_name is not None:
+                    if supplied_tool_name is not None and supplied_tool_name != inferred_tool_name:
+                        tool_name = supplied_tool_name
+                    else:
+                        tool_name = inferred_tool_name
+                else:
+                    tool_name = supplied_tool_name
+
+                arguments = item.get("arguments")
+                if not isinstance(arguments, dict):
+                    arguments = item.get("tool_arguments")
+                if not isinstance(arguments, dict):
+                    arguments = item.get("args")
+                if not isinstance(arguments, dict):
+                    arguments = item.get("parameters")
+
+                normalized_requests.append(
+                    {
+                        "request_id": (
+                            _nonempty_str(item.get("request_id"))
+                            or _nonempty_str(item.get("id"))
+                            or _nonempty_str(item.get("requestId"))
+                            or trusted_follow_up_request_id
+                            or fallback_request_id
+                        ),
+                        "tool_name": tool_name,
+                        "arguments": arguments,
+                    }
+                )
+
+            decision["tool_requests"] = normalized_requests
+        else:
+            action = _nonempty_str(decision.get("action"))
+            inferred_tool_name = _inferred_tool_name_for_action(action)
+            semantic_arguments = _build_semantic_tool_arguments(action, decision)
+            explicit_semantic_tool_name = (
+                _nonempty_str(decision.get("tool_name"))
+                or _nonempty_str(decision.get("tool"))
+                or _nonempty_str(decision.get("name"))
+            )
+
+            if action in TRACKING_DECISION_REQUEST_ACTIONS and (
+                isinstance(semantic_arguments, dict) or explicit_semantic_tool_name is not None
+            ):
+                runtime_investigation_id = _nonempty_str(decision.get("investigation_id"))
+                fallback_request_id = _runtime_fallback_request_id(
+                    request_correlation_id=request_correlation_id,
+                    investigation_id=runtime_investigation_id,
+                    action=action,
+                    follow_up_context=follow_up_context,
+                )
+                if inferred_tool_name is not None:
+                    if explicit_semantic_tool_name is not None and explicit_semantic_tool_name != inferred_tool_name:
+                        normalized_tool_name = explicit_semantic_tool_name
+                    else:
+                        normalized_tool_name = inferred_tool_name
+                else:
+                    normalized_tool_name = explicit_semantic_tool_name
+
+                decision["tool_requests"] = [
+                    {
+                        "request_id": trusted_follow_up_request_id or fallback_request_id,
+                        "tool_name": normalized_tool_name,
+                        "arguments": semantic_arguments,
+                    }
+                ]
+
+        output["decision"] = decision
+        return output
+
+    action = _nonempty_str(parsed.get("action"))
+    if action is None:
+        return parsed
+
+    output: dict[str, Any] = {
+        "proposals": parsed.get("proposals") if isinstance(parsed.get("proposals"), list) else [],
+        "uncertainty_flags": parsed.get("uncertainty_flags") if isinstance(parsed.get("uncertainty_flags"), list) else [],
+        "supporting_evidence": parsed.get("supporting_evidence") if isinstance(parsed.get("supporting_evidence"), list) else [],
+    }
+
+    if not output["uncertainty_flags"] and isinstance(parsed.get("uncertainty"), list):
+        output["uncertainty_flags"] = parsed.get("uncertainty")
+    if not output["supporting_evidence"] and isinstance(parsed.get("evidence"), list):
+        output["supporting_evidence"] = parsed.get("evidence")
+
+    if not output["proposals"] and isinstance(parsed.get("proposal"), dict):
+        output["proposals"] = [parsed.get("proposal")]
+
+    decision: dict[str, Any] = {
+        "action": action,
+    }
+
+    for key in (
+        "investigation_id",
+        "correlation_id",
+        "reason",
+        "uncertainty",
+        "evidence_references",
+        "provenance",
+        "snapshot_constraints",
+    ):
+        if key in parsed:
+            decision[key] = parsed.get(key)
+
+    if _nonempty_str(decision.get("correlation_id")) is None and request_correlation_id is not None:
+        decision["correlation_id"] = request_correlation_id
+
+    decision_uncertainty = _normalize_uncertainty_for_decision(decision.get("uncertainty"))
+    if decision_uncertainty is not None:
+        decision["uncertainty"] = decision_uncertainty
+
+    trusted_follow_up_investigation_id = (
+        _nonempty_str(follow_up_context.get("investigation_id"))
+        if isinstance(follow_up_context, dict)
+        else None
+    )
+    if trusted_follow_up_investigation_id is not None:
+        decision["investigation_id"] = trusted_follow_up_investigation_id
+    elif _nonempty_str(decision.get("investigation_id")) is None and action in TRACKING_DECISION_REQUEST_ACTIONS:
+        fallback_investigation_id = _runtime_fallback_investigation_id(
+            request_correlation_id=request_correlation_id,
+            follow_up_context=follow_up_context,
+            detections=detections,
+        )
+        if fallback_investigation_id is not None:
+            decision["investigation_id"] = fallback_investigation_id
+
+    tool_request = parsed.get("tool_request")
+    if not isinstance(tool_request, dict):
+        maybe_name = parsed.get("tool_name")
+        if maybe_name is None:
+            maybe_name = parsed.get("tool")
+        if maybe_name is None:
+            maybe_name = parsed.get("name")
+        maybe_args = parsed.get("tool_arguments")
+        if maybe_args is None:
+            maybe_args = parsed.get("args")
+        if maybe_args is None:
+            maybe_args = parsed.get("parameters")
+        maybe_request_id = parsed.get("request_id")
+        if maybe_request_id is None:
+            maybe_request_id = parsed.get("id")
+        if maybe_request_id is None:
+            maybe_request_id = parsed.get("requestId")
+        if maybe_name is not None or maybe_args is not None or maybe_request_id is not None:
+            tool_request = {
+                "request_id": maybe_request_id,
+                "tool_name": maybe_name,
+                "arguments": maybe_args,
+            }
+
+    if isinstance(tool_request, dict):
+        tool_name = _nonempty_str(tool_request.get("tool_name"))
+        if tool_name is None:
+            tool_name = _nonempty_str(tool_request.get("tool")) or _nonempty_str(tool_request.get("name"))
+        inferred_tool_name = _inferred_tool_name_for_action(action)
+        if inferred_tool_name is not None:
+            if tool_name is not None and tool_name != inferred_tool_name:
+                pass
+            else:
+                tool_name = inferred_tool_name
+        elif tool_name is None:
+            tool_name = inferred_tool_name
+
+        runtime_investigation_id = _nonempty_str(decision.get("investigation_id"))
+        fallback_request_id = _runtime_fallback_request_id(
+            request_correlation_id=request_correlation_id,
+            investigation_id=runtime_investigation_id,
+            action=action,
+            follow_up_context=follow_up_context,
+        )
+        trusted_follow_up_request_id = (
+            _nonempty_str(follow_up_context.get("request_id"))
+            if isinstance(follow_up_context, dict)
+            else None
+        )
+
+        arguments = tool_request.get("arguments")
+        if not isinstance(arguments, dict):
+            arguments = tool_request.get("tool_arguments")
+        if not isinstance(arguments, dict):
+            arguments = tool_request.get("args")
+        if not isinstance(arguments, dict):
+            arguments = tool_request.get("parameters")
+        if not isinstance(arguments, dict):
+            semantic_arguments = _build_semantic_tool_arguments(action, parsed)
+            if isinstance(semantic_arguments, dict):
+                arguments = semantic_arguments
+
+        decision["tool_requests"] = [
+            {
+                "request_id": (
+                    _nonempty_str(tool_request.get("request_id"))
+                    or _nonempty_str(tool_request.get("id"))
+                    or _nonempty_str(tool_request.get("requestId"))
+                    or trusted_follow_up_request_id
+                    or fallback_request_id
+                ),
+                "tool_name": tool_name,
+                "arguments": arguments,
+            }
+        ]
+    elif action in TRACKING_DECISION_REQUEST_ACTIONS:
+        semantic_arguments = _build_semantic_tool_arguments(action, parsed)
+        explicit_semantic_tool_name = (
+            _nonempty_str(parsed.get("tool_name"))
+            or _nonempty_str(parsed.get("tool"))
+            or _nonempty_str(parsed.get("name"))
+        )
+        inferred_tool_name = _inferred_tool_name_for_action(action)
+        runtime_investigation_id = _nonempty_str(decision.get("investigation_id"))
+        fallback_request_id = _runtime_fallback_request_id(
+            request_correlation_id=request_correlation_id,
+            investigation_id=runtime_investigation_id,
+            action=action,
+            follow_up_context=follow_up_context,
+        )
+        trusted_follow_up_request_id = (
+            _nonempty_str(follow_up_context.get("request_id"))
+            if isinstance(follow_up_context, dict)
+            else None
+        )
+
+        if inferred_tool_name is not None:
+            if explicit_semantic_tool_name is not None and explicit_semantic_tool_name != inferred_tool_name:
+                normalized_tool_name = explicit_semantic_tool_name
+            else:
+                normalized_tool_name = inferred_tool_name
+        else:
+            normalized_tool_name = explicit_semantic_tool_name
+
+        if isinstance(semantic_arguments, dict) or normalized_tool_name is not None:
+            decision["tool_requests"] = [
+                {
+                    "request_id": trusted_follow_up_request_id or fallback_request_id,
+                    "tool_name": normalized_tool_name,
+                    "arguments": semantic_arguments,
+                }
+            ]
+
+    output["decision"] = decision
+    return output
+
+
+def _nonempty_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    return normalized if normalized else None
+
+
+def _validate_identity_snapshot_arguments(arguments: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    allowed_keys = {
+        "app_identity_id",
+        "detection_reference",
+        "include_history",
+        "max_history_entries",
+        "max_candidates",
+        "min_source_generation",
+        "min_source_version",
+        "stale_after_seconds",
+        "investigation_id",
+        "correlation_id",
+    }
+    unknown = sorted(key for key in arguments.keys() if key not in allowed_keys)
+    if unknown:
+        errors.append("decision_identity_snapshot_unknown_arguments")
+
+    app_identity_id = _nonempty_str(arguments.get("app_identity_id"))
+    detection_reference = _nonempty_str(arguments.get("detection_reference"))
+    if int(app_identity_id is not None) + int(detection_reference is not None) != 1:
+        errors.append("decision_identity_snapshot_selector_required")
+
+    include_history = arguments.get("include_history")
+    if include_history is not None and not isinstance(include_history, bool):
+        errors.append("decision_identity_snapshot_include_history_invalid")
+
+    for key in ("max_history_entries", "max_candidates"):
+        value = arguments.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, int) or value <= 0:
+            errors.append(f"decision_identity_snapshot_{key}_invalid")
+
+    for key in ("min_source_generation", "min_source_version"):
+        value = arguments.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, int) or value < 0:
+            errors.append(f"decision_identity_snapshot_{key}_invalid")
+
+    stale_after_seconds = arguments.get("stale_after_seconds")
+    if stale_after_seconds is not None:
+        if not isinstance(stale_after_seconds, (int, float)) or float(stale_after_seconds) <= 0:
+            errors.append("decision_identity_snapshot_stale_after_seconds_invalid")
+
+    for key in ("investigation_id", "correlation_id"):
+        value = arguments.get(key)
+        if value is None:
+            continue
+        if _nonempty_str(value) is None:
+            errors.append(f"decision_identity_snapshot_{key}_invalid")
+
+    return errors
+
+
+def _validate_track_evidence_history_arguments(arguments: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    allowed_keys = {
+        "track_id",
+        "max_messages",
+        "max_history_records",
+        "max_scan_records",
+        "now_timestamp",
+        "investigation_id",
+        "correlation_id",
+    }
+    unknown = sorted(key for key in arguments.keys() if key not in allowed_keys)
+    if unknown:
+        errors.append("decision_track_history_unknown_arguments")
+
+    if _nonempty_str(arguments.get("track_id")) is None:
+        errors.append("decision_track_history_track_id_required")
+
+    for key in ("max_messages", "max_history_records", "max_scan_records"):
+        value = arguments.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, int) or value <= 0:
+            errors.append(f"decision_track_history_{key}_invalid")
+
+    now_timestamp = arguments.get("now_timestamp")
+    if now_timestamp is not None and not isinstance(now_timestamp, (int, float)):
+        errors.append("decision_track_history_now_timestamp_invalid")
+
+    for key in ("investigation_id", "correlation_id"):
+        value = arguments.get(key)
+        if value is None:
+            continue
+        if _nonempty_str(value) is None:
+            errors.append(f"decision_track_history_{key}_invalid")
+
+    return errors
+
+
+def _validate_tracking_decision_payload(payload: Any) -> tuple[dict[str, Any] | None, list[str]]:
+    if payload is None:
+        return None, []
+    if not isinstance(payload, dict):
+        return None, ["decision_payload_not_object"]
+
+    errors: list[str] = []
+    action = _nonempty_str(payload.get("action"))
+    if action is None or action not in TRACKING_DECISION_ACTIONS:
+        errors.append("decision_action_invalid")
+
+    reason = _nonempty_str(payload.get("reason"))
+    if action == "inconclusive" and reason is None:
+        errors.append("decision_inconclusive_reason_required")
+
+    investigation_id = _nonempty_str(payload.get("investigation_id"))
+    correlation_id = _nonempty_str(payload.get("correlation_id"))
+    if payload.get("correlation_id") is not None and correlation_id is None:
+        errors.append("decision_correlation_id_invalid")
+
+    uncertainty = payload.get("uncertainty")
+    if uncertainty is not None:
+        if not isinstance(uncertainty, list) or any(not isinstance(item, str) or not item.strip() for item in uncertainty):
+            errors.append("decision_uncertainty_invalid")
+
+    evidence_references = payload.get("evidence_references")
+    if evidence_references is not None:
+        if not isinstance(evidence_references, dict):
+            errors.append("decision_evidence_references_invalid")
+        else:
+            for key in ("frame_reference", "detection_reference", "tracking_message_id"):
+                value = evidence_references.get(key)
+                if value is not None and _nonempty_str(value) is None:
+                    errors.append(f"decision_{key}_invalid")
+
+    provenance = payload.get("provenance")
+    if provenance is not None:
+        if not isinstance(provenance, dict):
+            errors.append("decision_provenance_invalid")
+        else:
+            for key, value in provenance.items():
+                if _nonempty_str(key) is None:
+                    errors.append("decision_provenance_key_invalid")
+                    break
+                if not isinstance(value, (str, int, float, bool)) and value is not None:
+                    errors.append("decision_provenance_value_invalid")
+                    break
+
+    snapshot_constraints = payload.get("snapshot_constraints")
+    if snapshot_constraints is not None:
+        if not isinstance(snapshot_constraints, dict):
+            errors.append("decision_snapshot_constraints_invalid")
+        else:
+            min_generation = snapshot_constraints.get("min_source_generation")
+            if min_generation is not None and (not isinstance(min_generation, int) or min_generation < 0):
+                errors.append("decision_min_source_generation_invalid")
+            min_version = snapshot_constraints.get("min_source_version")
+            if min_version is not None and (not isinstance(min_version, int) or min_version < 0):
+                errors.append("decision_min_source_version_invalid")
+
+    tool_requests = payload.get("tool_requests")
+    if tool_requests is None:
+        tool_requests = []
+    if not isinstance(tool_requests, list):
+        errors.append("decision_tool_requests_invalid")
+        tool_requests = []
+    if len(tool_requests) > 1:
+        errors.append("decision_tool_requests_exceeds_max")
+
+    if action in TRACKING_DECISION_REQUEST_ACTIONS:
+        if len(tool_requests) != 1:
+            errors.append("decision_tool_request_required")
+        if investigation_id is None:
+            errors.append("decision_investigation_id_required")
+
+    for tool_request in tool_requests:
+        if not isinstance(tool_request, dict):
+            errors.append("decision_tool_request_invalid")
+            continue
+
+        if _nonempty_str(tool_request.get("request_id")) is None:
+            errors.append("decision_tool_request_id_required")
+
+        tool_name = _nonempty_str(tool_request.get("tool_name"))
+        if tool_name is None:
+            errors.append("decision_tool_name_required")
+            continue
+        if tool_name not in TRACKING_DECISION_TOOL_ALLOWLIST:
+            errors.append("decision_tool_name_not_allowed")
+            continue
+
+        arguments = tool_request.get("arguments")
+        if not isinstance(arguments, dict):
+            errors.append("decision_tool_arguments_invalid")
+            continue
+
+        expected_tool_name = TRACKING_REQUEST_ACTION_TO_TOOL_NAME.get(action) if action is not None else None
+        if expected_tool_name is not None and tool_name != expected_tool_name:
+            errors.append("decision_tool_action_mismatch")
+
+        if tool_name == TRACKING_TOOL_GET_IDENTITY_SNAPSHOT:
+            errors.extend(_validate_identity_snapshot_arguments(arguments))
+        elif tool_name == TRACKING_TOOL_GET_TRACK_EVIDENCE_HISTORY:
+            errors.extend(_validate_track_evidence_history_arguments(arguments))
+
+    if action in {"propose_identity_association", "inconclusive"} and len(tool_requests) > 0:
+        errors.append("decision_tool_requests_not_allowed_for_action")
+
+    if errors:
+        return None, sorted(set(errors))
+
+    return payload, []
+
+
+def _is_actionable_proposal(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+
+    proposed_track_id = item.get("proposed_track_id")
+    if isinstance(proposed_track_id, str) and proposed_track_id.strip():
+        return True
+
+    proposed_app_identity_id = item.get("proposed_app_identity_id")
+    if isinstance(proposed_app_identity_id, str) and proposed_app_identity_id.strip():
+        return True
+
+    return False
+
+
+def _decision_disallows_actionable_proposals(decision_payload: dict[str, Any], raw_proposals: list[Any]) -> bool:
+    action = _nonempty_str(decision_payload.get("action"))
+    if action not in {
+        TRACKING_ACTION_REQUEST_IDENTITY_SNAPSHOT,
+        TRACKING_ACTION_REQUEST_ADDITIONAL_TRACKING_EVIDENCE,
+        "inconclusive",
+    }:
+        return False
+    return any(_is_actionable_proposal(item) for item in raw_proposals)
+
+
 def _normalize_proposal(
     payload: dict,
     *,
@@ -886,6 +2387,8 @@ def _normalize_proposal(
     identity_evidence_by_detection_id: dict[str, dict[str, object]] | None = None,
     evidence_snapshot_generation: int | None = None,
     evidence_snapshot_version: int | None = None,
+    evidence_snapshot_available: bool | None = None,
+    eligible_identity_ids: set[str] | None = None,
 ) -> VisualAssociationProposal | None:
     # Normalizes proposal into contract-safe values.
     detection_id = payload.get("detection_id")
@@ -951,15 +2454,25 @@ def _normalize_proposal(
     else:
         identity_resolution_status = identity_resolution_status.strip()
 
+    identity_evidence_usable = False
+    candidate_lookup_state: str | None = None
+    detection_binding_valid = True
+    candidate_ids: set[str] = set()
+
     if identity_evidence_by_detection_id is not None:
         identity_entry = identity_evidence_by_detection_id.get(detection_id)
+        if isinstance(identity_entry, dict):
+            identity_evidence_usable = bool(identity_entry.get("evidence_usable", False))
         lookup_payload = (
             identity_entry.get("lookup")
             if isinstance(identity_entry, dict)
             else None
         )
-        candidate_ids: set[str] = set()
         if isinstance(lookup_payload, dict):
+            state_value = lookup_payload.get("candidate_lookup_state")
+            if isinstance(state_value, str) and state_value.strip():
+                candidate_lookup_state = state_value.strip()
+
             candidates = lookup_payload.get("candidates")
             if isinstance(candidates, list):
                 for item in candidates:
@@ -979,21 +2492,65 @@ def _normalize_proposal(
             ):
                 uncertainties.append("identity_claim_detection_reference_mismatch")
                 identity_resolution_status = "unresolved_detection_reference_mismatch"
+                detection_binding_valid = False
 
-        if proposed_app_identity_id is not None and candidate_ids and proposed_app_identity_id not in candidate_ids:
-            uncertainties.append("identity_claim_unknown_app_identity_id")
-            proposed_app_identity_id = None
-            identity_resolution_status = "unresolved_unknown_app_identity_id"
+        if proposed_app_identity_id is not None:
+            if evidence_snapshot_available is False:
+                uncertainties.append("identity_claim_without_usable_evidence")
+                proposed_app_identity_id = None
+                identity_resolution_status = "unresolved_identity_evidence_unusable"
+            elif (
+                isinstance(eligible_identity_ids, set)
+                and eligible_identity_ids
+                and proposed_app_identity_id not in eligible_identity_ids
+            ):
+                uncertainties.append("identity_claim_unknown_app_identity_id")
+                proposed_app_identity_id = None
+                identity_resolution_status = "unresolved_unknown_app_identity_id"
+            if candidate_lookup_state == "found":
+                if proposed_app_identity_id not in candidate_ids:
+                    uncertainties.append("identity_claim_unknown_app_identity_id")
+                    proposed_app_identity_id = None
+                    identity_resolution_status = "unresolved_unknown_app_identity_id"
+            elif candidate_lookup_state is not None:
+                uncertainties.append("identity_claim_lookup_state_invalid")
+                proposed_app_identity_id = None
+                identity_resolution_status = "unresolved_identity_evidence_unusable"
+    elif proposed_app_identity_id is not None:
+        uncertainties.append("identity_claim_without_usable_evidence")
+        proposed_app_identity_id = None
+        identity_resolution_status = "unresolved_identity_evidence_unusable"
 
-    if isinstance(evidence_snapshot_generation, int) and isinstance(identity_snapshot_generation, int):
-        if identity_snapshot_generation != evidence_snapshot_generation:
-            uncertainties.append("identity_claim_snapshot_generation_mismatch")
-            identity_resolution_status = "unresolved_snapshot_mismatch"
+    generation_conflict = (
+        isinstance(evidence_snapshot_generation, int)
+        and isinstance(identity_snapshot_generation, int)
+        and identity_snapshot_generation != evidence_snapshot_generation
+    )
+    version_conflict = (
+        isinstance(evidence_snapshot_version, int)
+        and isinstance(identity_snapshot_version, int)
+        and identity_snapshot_version != evidence_snapshot_version
+    )
 
-    if isinstance(evidence_snapshot_version, int) and isinstance(identity_snapshot_version, int):
-        if identity_snapshot_version != evidence_snapshot_version:
-            uncertainties.append("identity_claim_snapshot_version_mismatch")
-            identity_resolution_status = "unresolved_snapshot_mismatch"
+    if generation_conflict:
+        uncertainties.append("identity_claim_snapshot_generation_mismatch")
+        identity_resolution_status = "unresolved_snapshot_mismatch"
+
+    if version_conflict:
+        uncertainties.append("identity_claim_snapshot_version_mismatch")
+        identity_resolution_status = "unresolved_snapshot_mismatch"
+
+    can_backfill_snapshot = (
+        identity_evidence_usable
+        and detection_binding_valid
+        and not generation_conflict
+        and not version_conflict
+    )
+    if can_backfill_snapshot:
+        if identity_snapshot_generation is None and isinstance(evidence_snapshot_generation, int):
+            identity_snapshot_generation = evidence_snapshot_generation
+        if identity_snapshot_version is None and isinstance(evidence_snapshot_version, int):
+            identity_snapshot_version = evidence_snapshot_version
 
     return VisualAssociationProposal(
         detection_id=detection_id,
