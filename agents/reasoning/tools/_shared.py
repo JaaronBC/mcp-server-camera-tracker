@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ... import execution_trace
 from ... import latency_instrumentation
 from ...contracts import GroundPoint, TrackingObservationRecord
 from ...coordinator import AgentCoordinator
@@ -500,6 +501,20 @@ def simulate_reasoning_assessment(
             )
 
         _attach_llm_meta(summary, observation_payload, observation_meta)
+        execution_trace.record(
+            "llm_interpretation",
+            agent="observation_agent",
+            model=observation_meta.get("model"),
+            source="llm" if observation_payload is not None else "fallback (LLM unavailable)",
+            llm_status=observation_meta.get("status"),
+            interpreted=(
+                f"radar state for track {track_id}: {len(history_records)} history records, "
+                f"{len(supporting_ids)} supporting observations"
+            ),
+            conclusion=summary.get("summary"),
+            needs_more_observations=summary.get("needs_more_observations"),
+            hypotheses=summary.get("hypotheses"),
+        )
 
         handoff_validation = _default_handoff_validation()
         try:
@@ -540,6 +555,27 @@ def simulate_reasoning_assessment(
             )
             if request is not None:
                 evidence_request = request.to_dict()
+
+        if not request_more_observations:
+            next_step = "none: assessment is final for this cycle"
+        elif evidence_request is not None:
+            next_step = "request more evidence (evidence request issued)"
+        elif request_evidence_on_uncertainty:
+            next_step = "wanted more evidence, but the request was rate-limited"
+        else:
+            next_step = "wanted more evidence, but evidence requests are disabled for this cycle"
+        execution_trace.record(
+            "llm_decision",
+            agent="reasoning_agent",
+            model=reasoning_meta.get("model"),
+            source="llm" if reasoning_payload is not None else "fallback rules (LLM unavailable)",
+            llm_status=reasoning_meta.get("status"),
+            interpreted="observation agent summary + track history",
+            decision=assessment.get("assessment_label"),
+            recommendation=assessment.get("recommendation"),
+            rationale=assessment.get("rationale"),
+            next_step=next_step,
+        )
 
         return {
             "available": True,

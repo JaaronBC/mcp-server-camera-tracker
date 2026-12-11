@@ -20,6 +20,7 @@ from openai import AsyncOpenAI
 
 from ..contracts import DetectionCandidate, VisualAssociationProposal
 from ..coordinator import AgentCoordinator
+from .. import execution_trace
 from .. import latency_instrumentation
 from .. import llm_call
 from .. import provider_call_budget
@@ -353,15 +354,26 @@ def _load_text_prompt_file(path: Path) -> str | None:
 def load_tracking_agent_skill() -> str:
     # Loads tracking agent skill data from storage for downstream processing.
     base_prompt = TRACKING_AGENT_SYSTEM_PROMPT_FALLBACK
-    if not _env_flag_enabled("TRACKING_SKILL_ENABLED"):
-        return base_prompt
+    skill_path = _resolve_tracking_skill_path()
 
-    skill_text = _load_text_prompt_file(_resolve_tracking_skill_path())
+    def traced(prompt: str, applied: bool, reason: str, enabled: bool = True) -> str:
+        execution_trace.record_skill(
+            "tracking_agent", skill_path=skill_path, enabled=enabled, applied=applied, reason=reason
+        )
+        return prompt
+
+    if not _env_flag_enabled("TRACKING_SKILL_ENABLED"):
+        return traced(base_prompt, False, "TRACKING_SKILL_ENABLED is off; built-in prompt only", enabled=False)
+
+    skill_text = _load_text_prompt_file(skill_path)
     if not isinstance(skill_text, str):
-        return base_prompt
+        return traced(base_prompt, False, "skill file missing or empty; built-in prompt only")
 
     if skill_text == base_prompt or skill_text in base_prompt:
-        return base_prompt
+        return traced(base_prompt, True, "skill text already part of the built-in prompt")
+    execution_trace.record_skill(
+        "tracking_agent", skill_path=skill_path, enabled=True, applied=True, reason="skill appended to system prompt"
+    )
 
     return (
         f"{base_prompt}\n\n"
@@ -687,6 +699,57 @@ def _emit_tracking_vlm_observation_timing_diagnostic(
         _append_tracking_vlm_attempt_diagnostic_record(payload)
     except Exception:
         return
+
+
+def _trace_tracking_decision(
+    *,
+    model: str,
+    detections: list[Any],
+    event_reasons: list[str] | None,
+    follow_up_context: dict[str, Any] | None,
+    decision: dict[str, Any] | None,
+    proposals: list[Any],
+    uncertainty_flags: list[str],
+) -> None:
+    """Execution trace: what the tracking LLM interpreted and which next step it chose."""
+    if isinstance(follow_up_context, dict) and isinstance(follow_up_context.get("mcp_result"), dict):
+        # This call is a follow-up: the LLM is reading the result of an MCP tool it asked for.
+        execution_trace.record(
+            "llm_interpretation",
+            agent="tracking_agent",
+            model=model,
+            source="llm",
+            interpreted=(
+                f"MCP tool result for request {follow_up_context.get('request_id')} "
+                f"(status {follow_up_context.get('result_status')})"
+            ),
+            investigation_id=follow_up_context.get("investigation_id"),
+            tool_result=follow_up_context.get("mcp_result"),
+        )
+    decision = decision if isinstance(decision, dict) else {}
+    tool_requests = decision.get("tool_requests") if isinstance(decision.get("tool_requests"), list) else []
+    requested_tools = [
+        request.get("tool_name") for request in tool_requests if isinstance(request, dict)
+    ]
+    if requested_tools:
+        next_step = f"call MCP tool {', '.join(map(str, requested_tools))} (dispatched by the orchestrator)"
+    elif decision.get("action"):
+        next_step = str(decision.get("action"))
+    else:
+        next_step = f"propose {len(proposals)} identity association(s)"
+    execution_trace.record(
+        "llm_decision",
+        agent="tracking_agent",
+        model=model,
+        source="llm",
+        interpreted=f"{len(detections)} detections; triggers: {', '.join(event_reasons or []) or 'none'}",
+        decision=decision.get("action"),
+        reason=decision.get("reason"),
+        next_step=next_step,
+        tool_requests=tool_requests,
+        investigation_id=decision.get("investigation_id"),
+        uncertainty_flags=uncertainty_flags,
+    )
 
 
 @dataclass(slots=True)
@@ -1344,6 +1407,15 @@ class LLMVisualTrackingAgent:
             request_metadata=request_metadata,
         )
 
+        _trace_tracking_decision(
+            model=self.model,
+            detections=detections,
+            event_reasons=event_reasons,
+            follow_up_context=follow_up_context,
+            decision=decision_payload,
+            proposals=normalized_proposals,
+            uncertainty_flags=normalized_uncertainty_flags,
+        )
         return VisualTrackingAgentResult(
             available=True,
             proposals=normalized_proposals,

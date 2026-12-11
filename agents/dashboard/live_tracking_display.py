@@ -61,6 +61,9 @@ def build_tracking_message(timestamp: float, detections: list[dict]) -> dict:
 
 
 def main(video_path: str | None = None) -> None:
+    from agents import execution_trace
+
+    execution_trace.set_process_role("dashboard")
     CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
 
     state = SharedDashboardState(video_path=video_path)

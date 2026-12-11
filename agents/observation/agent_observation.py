@@ -13,6 +13,7 @@ from openai import AsyncOpenAI
 
 from ..contracts import TrackingEvidenceEnvelope, VisualVerificationEnvelope
 from ..coordinator import AgentCoordinator
+from .. import execution_trace
 from .. import latency_instrumentation
 from .. import llm_call
 from .. import provider_call_budget
@@ -127,12 +128,26 @@ def _resolve_observation_visual_system_prompt(system_prompt: str | None = None) 
         return system_prompt
 
     base_prompt = DEFAULT_OBSERVATION_VISUAL_SYSTEM_PROMPT
+    skill_path = _resolve_observation_visual_skill_path()
     if not _env_flag_enabled("OBSERVATION_VISUAL_SKILL_ENABLED"):
+        execution_trace.record_skill(
+            "observation_visual_verifier", skill_path=skill_path, enabled=False, applied=False,
+            reason="OBSERVATION_VISUAL_SKILL_ENABLED is off; built-in prompt only",
+        )
         return base_prompt
 
-    skill_text = _load_observation_visual_skill_text(_resolve_observation_visual_skill_path())
+    skill_text = _load_observation_visual_skill_text(skill_path)
     if not isinstance(skill_text, str):
+        execution_trace.record_skill(
+            "observation_visual_verifier", skill_path=skill_path, enabled=True, applied=False,
+            reason="skill file missing or empty; built-in prompt only",
+        )
         return base_prompt
+
+    execution_trace.record_skill(
+        "observation_visual_verifier", skill_path=skill_path, enabled=True, applied=True,
+        reason="skill appended to system prompt",
+    )
 
     return (
         f"{base_prompt}\n\n"
@@ -1141,6 +1156,22 @@ def verify_tracking_evidence_for_observation(
             },
         )
 
+    execution_trace.record(
+        "llm_interpretation",
+        agent="observation_visual_verifier",
+        model=selected_model,
+        source="llm",
+        interpreted=(
+            f"tracking evidence {evidence_package.message_id} (image + "
+            f"{len(evidence_package.bounded_history)} history records) for track {evidence_package.envelope.track_id}"
+        ),
+        conclusion=getattr(envelope, "verification_status", None),
+        identity_consistency=getattr(envelope, "identity_consistency", None),
+        possible_id_switch=getattr(envelope, "possible_id_switch", None),
+        confidence=getattr(envelope, "confidence", None),
+        next_step=getattr(envelope, "recommended_follow_up", None),
+        limitations=getattr(envelope, "limitations", None),
+    )
     return ObservationVisualVerificationResult(
         envelope=envelope,
         validation=validation,

@@ -9,6 +9,8 @@ from typing import Any, Awaitable, Callable
 
 from mcp import ClientSession, StdioServerParameters
 
+from agents import execution_trace
+
 
 @dataclass(slots=True)
 class RuntimeConfig:
@@ -72,6 +74,8 @@ class RuntimeServices:
 
         self._session_context = self._client_session_cls(read_stream, write_stream)
         self.session = await self._session_context.__aenter__()
+        execution_trace.set_process_role("orchestrator")
+        execution_trace.instrument_client_session(self.session)
         await self.session.initialize()
         self.observation_source = self.session
 
