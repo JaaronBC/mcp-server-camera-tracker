@@ -118,7 +118,8 @@ class _CapturingCompletions:
                 '"association_confidence":0.81,"occlusion_likelihood":0.2,"id_switch_risk":0.3,'
                 '"depth_conflict_flag":false,"position_conflict_flag":false,'
                 '"uncertainties":[],"supporting_evidence":[]}],'
-                '"uncertainty_flags":[],"supporting_evidence":[]}'
+                '"uncertainty_flags":[],"supporting_evidence":[],'
+                '"decision":{"action":"propose_identity_association"}}'
             )
 
         class _Choice:
@@ -212,7 +213,10 @@ class _LoopTrackingCompletions:
                 await asyncio.sleep(self._sleep_seconds)
 
             class _Message:
-                content = '{"proposals":[],"uncertainty_flags":[],"supporting_evidence":[]}'
+                content = (
+                    '{"proposals":[],"uncertainty_flags":[],"supporting_evidence":[],'
+                    '"decision":{"action":"inconclusive","reason":"insufficient_evidence"}}'
+                )
 
             class _Choice:
                 message = _Message()

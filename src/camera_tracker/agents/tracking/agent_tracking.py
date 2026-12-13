@@ -641,6 +641,13 @@ def _tracking_compact_decision_mode_enabled() -> bool:
     return _env_flag_enabled("TRACKING_AGENT_COMPACT_DECISION_MODE")
 
 
+def _tracking_decision_required() -> bool:
+    raw_value = os.getenv("TRACKING_AGENT_REQUIRE_DECISION")
+    if not isinstance(raw_value, str):
+        return True
+    return raw_value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(slots=True)
 class VisualTrackingAgentResult:
     available: bool
@@ -787,7 +794,7 @@ class LLMVisualTrackingAgent:
                     (
                         "Analyze visual continuity and propose conservative track associations. "
                         "Return exactly one compact JSON object with top-level keys: proposals, uncertainty_flags, supporting_evidence. "
-                        "You may optionally include a top-level decision object with action, investigation_id, optional correlation_id, "
+                        "You must include a top-level decision object with required action, investigation_id, optional correlation_id, "
                         "optional uncertainty/evidence_references/provenance/snapshot_constraints, and optional tool_requests. "
                         "If evidence_references is present, it must be an object with optional string fields frame_reference, detection_reference, and tracking_message_id. "
                         "Allowed decision actions are: request_identity_snapshot, request_additional_tracking_evidence, "
@@ -810,6 +817,7 @@ class LLMVisualTrackingAgent:
                         if not _tracking_compact_decision_mode_enabled()
                         else (
                             "Return one compact JSON object only. Decision-first format is preferred. "
+                            "A decision is required on every response. "
                             "Allowed actions: request_identity_snapshot, request_additional_tracking_evidence, propose_identity_association, inconclusive. "
                             "Semantic-first decision contract: provide action, target selector, concise reason/uncertainty, and optional evidence_bounds. "
                             "For request_identity_snapshot, provide exactly one selector: app_identity_id or detection_reference. "
@@ -1192,6 +1200,44 @@ class LLMVisualTrackingAgent:
             uncertainty_flags = []
         if not isinstance(supporting_evidence, list):
             supporting_evidence = []
+
+        if _tracking_decision_required() and not isinstance(parsed.get("decision"), dict):
+            schema_status = "complete" if schema_complete else "incomplete"
+            _emit_tracking_vlm_attempt_diagnostic(
+                attempt_id=attempt_id,
+                llm_correlation_id=request_correlation_id,
+                provider_outcome="ok",
+                parse_status="parsed",
+                parse_error_code="vlm_missing_decision_contract",
+                schema_status=schema_status,
+                result_available=False,
+                result_error_code="vlm_missing_decision_contract",
+                finish_reason=finish_reason,
+                latency_ms=latency_ms,
+                usage=usage_payload,
+                raw_proposals=raw_proposals,
+                normalized_proposals=None,
+                evidence_reference_validation_errors=[],
+                evidence_reference_validation_performed=decision_has_evidence_references,
+                timing_markers=timing_markers,
+                request_metadata=request_metadata,
+                decision_action=raw_decision_action,
+                decision_evidence_references=raw_decision_evidence_references,
+                evidence_reference_context=decision_reference_context,
+            )
+            return VisualTrackingAgentResult(
+                available=False,
+                proposals=[],
+                uncertainty_flags=["vlm_missing_decision_contract"],
+                supporting_evidence=[],
+                latency_ms=latency_ms,
+                error="vlm_missing_decision_contract",
+                llm_correlation_id=request_correlation_id,
+                decision=None,
+                attempt_id=attempt_id,
+                timing_markers=dict(timing_markers),
+                request_metadata=dict(request_metadata),
+            )
 
         if decision_errors:
             decision_evidence_errors = [

@@ -1,6 +1,6 @@
 # Tracking Response-Contract Skill
 
-Return JSON only with keys: `proposals`, `uncertainty_flags`, `supporting_evidence`, optional `decision`.
+Return JSON only with keys: `proposals`, `uncertainty_flags`, `supporting_evidence`, and required `decision`.
 
 If `decision` exists, `decision.action` must be one of:
 `request_identity_snapshot`, `request_additional_tracking_evidence`, `propose_identity_association`, `inconclusive`.

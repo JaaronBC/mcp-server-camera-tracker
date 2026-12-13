@@ -519,8 +519,18 @@ class TestTrackingDecisionContract(unittest.TestCase):
         self.assertEqual(result.error, "vlm_invalid_decision_contract")
         self.assertIn("decision_evidence_reference_removed", result.uncertainty_flags)
 
-    def test_no_decision_payload_remains_backward_compatible(self) -> None:
+    def test_missing_decision_payload_is_rejected_by_default(self) -> None:
         result = _invoke(_build_response())
+        self.assertFalse(result.available)
+        self.assertEqual(result.error, "vlm_missing_decision_contract")
+        self.assertIn("vlm_missing_decision_contract", result.uncertainty_flags)
+        self.assertIsNone(result.decision)
+
+    def test_missing_decision_payload_can_be_opted_out_for_legacy_mode(self) -> None:
+        result = _invoke(
+            _build_response(),
+            env_overrides={"TRACKING_AGENT_REQUIRE_DECISION": "0"},
+        )
         self.assertTrue(result.available)
         self.assertIsNone(result.decision)
 
@@ -1203,7 +1213,10 @@ class TestTrackingDecisionContract(unittest.TestCase):
                 "identity_evidence_refs": [],
             }
         ]
-        result = _invoke(_build_response(proposals=proposals))
+        result = _invoke(
+            _build_response(proposals=proposals),
+            env_overrides={"TRACKING_AGENT_REQUIRE_DECISION": "0"},
+        )
         self.assertTrue(result.available)
         self.assertEqual(len(result.proposals), 1)
         self.assertIsNone(result.proposals[0].proposed_app_identity_id)
