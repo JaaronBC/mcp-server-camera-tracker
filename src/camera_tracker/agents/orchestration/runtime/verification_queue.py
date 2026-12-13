@@ -199,6 +199,8 @@ class VerificationQueueManager:
         max_active_leases: int = 128,
         lease_ttl_seconds: float | None = None,
         lease_lock_timeout_seconds: float = 0.1,
+        lease_lock_retry_attempts: int = 2,
+        lease_lock_retry_delay_seconds: float = 0.02,
         coordinator: AgentCoordinator | None = None,
     ) -> None:
         self._evidence_root_dir = evidence_root_dir
@@ -217,6 +219,8 @@ class VerificationQueueManager:
             else max(5.0, min(120.0, self._request_timeout_seconds * 4.0))
         )
         self._lease_lock_timeout_seconds = max(0.0, float(lease_lock_timeout_seconds))
+        self._lease_lock_retry_attempts = max(0, int(lease_lock_retry_attempts))
+        self._lease_lock_retry_delay_seconds = max(0.0, float(lease_lock_retry_delay_seconds))
         self._coordinator = coordinator or AgentCoordinator()
 
         self._queue: asyncio.Queue[VerificationQueueRequest] = asyncio.Queue(maxsize=self._queue_capacity)
@@ -413,17 +417,30 @@ class VerificationQueueManager:
             _emit_submission("queue_saturated", False, "queue_saturated", message_id)
             return {"accepted": False, "status": "queue_saturated", "message_id": message_id}
 
-        lease_result = acquire_verification_evidence_lease(
-            evidence_root_dir=self._evidence_root_dir,
-            request_id=request.request_id,
-            message_id=message_id,
-            track_id=track_id,
-            now_timestamp=now,
-            lease_ttl_seconds=self._lease_ttl_seconds,
-            max_protected_frames=self._max_protected_frames,
-            max_active_leases=self._max_active_leases,
-            lock_timeout_seconds=self._lease_lock_timeout_seconds,
-        )
+        lease_attempt = 0
+        lease_result: dict[str, Any] = {}
+        while True:
+            lease_attempt += 1
+            lease_result = acquire_verification_evidence_lease(
+                evidence_root_dir=self._evidence_root_dir,
+                request_id=request.request_id,
+                message_id=message_id,
+                track_id=track_id,
+                now_timestamp=now,
+                lease_ttl_seconds=self._lease_ttl_seconds,
+                max_protected_frames=self._max_protected_frames,
+                max_active_leases=self._max_active_leases,
+                lock_timeout_seconds=self._lease_lock_timeout_seconds,
+            )
+            if bool(lease_result.get("acquired", False)):
+                break
+            if str(lease_result.get("status")) != "lease_lock_unavailable":
+                break
+            if lease_attempt > self._lease_lock_retry_attempts:
+                break
+            if self._lease_lock_retry_delay_seconds > 0:
+                time.sleep(self._lease_lock_retry_delay_seconds)
+
         lease_payload: dict[str, Any] | None = None
         if not bool(lease_result.get("acquired", False)):
             status = str(lease_result.get("status", "lease_acquire_failed"))
@@ -450,7 +467,10 @@ class VerificationQueueManager:
                     validation_outcome="lease_acquire_failed",
                     error_code=status,
                     error="Unable to acquire evidence protection lease",
-                    details=self._sanitize_details(lease_result.get("details")),
+                    details={
+                        **self._sanitize_details(lease_result.get("details")),
+                        "lease_attempts": lease_attempt,
+                    },
                     evidence_message_id=message_id,
                 )
                 _emit_submission(status, False, status, message_id)

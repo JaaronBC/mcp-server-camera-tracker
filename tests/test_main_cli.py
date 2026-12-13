@@ -168,6 +168,45 @@ class TestMainCliArgs(unittest.TestCase):
             os.environ.pop("VERIFICATION_REQUEST_TIMEOUT_SECONDS", None)
             importlib.reload(main)
 
+    def test_tracking_decision_startup_normalizes_one_sided_request_enablement(self) -> None:
+        with patch.dict(
+            "main.os.environ",
+            {
+                "PHASE2D_TRACKING_DECISION_IPC_ENABLED": "0",
+                "PHASE2D_TRACKING_DECISION_REQUEST_ENABLED": "1",
+            },
+            clear=False,
+        ):
+            diagnostics = main._normalize_tracking_decision_startup_configuration()
+            normalized_request_env = main.os.environ["PHASE2D_TRACKING_DECISION_REQUEST_ENABLED"]
+            normalized_observation_env = main.os.environ["OBSERVATION_TOOL_REQUESTS_ENABLED"]
+
+        self.assertEqual(diagnostics["compatibility_status"], "normalized_request_disabled_without_ipc")
+        self.assertFalse(diagnostics["phase2d_tracking_decision_request_enabled"])
+        self.assertEqual(normalized_request_env, "0")
+        self.assertEqual(normalized_observation_env, "0")
+        self.assertIn("request_producer_disabled_because_ipc_consumer_disabled", diagnostics["diagnostics"])
+
+    def test_tracking_decision_startup_prefers_phase2d_request_env(self) -> None:
+        with patch.dict(
+            "main.os.environ",
+            {
+                "PHASE2D_TRACKING_DECISION_IPC_ENABLED": "1",
+                "PHASE2D_TRACKING_DECISION_REQUEST_ENABLED": "0",
+                "OBSERVATION_TOOL_REQUESTS_ENABLED": "1",
+            },
+            clear=False,
+        ):
+            diagnostics = main._normalize_tracking_decision_startup_configuration()
+            normalized_request_env = main.os.environ["PHASE2D_TRACKING_DECISION_REQUEST_ENABLED"]
+            normalized_observation_env = main.os.environ["OBSERVATION_TOOL_REQUESTS_ENABLED"]
+
+        self.assertEqual(diagnostics["compatibility_status"], "compatible")
+        self.assertFalse(diagnostics["phase2d_tracking_decision_request_enabled"])
+        self.assertEqual(diagnostics["phase2d_tracking_decision_request_enabled_source"], "phase2d_request_enabled")
+        self.assertEqual(normalized_request_env, "0")
+        self.assertEqual(normalized_observation_env, "0")
+
 
 class TestShutdownLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_run_system_with_config_attempts_services_stop_when_operator_stop_fails(self) -> None:

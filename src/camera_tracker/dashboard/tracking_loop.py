@@ -111,6 +111,7 @@ FOLLOW_UP_RESULT_STATUS_PREFIX = "followup_result_status:"
 RUNTIME_INVESTIGATION_ID_PREFIX = "runtime_investigation_id:"
 EVIDENCE_SNAPSHOT_VERSION_PREFIX = "evidence_snapshot_version:"
 INVESTIGATION_GROUP_KEY_PREFIX = "investigation_group_key:"
+DEFAULT_TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON = "explicit_visual_evidence_request"
 UNSUCCESSFUL_DECISION_RESULT_STATUSES = {
     "timeout",
     "unavailable",
@@ -219,6 +220,24 @@ def _build_follow_up_context_from_investigation(
         "correlation_id": context["correlation_id"],
         "initial_decision": dict(context["initial_decision"] or {}),
         "evidence_references": dict(context["evidence_references"] or {}),
+        "visual_evidence_requested": bool(investigation_state.get("visual_evidence_requested", False)),
+        "visual_evidence_request_reason": _nonempty_str(
+            investigation_state.get("visual_evidence_request_reason")
+        ),
+        "visual_evidence_request_source": _nonempty_str(
+            investigation_state.get("visual_evidence_request_source")
+        ),
+        "visual_evidence_request_decision_action": _nonempty_str(
+            investigation_state.get("visual_evidence_request_decision_action")
+        ),
+        "visual_evidence_request_decision_reason": _nonempty_str(
+            investigation_state.get("visual_evidence_request_decision_reason")
+        ),
+        "investigation_started_at": (
+            float(investigation_state.get("created_at"))
+            if isinstance(investigation_state.get("created_at"), (int, float))
+            else None
+        ),
         "mcp_result": dict(result_payload) if isinstance(result_payload, dict) else dict(context["mcp_result"]),
     }
 
@@ -272,6 +291,11 @@ def _dispatch_follow_up_context(
     follow_up_context: dict[str, Any],
     evidence_snapshot_version: int | None,
 ) -> bool:
+    marker = _tracking_hybrid_visual_event_reason_marker()
+    event_reasons = ["tracking_decision_follow_up"]
+    if bool(follow_up_context.get("visual_evidence_requested")):
+        event_reasons.append(marker)
+
     if scheduler_enabled:
         with state.lock:
             _scheduler_enqueue_or_coalesce_locked(
@@ -279,7 +303,7 @@ def _dispatch_follow_up_context(
                 now=now,
                 frame=frame,
                 tracking_candidates=tracking_candidates,
-                event_reasons=["tracking_decision_follow_up"],
+                event_reasons=event_reasons,
                 evidence_snapshot_version=evidence_snapshot_version,
                 follow_up_context=follow_up_context,
                 prioritize_follow_up=True,
@@ -296,7 +320,7 @@ def _dispatch_follow_up_context(
         now=now,
         frame=frame,
         detections=tracking_candidates,
-        event_reasons=["tracking_decision_follow_up"],
+        event_reasons=event_reasons,
         follow_up_context=follow_up_context,
         encode_frame=encode_frame_as_data_url,
         request_timeout_seconds=TRACKING_AGENT_REQUEST_TIMEOUT_SECONDS,
@@ -308,6 +332,87 @@ def _nonempty_str(value: Any) -> str | None:
         return None
     normalized = value.strip()
     return normalized if normalized else None
+
+
+def _tracking_hybrid_visual_event_reason_marker() -> str:
+    configured = os.getenv("TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON")
+    if isinstance(configured, str):
+        normalized = configured.strip()
+        if normalized:
+            return normalized
+    return DEFAULT_TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON
+
+
+def _extract_visual_evidence_request_from_decision_payload(
+    decision_payload: dict[str, Any] | None,
+    *,
+    source: str,
+) -> dict[str, str | bool | None]:
+    marker = _tracking_hybrid_visual_event_reason_marker()
+    marker_lower = marker.lower()
+    default = {
+        "visual_evidence_requested": False,
+        "visual_evidence_request_reason": None,
+        "visual_evidence_request_source": None,
+        "visual_evidence_request_decision_action": None,
+        "visual_evidence_request_decision_reason": None,
+    }
+    if not isinstance(decision_payload, dict):
+        return default
+
+    action = _nonempty_str(decision_payload.get("action"))
+    if action != "request_additional_tracking_evidence":
+        return default
+
+    decision_reason = _nonempty_str(decision_payload.get("reason"))
+    structured_reason = None
+    provenance = decision_payload.get("provenance")
+    if isinstance(provenance, dict):
+        candidate = _nonempty_str(provenance.get("visual_evidence_request_reason"))
+        if candidate is not None and candidate.lower() == marker_lower:
+            structured_reason = candidate
+
+    if decision_reason is not None and decision_reason.lower() == marker_lower:
+        resolved_reason = decision_reason
+    elif structured_reason is not None:
+        resolved_reason = structured_reason
+    else:
+        return default
+
+    return {
+        "visual_evidence_requested": True,
+        "visual_evidence_request_reason": marker,
+        "visual_evidence_request_source": source,
+        "visual_evidence_request_decision_action": action,
+        "visual_evidence_request_decision_reason": resolved_reason,
+    }
+
+
+def _extract_visual_evidence_request_from_result_payload(
+    result_payload: dict[str, Any] | None,
+) -> dict[str, str | bool | None]:
+    default = {
+        "visual_evidence_requested": False,
+        "visual_evidence_request_reason": None,
+        "visual_evidence_request_source": None,
+        "visual_evidence_request_decision_action": None,
+        "visual_evidence_request_decision_reason": None,
+    }
+    if not isinstance(result_payload, dict):
+        return default
+
+    assessment = result_payload.get("observation_llm_follow_up_assessment")
+    if not isinstance(assessment, dict):
+        return default
+
+    decision = assessment.get("decision")
+    if not isinstance(decision, dict):
+        return default
+
+    return _extract_visual_evidence_request_from_decision_payload(
+        decision,
+        source="observation_follow_up_assessment_decision",
+    )
 
 
 def _extract_follow_up_metadata_from_observation(observation: Any) -> dict[str, str | None]:
@@ -528,6 +633,20 @@ def _pending_investigation_follow_up_context_locked(
         "correlation_id": context["correlation_id"],
         "initial_decision": dict(context["initial_decision"] or {}),
         "evidence_references": dict(context["evidence_references"] or {}),
+        "visual_evidence_requested": bool(selected_state.get("visual_evidence_requested", False)),
+        "visual_evidence_request_reason": _nonempty_str(selected_state.get("visual_evidence_request_reason")),
+        "visual_evidence_request_source": _nonempty_str(selected_state.get("visual_evidence_request_source")),
+        "visual_evidence_request_decision_action": _nonempty_str(
+            selected_state.get("visual_evidence_request_decision_action")
+        ),
+        "visual_evidence_request_decision_reason": _nonempty_str(
+            selected_state.get("visual_evidence_request_decision_reason")
+        ),
+        "investigation_started_at": (
+            float(selected_state.get("created_at"))
+            if isinstance(selected_state.get("created_at"), (int, float))
+            else None
+        ),
         "mcp_result": dict(context["mcp_result"]),
     }
 
@@ -1353,6 +1472,7 @@ def _apply_tracking_agent_runtime_cycle(
     if isinstance(pending_follow_up_context, dict):
         follow_up_snapshot_version = None
         if scheduler_enabled:
+            can_dispatch_follow_up = False
             with state.lock:
                 pending_follow_up_count = _count_pending_follow_ups_locked(state)
                 if pending_follow_up_count >= int(state.tracking_scheduler_max_follow_up_pending):
@@ -1375,17 +1495,20 @@ def _apply_tracking_agent_runtime_cycle(
                 else:
                     snapshot_version = state.latest_tracking_identity_snapshot_source_version
                     follow_up_snapshot_version = snapshot_version if isinstance(snapshot_version, int) else None
-                    did_submit = _dispatch_follow_up_context(
-                        state=state,
-                        tracking_runtime=tracking_runtime,
-                        scheduler_enabled=True,
-                        now=now,
-                        frame=frame,
-                        tracking_candidates=tracking_candidates,
-                        follow_up_context=pending_follow_up_context,
-                        evidence_snapshot_version=follow_up_snapshot_version,
-                    )
-                    scheduler_dispatched += 1 if did_submit else 0
+                    can_dispatch_follow_up = True
+
+            if can_dispatch_follow_up:
+                did_submit = _dispatch_follow_up_context(
+                    state=state,
+                    tracking_runtime=tracking_runtime,
+                    scheduler_enabled=True,
+                    now=now,
+                    frame=frame,
+                    tracking_candidates=tracking_candidates,
+                    follow_up_context=pending_follow_up_context,
+                    evidence_snapshot_version=follow_up_snapshot_version,
+                )
+                scheduler_dispatched += 1 if did_submit else 0
         else:
             did_submit = _dispatch_follow_up_context(
                 state=state,
@@ -2502,6 +2625,10 @@ def _submit_tracking_decision_request_if_enabled(
         return
 
     if not is_follow_up_observation:
+        visual_request = _extract_visual_evidence_request_from_decision_payload(
+            decision_payload,
+            source="tracking_decision_initial_observation",
+        )
         investigation_id = _nonempty_str(decision_payload.get("investigation_id"))
         with state.lock:
             scheduler_enabled = bool(state.tracking_scheduler_enabled)
@@ -2571,12 +2698,32 @@ def _submit_tracking_decision_request_if_enabled(
                         "terminal": False,
                         "follow_up_submitted": False,
                         "follow_up_completed": False,
+                        "created_at": (
+                            float(investigation_state.get("created_at"))
+                            if isinstance(investigation_state.get("created_at"), (int, float))
+                            else float(now)
+                        ),
                         "evidence_snapshot_version": (
                             str(snapshot_version)
                             if isinstance(snapshot_version, int)
                             else investigation_state.get("evidence_snapshot_version")
                         ),
                         "updated_at": now,
+                        "visual_evidence_requested": bool(
+                            visual_request.get("visual_evidence_requested", False)
+                        ),
+                        "visual_evidence_request_reason": _nonempty_str(
+                            visual_request.get("visual_evidence_request_reason")
+                        ),
+                        "visual_evidence_request_source": _nonempty_str(
+                            visual_request.get("visual_evidence_request_source")
+                        ),
+                        "visual_evidence_request_decision_action": _nonempty_str(
+                            visual_request.get("visual_evidence_request_decision_action")
+                        ),
+                        "visual_evidence_request_decision_reason": _nonempty_str(
+                            visual_request.get("visual_evidence_request_decision_reason")
+                        ),
                     }
                 )
                 _set_investigation_lifecycle_locked(
@@ -2651,6 +2798,7 @@ def _consume_tracking_decision_results_if_enabled(
         assessment_follow_up_already_submitted = False
         assessment_event_recorded = False
         assessment_snapshot_version: int | None = None
+        defer_follow_up_until_assessment = False
 
         with state.lock:
             if idempotency_key is not None and idempotency_key in state.tracking_decision_consumed_result_keys:
@@ -2727,6 +2875,21 @@ def _consume_tracking_decision_results_if_enabled(
                     processed_count += 1
                     continue
                 investigation_state["result_payload"] = merged_payload
+                visual_request = _extract_visual_evidence_request_from_result_payload(merged_payload)
+                if bool(visual_request.get("visual_evidence_requested", False)):
+                    investigation_state["visual_evidence_requested"] = True
+                    investigation_state["visual_evidence_request_reason"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_reason")
+                    )
+                    investigation_state["visual_evidence_request_source"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_source")
+                    )
+                    investigation_state["visual_evidence_request_decision_action"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_decision_action")
+                    )
+                    investigation_state["visual_evidence_request_decision_reason"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_decision_reason")
+                    )
                 if _nonempty_str(investigation_state.get("result_status")) is None:
                     investigation_state["result_status"] = status
                 investigation_state["updated_at"] = now
@@ -2740,6 +2903,12 @@ def _consume_tracking_decision_results_if_enabled(
                     result_status=_nonempty_str(investigation_state.get("result_status")) or status,
                     result_payload=merged_payload,
                 )
+                assessment_follow_up_context["visual_evidence_requested"] = False
+                assessment_follow_up_context["visual_evidence_request_reason"] = None
+                assessment_follow_up_context["visual_evidence_request_source"] = None
+                assessment_follow_up_context["visual_evidence_request_decision_action"] = None
+                assessment_follow_up_context["visual_evidence_request_decision_reason"] = None
+                assessment_follow_up_context["visual_evidence_result_available"] = True
                 if expected_snapshot_version is not None and expected_snapshot_version.isdigit():
                     assessment_snapshot_version = int(expected_snapshot_version)
                 assessment_event_recorded = True
@@ -2762,6 +2931,21 @@ def _consume_tracking_decision_results_if_enabled(
             if not assessment_event_recorded:
                 investigation_state["result_status"] = status
                 investigation_state["result_payload"] = dict(result_payload)
+                visual_request = _extract_visual_evidence_request_from_result_payload(result_payload)
+                if bool(visual_request.get("visual_evidence_requested", False)):
+                    investigation_state["visual_evidence_requested"] = True
+                    investigation_state["visual_evidence_request_reason"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_reason")
+                    )
+                    investigation_state["visual_evidence_request_source"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_source")
+                    )
+                    investigation_state["visual_evidence_request_decision_action"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_decision_action")
+                    )
+                    investigation_state["visual_evidence_request_decision_reason"] = _nonempty_str(
+                        visual_request.get("visual_evidence_request_decision_reason")
+                    )
                 investigation_state["result_key"] = idempotency_key
                 investigation_state["updated_at"] = now
 
@@ -2931,6 +3115,33 @@ def _consume_tracking_decision_results_if_enabled(
                 result_status=status,
                 result_payload=result_payload,
             )
+
+            assessment_attached = isinstance(
+                result_payload.get("observation_llm_follow_up_assessment"),
+                dict,
+            )
+            if assessment_attached:
+                follow_up_context["visual_evidence_requested"] = False
+                follow_up_context["visual_evidence_request_reason"] = None
+                follow_up_context["visual_evidence_request_source"] = None
+                follow_up_context["visual_evidence_request_decision_action"] = None
+                follow_up_context["visual_evidence_request_decision_reason"] = None
+                follow_up_context["visual_evidence_result_available"] = True
+
+            if bool(active_state.get("visual_evidence_requested", False)) and not assessment_attached:
+                defer_follow_up_until_assessment = True
+
+        if defer_follow_up_until_assessment:
+            with state.lock:
+                active_state = state.tracking_decision_investigations.get(investigation_id)
+                if isinstance(active_state, dict):
+                    _mark_follow_up_pending_locked(
+                        active_state,
+                        now=now,
+                        lifecycle_reason="awaiting_observation_follow_up_assessment",
+                    )
+            processed_count += 1
+            continue
 
         follow_up_snapshot_version = None
         with state.lock:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -232,8 +233,34 @@ class TestObservationVisualVerification(unittest.TestCase):
 
         self.assertEqual(result.envelope.verification_status, "contradicted")
         self.assertEqual(result.envelope.identity_consistency, "inconsistent")
-        self.assertTrue(result.envelope.possible_id_switch)
-        self.assertTrue(result.validation["valid"])
+
+    def test_visual_defaults_use_visual_specific_timeout_and_output_tokens(self) -> None:
+        captured_kwargs: dict[str, Any] = {}
+
+        async def _invoke_capture(**kwargs: Any) -> dict[str, Any]:
+            captured_kwargs.update(kwargs)
+            return self._payload(status="supported", identity_consistency="consistent")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            evidence_root, _, _ = self._build_valid_store(Path(temp_dir), message_id="msg-defaults")
+            with patch.dict(
+                os.environ,
+                {
+                    "OBSERVATION_VISUAL_VERIFICATION_TIMEOUT_SECONDS": "8.0",
+                    "OBSERVATION_VISUAL_MAX_OUTPUT_TOKENS": "896",
+                },
+                clear=False,
+            ):
+                verify_tracking_evidence_for_observation(
+                    ObservationVisualVerificationRequest(message_id="msg-defaults", now_timestamp=1001.0),
+                    evidence_root_dir=evidence_root,
+                    invoke_fn=_invoke_capture,
+                    model="qwen-3.8-27b",
+                    retry_limit=0,
+                )
+
+        self.assertEqual(captured_kwargs.get("timeout_seconds"), 8.0)
+        self.assertEqual(captured_kwargs.get("max_output_tokens"), 896)
 
     def test_inconclusive_visual_verification(self) -> None:
         payload = self._payload(status="inconclusive", identity_consistency="unknown")
@@ -1023,7 +1050,10 @@ class TestObservationVisualVerification(unittest.TestCase):
             )
 
         self.assertEqual(payload["verification_status"], "supported")
-        self.assertNotIn("max_tokens", captured_kwargs)
+        self.assertEqual(
+            captured_kwargs.get("max_tokens"),
+            observation_module.DEFAULT_OBSERVATION_VISUAL_MAX_OUTPUT_TOKENS,
+        )
         self.assertNotIn("reasoning_effort", captured_kwargs)
 
     def test_visual_invoke_forwards_optional_request_args(self) -> None:

@@ -243,6 +243,66 @@ class TestTrackingSchedulerLifecycleIntegration(unittest.TestCase):
         self.assertTrue(target.get("terminal", False))
         self.assertEqual(target.get("terminal_disposition"), TRACKING_INVESTIGATION_STATE_REJECTED)
 
+    def test_scheduler_enabled_pending_follow_up_dispatches_once_and_marks_submitted(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_max_concurrent_investigations = 2
+        state.tracking_scheduler_max_follow_up_pending = 8
+        state.latest_tracking_identity_snapshot_source_version = 12
+
+        state.tracking_decision_investigations["inv-target"] = {
+            "investigation_id": "inv-target",
+            "request_id": "req-target",
+            "tool_name": "get_track_evidence_history",
+            "correlation_id": "corr-target",
+            "terminal": False,
+            "follow_up_submitted": False,
+            "follow_up_submit_pending": False,
+            "follow_up_completed": False,
+            "result_status": "ok",
+            "result_key": "rk-target",
+            "result_payload": {"available": True, "messages": [{"message_id": "m-target"}]},
+            "initial_decision": _initial_decision(investigation_id="inv-target", request_id="req-target"),
+            "evidence_references": {
+                "frame_reference": "evidence://frame/f-1",
+                "detection_reference": "evidence://detection/d-1",
+                "tracking_message_id": "trkmsg-1",
+            },
+            "updated_at": 1000.0,
+        }
+
+        runtime = _RuntimeHarness()
+        submissions: list[dict] = []
+
+        def _submit(**kwargs):
+            runtime.active += 1
+            submissions.append(dict(kwargs))
+            return True
+
+        with patch.object(tracking_loop, "submit_tracking_runtime_candidates", side_effect=_submit):
+            _apply_tracking_agent_runtime_cycle(
+                state=state,
+                tracking_runtime=runtime,
+                now=1001.0,
+                frame=SimpleNamespace(shape=(16, 16, 3)),
+                tracks={},
+                tracking_candidates=[_candidate("track-x")],
+                selected_event_reasons=["periodic_visual_continuity_check"],
+            )
+
+        follow_up_submissions = [
+            item
+            for item in submissions
+            if isinstance(item.get("follow_up_context"), dict)
+            and item["follow_up_context"].get("investigation_id") == "inv-target"
+        ]
+        self.assertEqual(len(follow_up_submissions), 1)
+
+        target = state.tracking_decision_investigations["inv-target"]
+        self.assertTrue(target.get("follow_up_submitted", False))
+        self.assertFalse(target.get("follow_up_submit_pending", True))
+        self.assertIn("rk-target", state.tracking_decision_followup_result_keys)
+
     def test_scheduler_queue_expiration_and_late_completion_rejection(self) -> None:
         state = SharedDashboardState()
         state.tracking_scheduler_enabled = True

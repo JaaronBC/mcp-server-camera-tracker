@@ -35,6 +35,7 @@ async def execute_tracking_vlm_request(
     correlation_id: str | None,
     max_output_tokens: int | None = None,
     response_format: dict[str, Any] | None = None,
+    extra_request_kwargs: dict[str, Any] | None = None,
     timing_markers: dict[str, float | None] | None = None,
     extract_exception_fields: Any = None,
 ) -> TrackingProviderSuccess | TrackingProviderFailure:
@@ -48,6 +49,7 @@ async def execute_tracking_vlm_request(
         correlation_id=correlation_id,
         max_output_tokens=max_output_tokens,
         response_format=response_format,
+        extra_request_kwargs=extra_request_kwargs,
         client=client,
         close_client=False,
         timing_markers=timing_markers,

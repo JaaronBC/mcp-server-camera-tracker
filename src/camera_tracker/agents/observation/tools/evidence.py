@@ -9,6 +9,8 @@ from typing import Any
 from camera_tracker.core.config import resolve_captures_dir, resolve_project_root
 from camera_tracker.mcp.registry import mcp
 from ..agent_observation import (
+    DEFAULT_OBSERVATION_VISUAL_TIMEOUT_SECONDS,
+    OBSERVATION_VISUAL_TIMEOUT_SECONDS_ENV,
     ObservationVisualVerificationError,
     ObservationVisualVerificationRequest,
     verify_tracking_evidence_for_observation,
@@ -22,9 +24,9 @@ from ..evidence_consumption import (
 PROJECT_ROOT = resolve_project_root(Path(__file__))
 CAPTURES_DIR = resolve_captures_dir(Path(__file__))
 EVIDENCE_ROOT_DIR = CAPTURES_DIR / "tracking_evidence"
-DEFAULT_VISUAL_VERIFICATION_TIMEOUT_SECONDS = 6.0
+DEFAULT_VISUAL_VERIFICATION_TIMEOUT_SECONDS = DEFAULT_OBSERVATION_VISUAL_TIMEOUT_SECONDS
 DEFAULT_VISUAL_VERIFICATION_RETRY_LIMIT = 0
-VISUAL_VERIFICATION_TIMEOUT_ENV = "OBSERVATION_VISUAL_VERIFICATION_TIMEOUT_SECONDS"
+VISUAL_VERIFICATION_TIMEOUT_ENV = OBSERVATION_VISUAL_TIMEOUT_SECONDS_ENV
 
 
 def _resolve_visual_verification_timeout_seconds() -> float:

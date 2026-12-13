@@ -69,6 +69,8 @@ from camera_tracker.core.providers.tracking_vlm_provider import (
 TRACKING_VLM_MODEL = llm_call.resolve_model("TRACKING_AGENT_MODEL", "qwen-3.8-27b")
 DEFAULT_OPENAI_BASE_URL = "https://128.171.10.83:9443/v1"
 DEFAULT_TRACKING_AGENT_MAX_OUTPUT_TOKENS = 384
+DEFAULT_TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL = "gpt-4.1-nano"
+DEFAULT_TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON = "explicit_visual_evidence_request"
 PROJECT_ROOT = resolve_project_root(Path(__file__))
 CAPTURES_DIR = resolve_captures_dir(Path(__file__))
 DEFAULT_TRACKING_VLM_DIAGNOSTICS_PATH = (
@@ -136,6 +138,148 @@ def _env_positive_float(name: str, default: float, *, minimum: float = 0.1, maxi
     except ValueError:
         return default
     return max(minimum, min(maximum, parsed))
+
+
+def _env_truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return False
+
+
+def _env_nonempty_str(name: str) -> str | None:
+    raw_value = os.getenv(name)
+    if not isinstance(raw_value, str):
+        return None
+    trimmed = raw_value.strip()
+    return trimmed or None
+
+
+def _tracking_experimental_hybrid_enabled() -> bool:
+    return _env_flag_enabled("TRACKING_EXPERIMENTAL_HYBRID_ENABLED")
+
+
+def _tracking_prompt_action_argument_guidance_enabled() -> bool:
+    return _env_flag_enabled("TRACKING_AGENT_PROMPT_ACTION_ARGUMENT_GUIDANCE_ENABLED")
+
+
+def _tracking_prompt_evidence_sufficiency_guidance_enabled() -> bool:
+    return _env_flag_enabled("TRACKING_AGENT_PROMPT_EVIDENCE_SUFFICIENCY_GUIDANCE_ENABLED")
+
+
+def _resolve_tracking_reasoning_effort() -> str | None:
+    return _env_nonempty_str("TRACKING_AGENT_REASONING_EFFORT")
+
+
+def _build_decision_argument_context(
+    *,
+    detections: list[DetectionCandidate],
+    follow_up_context: dict[str, Any] | None,
+) -> dict[str, Any]:
+    available_track_ids: list[str] = []
+    available_detection_references: list[str] = []
+    available_app_identity_ids: list[str] = []
+
+    for detection in detections:
+        track_id = _nonempty_str(detection.yolo_track_id)
+        if track_id is not None and track_id not in available_track_ids:
+            available_track_ids.append(track_id)
+
+        detection_reference = _nonempty_str(detection.detection_reference)
+        if detection_reference is not None and detection_reference not in available_detection_references:
+            available_detection_references.append(detection_reference)
+
+        app_identity_id = _nonempty_str(detection.app_identity_id)
+        if app_identity_id is not None and app_identity_id not in available_app_identity_ids:
+            available_app_identity_ids.append(app_identity_id)
+
+    trusted_evidence_references: dict[str, str] = {}
+    if isinstance(follow_up_context, dict):
+        raw_refs = follow_up_context.get("evidence_references")
+        if isinstance(raw_refs, dict):
+            for key, value in raw_refs.items():
+                normalized_key = _nonempty_str(key)
+                normalized_value = _nonempty_str(value)
+                if normalized_key is None or normalized_value is None:
+                    continue
+                trusted_evidence_references[normalized_key] = normalized_value
+
+    request_identity_snapshot_allowed = bool(available_detection_references or available_app_identity_ids)
+    request_tracking_evidence_allowed = bool(available_track_ids)
+
+    guidance: dict[str, Any] = {
+        "request_identity_snapshot_allowed": request_identity_snapshot_allowed,
+        "request_tracking_evidence_allowed": request_tracking_evidence_allowed,
+    }
+    if _tracking_experimental_hybrid_enabled():
+        guidance["visual_evidence_request_reason_marker"] = _tracking_hybrid_visual_event_reason_marker()
+    if _tracking_prompt_evidence_sufficiency_guidance_enabled():
+        guidance["evidence_sufficiency_required"] = True
+
+    return {
+        "available_track_ids": available_track_ids,
+        "available_detection_references": available_detection_references,
+        "available_app_identity_ids": available_app_identity_ids,
+        "trusted_evidence_references": trusted_evidence_references,
+        "guidance": guidance,
+    }
+
+
+def _resolve_tracking_experimental_hybrid_decision_model(default_model: str) -> str:
+    configured = os.getenv("TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL")
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    return default_model
+
+
+def _resolve_tracking_experimental_hybrid_visual_model(default_model: str) -> str:
+    configured = os.getenv("TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL")
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    return default_model
+
+
+def _tracking_hybrid_visual_event_reason_marker() -> str:
+    configured = os.getenv("TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON")
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    return DEFAULT_TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON
+
+
+def _explicit_visual_evidence_request_detected(
+    *,
+    event_reasons: list[str] | None,
+    follow_up_context: dict[str, Any] | None,
+) -> bool:
+    marker = _tracking_hybrid_visual_event_reason_marker()
+    marker_lower = marker.lower()
+
+    if isinstance(follow_up_context, dict):
+        mcp_result = follow_up_context.get("mcp_result")
+        if isinstance(mcp_result, dict) and isinstance(mcp_result.get("observation_llm_follow_up_assessment"), dict):
+            return False
+
+    for reason in event_reasons or []:
+        if not isinstance(reason, str):
+            continue
+        normalized = reason.strip().lower()
+        if normalized and normalized == marker_lower:
+            return True
+
+    if not isinstance(follow_up_context, dict):
+        return False
+
+    if _env_truthy(follow_up_context.get("visual_evidence_requested")):
+        return True
+
+    raw_visual_reason = follow_up_context.get("visual_evidence_request_reason")
+    if isinstance(raw_visual_reason, str) and raw_visual_reason.strip().lower() == marker_lower:
+        return True
+
+    return False
 
 
 def _tracking_identity_evidence_enabled() -> bool:
@@ -630,6 +774,11 @@ class LLMVisualTrackingAgent:
             payload["investigation_follow_up"] = dict(follow_up_context)
         if identity_evidence_bundle is not None:
             payload["identity_candidate_evidence"] = identity_evidence_bundle
+        if _tracking_compact_decision_mode_enabled() and _tracking_prompt_action_argument_guidance_enabled():
+            payload["decision_argument_context"] = _build_decision_argument_context(
+                detections=detections,
+                follow_up_context=follow_up_context,
+            )
 
         user_content: list[dict] = [
             {
@@ -665,6 +814,7 @@ class LLMVisualTrackingAgent:
                             "Semantic-first decision contract: provide action, target selector, concise reason/uncertainty, and optional evidence_bounds. "
                             "For request_identity_snapshot, provide exactly one selector: app_identity_id or detection_reference. "
                             "For request_additional_tracking_evidence, provide track_id. "
+                            "If explicitly requesting visual-evidence handoff in hybrid mode, set action=request_additional_tracking_evidence and set decision.reason or provenance.visual_evidence_request_reason exactly to decision_argument_context.guidance.visual_evidence_request_reason_marker. "
                             "For inconclusive, provide a concise reason and no tool request. "
                             "Runtime binds investigation_id, request_id, correlation_id, canonical tool_name, and canonical tool_requests structure. "
                             "If you include explicit tool_name/tool/tool_request, it must exactly match action mapping or the decision is rejected. "
@@ -686,22 +836,39 @@ class LLMVisualTrackingAgent:
                 ),
             }
         ]
-        if frame_reference:
+        experimental_hybrid_enabled = _tracking_experimental_hybrid_enabled()
+        visual_route_selected = _explicit_visual_evidence_request_detected(
+            event_reasons=event_reasons,
+            follow_up_context=follow_up_context,
+        )
+        resolved_provider_model = self.model
+        if experimental_hybrid_enabled:
+            resolved_provider_model = _resolve_tracking_experimental_hybrid_decision_model(
+                DEFAULT_TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL,
+            )
+            if visual_route_selected:
+                resolved_provider_model = _resolve_tracking_experimental_hybrid_visual_model(self.model)
+
+        include_image_payload = bool(frame_reference) and (not experimental_hybrid_enabled or visual_route_selected)
+        if include_image_payload:
             user_content.append({"type": "image_url", "image_url": {"url": frame_reference}})
 
         max_output_tokens = _resolve_tracking_max_output_tokens()
         request_size_estimate_bytes = (
             len(self._system_prompt.encode("utf-8"))
             + len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-            + (len(frame_reference.encode("utf-8")) if isinstance(frame_reference, str) else 0)
+            + (len(frame_reference.encode("utf-8")) if include_image_payload and isinstance(frame_reference, str) else 0)
         )
         request_metadata = {
             "model_identifier": self.model,
-            "image_count": 1 if isinstance(frame_reference, str) and frame_reference else 0,
+            "resolved_provider_model": resolved_provider_model,
+            "image_count": 1 if include_image_payload else 0,
             "detection_count": len(detections),
             "configured_timeout_seconds": float(request_timeout_seconds),
             "output_token_limit": max_output_tokens,
             "request_size_estimate_bytes": request_size_estimate_bytes,
+            "experimental_hybrid_enabled": experimental_hybrid_enabled,
+            "hybrid_visual_route_selected": visual_route_selected,
         }
         if isinstance(follow_up_context, dict):
             follow_up_investigation_id = _nonempty_str(follow_up_context.get("investigation_id"))
@@ -735,10 +902,14 @@ class LLMVisualTrackingAgent:
             "provider_error_at": None,
             "observation_published_at": None,
         }
+        extra_request_kwargs: dict[str, Any] = {}
+        reasoning_effort = _resolve_tracking_reasoning_effort()
+        if reasoning_effort is not None:
+            extra_request_kwargs["reasoning_effort"] = reasoning_effort
 
         provider_result = await execute_tracking_vlm_request(
             client=provider_client,
-            model=self.model,
+            model=resolved_provider_model,
             messages=[
                 {
                     "role": "system",
@@ -750,6 +921,7 @@ class LLMVisualTrackingAgent:
             correlation_id=request_correlation_id,
             max_output_tokens=max_output_tokens,
             response_format=self._response_format,
+            extra_request_kwargs=(extra_request_kwargs or None),
             timing_markers=timing_markers,
             extract_exception_fields=_extract_exception_telemetry_fields,
         )

@@ -261,7 +261,10 @@ class TestTrackingVlmAttemptDiagnostics(unittest.TestCase):
             self.assertEqual(metadata.get("image_count"), 0)
             self.assertEqual(metadata.get("detection_count"), 1)
             self.assertEqual(metadata.get("configured_timeout_seconds"), 1.0)
-            self.assertEqual(metadata.get("output_token_limit"), 384)
+            self.assertEqual(
+                metadata.get("output_token_limit"),
+                tracking_module.DEFAULT_TRACKING_AGENT_MAX_OUTPUT_TOKENS,
+            )
             self.assertIsInstance(metadata.get("request_size_estimate_bytes"), int)
             for forbidden_key in (
                 "api_key",

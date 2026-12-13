@@ -37,7 +37,11 @@ DEFAULT_OBSERVATION_AGENT_MODEL = "gpt-oss-120b"
 DEFAULT_LLM_TIMEOUT_SECONDS = 8.0
 DEFAULT_LLM_RETRY_LIMIT = 1
 DEFAULT_LLM_RETRY_BACKOFF_SECONDS = 0.1
-DEFAULT_OBSERVATION_AGENT_MAX_OUTPUT_TOKENS = 448
+DEFAULT_OBSERVATION_AGENT_MAX_OUTPUT_TOKENS = 1536
+DEFAULT_OBSERVATION_VISUAL_TIMEOUT_SECONDS = 8.0
+DEFAULT_OBSERVATION_VISUAL_MAX_OUTPUT_TOKENS = 896
+OBSERVATION_VISUAL_TIMEOUT_SECONDS_ENV = "OBSERVATION_VISUAL_VERIFICATION_TIMEOUT_SECONDS"
+OBSERVATION_VISUAL_MAX_OUTPUT_TOKENS_ENV = "OBSERVATION_VISUAL_MAX_OUTPUT_TOKENS"
 DEFAULT_OBSERVATION_SYSTEM_PROMPT = (
     "You are the Observation/Behavior Agent. Use provided measurements and timestamped observations "
     "to interpret movement patterns without inventing measurements. "
@@ -109,6 +113,32 @@ def _resolve_observation_visual_max_verification_age_seconds() -> float:
     if value < 0:
         return DEFAULT_OBSERVATION_VISUAL_MAX_VERIFICATION_AGE_SECONDS
     return value
+
+
+def _resolve_observation_visual_timeout_seconds(timeout_seconds: float | None = None) -> float:
+    if timeout_seconds is not None:
+        return float(timeout_seconds)
+
+    raw = os.getenv(OBSERVATION_VISUAL_TIMEOUT_SECONDS_ENV)
+    if raw is None:
+        return DEFAULT_OBSERVATION_VISUAL_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_OBSERVATION_VISUAL_TIMEOUT_SECONDS
+    if value <= 0:
+        return DEFAULT_OBSERVATION_VISUAL_TIMEOUT_SECONDS
+    return value
+
+
+def _resolve_observation_visual_max_output_tokens(max_output_tokens: int | None = None) -> int | None:
+    if max_output_tokens is not None:
+        return int(max_output_tokens)
+
+    return llm_call.resolve_max_output_tokens(
+        OBSERVATION_VISUAL_MAX_OUTPUT_TOKENS_ENV,
+        DEFAULT_OBSERVATION_VISUAL_MAX_OUTPUT_TOKENS,
+    )
 
 
 def _resolve_observation_skill_path(env_var_name: str, default_path: Path) -> Path:
@@ -996,6 +1026,8 @@ async def invoke_visual_verification_llm_response(
     if isinstance(reasoning_effort, str) and reasoning_effort.strip():
         extra_request_kwargs["reasoning_effort"] = reasoning_effort.strip()
 
+    selected_max_output_tokens = _resolve_observation_visual_max_output_tokens(max_output_tokens)
+
     provider_result = await llm_execution.execute_provider_chat_completion(
         model=model,
         messages=[
@@ -1012,7 +1044,7 @@ async def invoke_visual_verification_llm_response(
         provider_budget_role=provider_call_budget.ROLE_OBSERVATION_VISUAL,
         telemetry_role="observation_visual_agent",
         telemetry_stage="observation_visual_agent_llm_request",
-        max_output_tokens=max_output_tokens,
+        max_output_tokens=selected_max_output_tokens,
         create_client_fn=_create_openai_client,
         extra_request_kwargs=extra_request_kwargs,
     )
@@ -1139,8 +1171,10 @@ def verify_tracking_evidence_for_observation(
         visual_input["identity_claim_provenance"] = dict(identity_claim.provenance)
 
     invoke = invoke_fn or invoke_visual_verification_llm_response
+    selected_timeout_seconds = _resolve_observation_visual_timeout_seconds(timeout_seconds)
+    selected_max_output_tokens = _resolve_observation_visual_max_output_tokens()
     retry_config = _resolve_llm_retry_config(
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=selected_timeout_seconds,
         retry_limit=retry_limit,
         retry_backoff_seconds=retry_backoff_seconds,
         classify_error_fn=classify_error_fn,
@@ -1162,6 +1196,7 @@ def verify_tracking_evidence_for_observation(
                 user_payload=visual_input,
                 image_data_url=image_data_url,
                 timeout_seconds=retry_config.timeout_seconds,
+                max_output_tokens=selected_max_output_tokens,
             )
         except Exception as error:
             last_error = f"{type(error).__name__}:{error}"

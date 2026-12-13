@@ -133,6 +133,51 @@ class _CapturingClient:
         self.chat = SimpleNamespace(completions=completions)
 
 
+class _ScriptedHybridTraceCompletions:
+    def __init__(self, response_payloads: list[str]) -> None:
+        self._response_payloads = list(response_payloads)
+        self.call_count = 0
+        self.models: list[str] = []
+        self.image_counts: list[int] = []
+
+    async def create(self, **kwargs):
+        payload_index = min(self.call_count, max(0, len(self._response_payloads) - 1))
+        self.call_count += 1
+
+        model_name = kwargs.get("model")
+        self.models.append(str(model_name) if isinstance(model_name, str) else "")
+
+        image_count = 0
+        messages = kwargs.get("messages")
+        if isinstance(messages, list) and len(messages) >= 2 and isinstance(messages[1], dict):
+            content = messages[1].get("content")
+            if isinstance(content, list):
+                image_count = sum(
+                    1
+                    for item in content
+                    if isinstance(item, dict)
+                    and item.get("type") == "image_url"
+                    and isinstance(item.get("image_url"), dict)
+                )
+        self.image_counts.append(image_count)
+
+        response_payload = self._response_payloads[payload_index]
+
+        class _Message:
+            content = response_payload
+
+        class _Choice:
+            message = _Message()
+            finish_reason = "stop"
+
+        return SimpleNamespace(choices=[_Choice()], usage=None)
+
+
+class _ScriptedHybridTraceClient:
+    def __init__(self, completions: _ScriptedHybridTraceCompletions) -> None:
+        self.chat = SimpleNamespace(completions=completions)
+
+
 class _LoopTrackingCompletions:
     def __init__(self, *, sleep_seconds: float = 0.0, fail_on_call_number: int | None = None) -> None:
         self.call_count = 0
@@ -524,6 +569,233 @@ class TestVisualTrackingRuntime(unittest.TestCase):
             "For request_additional_tracking_evidence, provide track_id.",
             prompt_text,
         )
+
+    def test_experimental_hybrid_disabled_uses_agent_model(self) -> None:
+        completions = _CapturingCompletions()
+        client = _CapturingClient(completions)
+        detection = make_detection()
+
+        with patch.dict(
+            os.environ,
+            {
+                "TRACKING_SKILL_ENABLED": "0",
+                "PROVIDER_CALL_BUDGET_ENABLED": "0",
+                "TRACKING_EXPERIMENTAL_HYBRID_ENABLED": "0",
+                "TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL": "gpt-4.1-nano",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL": "qwen-3.8-27b",
+            },
+            clear=False,
+        ):
+            agent = LLMVisualTrackingAgent(client=client, model="qwen-3.8-27b")
+            result = asyncio.run(
+                agent.propose_associations(
+                    frame_reference=None,
+                    detections=[detection],
+                    event_reasons=["count_check"],
+                    request_timeout_seconds=0.2,
+                )
+            )
+
+        self.assertTrue(result.available)
+        self.assertEqual(completions.last_kwargs.get("model"), "qwen-3.8-27b")
+        self.assertIsInstance(result.request_metadata, dict)
+        assert isinstance(result.request_metadata, dict)
+        self.assertEqual(result.request_metadata.get("resolved_provider_model"), "qwen-3.8-27b")
+        self.assertFalse(bool(result.request_metadata.get("experimental_hybrid_enabled")))
+        self.assertFalse(bool(result.request_metadata.get("hybrid_visual_route_selected")))
+
+    def test_experimental_hybrid_uses_decision_model_without_explicit_visual_request(self) -> None:
+        completions = _CapturingCompletions()
+        client = _CapturingClient(completions)
+        detection = make_detection()
+
+        with patch.dict(
+            os.environ,
+            {
+                "TRACKING_SKILL_ENABLED": "0",
+                "PROVIDER_CALL_BUDGET_ENABLED": "0",
+                "TRACKING_EXPERIMENTAL_HYBRID_ENABLED": "1",
+                "TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL": "gpt-4.1-nano",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL": "qwen-3.8-27b",
+            },
+            clear=False,
+        ):
+            agent = LLMVisualTrackingAgent(client=client, model="qwen-3.8-27b")
+            result = asyncio.run(
+                agent.propose_associations(
+                    frame_reference=None,
+                    detections=[detection],
+                    event_reasons=["count_check"],
+                    request_timeout_seconds=0.2,
+                )
+            )
+
+        self.assertTrue(result.available)
+        self.assertEqual(completions.last_kwargs.get("model"), "gpt-4.1-nano")
+        self.assertIsInstance(result.request_metadata, dict)
+        assert isinstance(result.request_metadata, dict)
+        self.assertEqual(result.request_metadata.get("resolved_provider_model"), "gpt-4.1-nano")
+        self.assertTrue(bool(result.request_metadata.get("experimental_hybrid_enabled")))
+        self.assertFalse(bool(result.request_metadata.get("hybrid_visual_route_selected")))
+
+    def test_experimental_hybrid_decision_route_omits_image_payload(self) -> None:
+        completions = _CapturingCompletions()
+        client = _CapturingClient(completions)
+        detection = make_detection()
+
+        with patch.dict(
+            os.environ,
+            {
+                "TRACKING_SKILL_ENABLED": "0",
+                "PROVIDER_CALL_BUDGET_ENABLED": "0",
+                "TRACKING_EXPERIMENTAL_HYBRID_ENABLED": "1",
+                "TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL": "gpt-4.1-nano",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL": "qwen-3.8-27b",
+            },
+            clear=False,
+        ):
+            agent = LLMVisualTrackingAgent(client=client, model="qwen-3.8-27b")
+            result = asyncio.run(
+                agent.propose_associations(
+                    frame_reference="data:image/jpeg;base64,abc",
+                    detections=[detection],
+                    event_reasons=["count_check"],
+                    request_timeout_seconds=0.2,
+                )
+            )
+
+        self.assertTrue(result.available)
+        self.assertEqual(completions.last_kwargs.get("model"), "gpt-4.1-nano")
+        self.assertIsInstance(result.request_metadata, dict)
+        assert isinstance(result.request_metadata, dict)
+        self.assertEqual(int(result.request_metadata.get("image_count", 0)), 0)
+        messages = completions.last_kwargs.get("messages")
+        self.assertIsInstance(messages, list)
+        assert isinstance(messages, list)
+        user_message = messages[1]
+        self.assertIsInstance(user_message, dict)
+        assert isinstance(user_message, dict)
+        user_content = user_message.get("content")
+        self.assertIsInstance(user_content, list)
+        assert isinstance(user_content, list)
+        image_blocks = [item for item in user_content if isinstance(item, dict) and item.get("type") == "image_url"]
+        self.assertEqual(len(image_blocks), 0)
+
+    def test_experimental_hybrid_uses_visual_model_on_explicit_visual_request(self) -> None:
+        completions = _CapturingCompletions()
+        client = _CapturingClient(completions)
+        detection = make_detection()
+
+        with patch.dict(
+            os.environ,
+            {
+                "TRACKING_SKILL_ENABLED": "0",
+                "PROVIDER_CALL_BUDGET_ENABLED": "0",
+                "TRACKING_EXPERIMENTAL_HYBRID_ENABLED": "1",
+                "TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL": "gpt-4.1-nano",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL": "qwen-3.8-27b",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON": "explicit_visual_evidence_request",
+            },
+            clear=False,
+        ):
+            agent = LLMVisualTrackingAgent(client=client, model="qwen-3.8-27b")
+            result = asyncio.run(
+                agent.propose_associations(
+                    frame_reference=None,
+                    detections=[detection],
+                    event_reasons=["explicit_visual_evidence_request"],
+                    follow_up_context={"visual_evidence_requested": True},
+                    request_timeout_seconds=0.2,
+                )
+            )
+
+        self.assertTrue(result.available)
+        self.assertEqual(completions.last_kwargs.get("model"), "qwen-3.8-27b")
+        self.assertIsInstance(result.request_metadata, dict)
+        assert isinstance(result.request_metadata, dict)
+        self.assertEqual(result.request_metadata.get("resolved_provider_model"), "qwen-3.8-27b")
+        self.assertTrue(bool(result.request_metadata.get("experimental_hybrid_enabled")))
+        self.assertTrue(bool(result.request_metadata.get("hybrid_visual_route_selected")))
+
+    def test_experimental_hybrid_uses_visual_model_on_follow_up_reason_marker(self) -> None:
+        completions = _CapturingCompletions()
+        client = _CapturingClient(completions)
+        detection = make_detection()
+
+        with patch.dict(
+            os.environ,
+            {
+                "TRACKING_SKILL_ENABLED": "0",
+                "PROVIDER_CALL_BUDGET_ENABLED": "0",
+                "TRACKING_EXPERIMENTAL_HYBRID_ENABLED": "1",
+                "TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL": "gpt-4.1-nano",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL": "qwen-3.8-27b",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON": "explicit_visual_evidence_request",
+            },
+            clear=False,
+        ):
+            agent = LLMVisualTrackingAgent(client=client, model="qwen-3.8-27b")
+            result = asyncio.run(
+                agent.propose_associations(
+                    frame_reference=None,
+                    detections=[detection],
+                    event_reasons=["tracking_decision_follow_up"],
+                    follow_up_context={
+                        "visual_evidence_requested": False,
+                        "visual_evidence_request_reason": "explicit_visual_evidence_request",
+                    },
+                    request_timeout_seconds=0.2,
+                )
+            )
+
+        self.assertTrue(result.available)
+        self.assertEqual(completions.last_kwargs.get("model"), "qwen-3.8-27b")
+        self.assertIsInstance(result.request_metadata, dict)
+        assert isinstance(result.request_metadata, dict)
+        self.assertTrue(bool(result.request_metadata.get("hybrid_visual_route_selected")))
+
+    def test_experimental_hybrid_does_not_use_visual_model_after_observation_assessment_attached(self) -> None:
+        completions = _CapturingCompletions()
+        client = _CapturingClient(completions)
+        detection = make_detection()
+
+        with patch.dict(
+            os.environ,
+            {
+                "TRACKING_SKILL_ENABLED": "0",
+                "PROVIDER_CALL_BUDGET_ENABLED": "0",
+                "TRACKING_EXPERIMENTAL_HYBRID_ENABLED": "1",
+                "TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL": "gpt-4.1-nano",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL": "qwen-3.8-27b",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON": "explicit_visual_evidence_request",
+            },
+            clear=False,
+        ):
+            agent = LLMVisualTrackingAgent(client=client, model="qwen-3.8-27b")
+            result = asyncio.run(
+                agent.propose_associations(
+                    frame_reference=None,
+                    detections=[detection],
+                    event_reasons=["explicit_visual_evidence_request"],
+                    follow_up_context={
+                        "visual_evidence_requested": True,
+                        "visual_evidence_request_reason": "explicit_visual_evidence_request",
+                        "mcp_result": {
+                            "observation_llm_follow_up_assessment": {
+                                "available": True,
+                                "state": "observation_follow_up_completed",
+                            }
+                        },
+                    },
+                    request_timeout_seconds=0.2,
+                )
+            )
+
+        self.assertTrue(result.available)
+        self.assertEqual(completions.last_kwargs.get("model"), "gpt-4.1-nano")
+        self.assertIsInstance(result.request_metadata, dict)
+        assert isinstance(result.request_metadata, dict)
+        self.assertFalse(bool(result.request_metadata.get("hybrid_visual_route_selected")))
 
     def test_vlm_assisted_association_is_applied(self) -> None:
         # Performs test vlm assisted association is applied logic.
@@ -1432,6 +1704,101 @@ class TestVisualTrackingRuntime(unittest.TestCase):
         self.assertIn('"correlation_id": "corr-synth-followup-1"', second_payload_text)
         self.assertIn('"mcp_result"', second_payload_text)
         self.assertIn('"tool_name": "get_track_evidence_history"', second_payload_text)
+
+    def test_hybrid_integrated_trace_routes_nano_qwen_nano_and_canonicalizes_decision(self) -> None:
+        responses = [
+            (
+                '{"action":"request_additional_tracking_evidence","track_id":"yolo-7",'
+                '"reason":"needs_more_history","proposals":[],"uncertainty_flags":[],"supporting_evidence":[]}'
+            ),
+            '{"action":"inconclusive","reason":"awaiting_visual_confirmation","proposals":[],"uncertainty_flags":[],"supporting_evidence":[]}',
+            (
+                '{"action":"inconclusive","reason":"post_assessment_review_complete",'
+                '"proposals":[],"uncertainty_flags":[],"supporting_evidence":[]}'
+            ),
+        ]
+        completions = _ScriptedHybridTraceCompletions(responses)
+        client = _ScriptedHybridTraceClient(completions)
+        detection = make_detection()
+
+        with patch.dict(
+            os.environ,
+            {
+                "TRACKING_SKILL_ENABLED": "0",
+                "PROVIDER_CALL_BUDGET_ENABLED": "0",
+                "TRACKING_AGENT_COMPACT_DECISION_MODE": "1",
+                "TRACKING_EXPERIMENTAL_HYBRID_ENABLED": "1",
+                "TRACKING_EXPERIMENTAL_HYBRID_DECISION_MODEL": "gpt-4.1-nano",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_MODEL": "qwen-3.8-27b",
+                "TRACKING_EXPERIMENTAL_HYBRID_VISUAL_EVENT_REASON": "explicit_visual_evidence_request",
+            },
+            clear=False,
+        ):
+            agent = LLMVisualTrackingAgent(client=client, model="qwen-3.8-27b")
+
+            first = asyncio.run(
+                agent.propose_associations(
+                    frame_reference="data:image/jpeg;base64,abc",
+                    detections=[detection],
+                    event_reasons=["count_check"],
+                    request_timeout_seconds=0.2,
+                )
+            )
+            second = asyncio.run(
+                agent.propose_associations(
+                    frame_reference="data:image/jpeg;base64,abc",
+                    detections=[detection],
+                    event_reasons=["explicit_visual_evidence_request"],
+                    follow_up_context={
+                        "visual_evidence_requested": True,
+                        "visual_evidence_request_reason": "explicit_visual_evidence_request",
+                    },
+                    request_timeout_seconds=0.2,
+                )
+            )
+            third = asyncio.run(
+                agent.propose_associations(
+                    frame_reference="data:image/jpeg;base64,abc",
+                    detections=[detection],
+                    event_reasons=["explicit_visual_evidence_request"],
+                    follow_up_context={
+                        "visual_evidence_requested": True,
+                        "visual_evidence_request_reason": "explicit_visual_evidence_request",
+                        "mcp_result": {
+                            "observation_llm_follow_up_assessment": {
+                                "available": True,
+                                "state": "observation_follow_up_completed",
+                            }
+                        },
+                    },
+                    request_timeout_seconds=0.2,
+                )
+            )
+
+        self.assertTrue(first.available)
+        self.assertTrue(second.available)
+        self.assertTrue(third.available)
+
+        self.assertEqual(completions.models, ["gpt-4.1-nano", "qwen-3.8-27b", "gpt-4.1-nano"])
+        self.assertEqual(completions.image_counts, [0, 1, 0])
+
+        self.assertIsInstance(first.decision, dict)
+        assert isinstance(first.decision, dict)
+        self.assertEqual(first.decision.get("action"), "request_additional_tracking_evidence")
+        self.assertIsInstance(first.decision.get("investigation_id"), str)
+        tool_requests = first.decision.get("tool_requests")
+        self.assertIsInstance(tool_requests, list)
+        assert isinstance(tool_requests, list)
+        self.assertTrue(tool_requests)
+        self.assertEqual(tool_requests[0].get("tool_name"), "get_track_evidence_history")
+        self.assertIsInstance(tool_requests[0].get("request_id"), str)
+
+        self.assertIsInstance(second.request_metadata, dict)
+        assert isinstance(second.request_metadata, dict)
+        self.assertTrue(bool(second.request_metadata.get("hybrid_visual_route_selected")))
+        self.assertIsInstance(third.request_metadata, dict)
+        assert isinstance(third.request_metadata, dict)
+        self.assertFalse(bool(third.request_metadata.get("hybrid_visual_route_selected")))
 
     def test_runtime_emits_observation_published_diagnostic_with_runtime_markers(self) -> None:
         completions = _LoopTrackingCompletions()

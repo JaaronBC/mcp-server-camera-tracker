@@ -42,6 +42,7 @@ LATEST_TRACKING_DECISION_TOOL_REQUESTS_PATH = CAPTURES_DIR / "tracking_decision_
 LATEST_TRACKING_DECISION_TOOL_RESULTS_PATH = CAPTURES_DIR / "tracking_decision_tool_results.jsonl"
 LATEST_TRACKING_DECISION_REQUEST_INDEX_PATH = CAPTURES_DIR / "latest_tracking_decision_request_index.json"
 LATEST_TRACKING_DECISION_RESULT_INDEX_PATH = CAPTURES_DIR / "latest_tracking_decision_result_index.json"
+LATEST_TRACKING_DECISION_STARTUP_DIAGNOSTICS_PATH = CAPTURES_DIR / "latest_tracking_decision_startup_diagnostics.json"
 TRACKING_DECISION_TOOL_ALLOWLIST = {
     "get_identity_snapshot",
     "get_track_evidence_history",
@@ -159,6 +160,57 @@ def _resolve_tracking_decision_ipc_artifact_paths() -> tuple[Path, Path, Path, P
     return requests_path, results_path, request_index_path, result_index_path
 
 
+def _resolve_tracking_decision_startup_diagnostics_path() -> Path:
+    return _resolve_artifact_path(
+        LATEST_TRACKING_DECISION_STARTUP_DIAGNOSTICS_PATH,
+        "PHASE2D_TRACKING_DECISION_STARTUP_DIAGNOSTICS_PATH",
+    )
+
+
+def _resolve_tracking_decision_request_enabled(default: bool = True) -> tuple[bool, str, str | None, str | None]:
+    explicit = os.getenv("PHASE2D_TRACKING_DECISION_REQUEST_ENABLED")
+    legacy = os.getenv("OBSERVATION_TOOL_REQUESTS_ENABLED")
+    if explicit is not None:
+        return _env_flag_enabled("PHASE2D_TRACKING_DECISION_REQUEST_ENABLED", default), "phase2d_request_enabled", explicit, legacy
+    if legacy is not None:
+        return _env_flag_enabled("OBSERVATION_TOOL_REQUESTS_ENABLED", default), "observation_tool_requests_enabled", explicit, legacy
+    return default, "default", explicit, legacy
+
+
+def _normalize_tracking_decision_startup_configuration() -> dict[str, Any]:
+    ipc_enabled = _env_flag_enabled("PHASE2D_TRACKING_DECISION_IPC_ENABLED", False)
+    request_enabled_raw, request_source, explicit_raw, legacy_raw = _resolve_tracking_decision_request_enabled(True)
+    normalized_request_enabled = request_enabled_raw
+    compatibility_status = "compatible"
+    diagnostics: list[str] = []
+
+    if request_enabled_raw and not ipc_enabled:
+        normalized_request_enabled = False
+        compatibility_status = "normalized_request_disabled_without_ipc"
+        diagnostics.append("request_producer_disabled_because_ipc_consumer_disabled")
+
+    normalized_flag = "1" if normalized_request_enabled else "0"
+    os.environ["PHASE2D_TRACKING_DECISION_REQUEST_ENABLED"] = normalized_flag
+    os.environ["OBSERVATION_TOOL_REQUESTS_ENABLED"] = normalized_flag
+
+    payload: dict[str, Any] = {
+        "timestamp": time.time(),
+        "phase2d_tracking_decision_ipc_enabled": ipc_enabled,
+        "phase2d_tracking_decision_ipc_enabled_env": os.getenv("PHASE2D_TRACKING_DECISION_IPC_ENABLED"),
+        "phase2d_tracking_decision_request_enabled": normalized_request_enabled,
+        "phase2d_tracking_decision_request_enabled_source": request_source,
+        "phase2d_tracking_decision_request_enabled_env": explicit_raw,
+        "observation_tool_requests_enabled_env": legacy_raw,
+        "compatibility_status": compatibility_status,
+        "diagnostics": diagnostics,
+    }
+
+    diagnostics_path = _resolve_tracking_decision_startup_diagnostics_path()
+    _persist_json_artifact(diagnostics_path, payload)
+    payload["diagnostics_path"] = str(diagnostics_path)
+    return payload
+
+
 def _resolve_bounded_int_env(name: str, *, default: int, minimum: int, maximum: int) -> int:
     raw = os.getenv(name, str(default)).strip()
     try:
@@ -214,15 +266,30 @@ def _nonempty_str(value: Any) -> str | None:
 
 
 def _extract_mcp_result_payload(result: Any) -> dict[str, Any] | None:
+    def _item_get(item: Any, key: str) -> Any:
+        if isinstance(item, dict):
+            return item.get(key)
+        return getattr(item, key, None)
+
+    def _coerce_payload_dict(value: Any) -> dict[str, Any] | None:
+        if isinstance(value, dict):
+            if isinstance(value.get("payload"), dict):
+                return value.get("payload")
+            if isinstance(value.get("result"), dict):
+                return value.get("result")
+            return value
+        return None
+
     content = getattr(result, "content", None)
     if not isinstance(content, list):
         return None
     for item in content:
         for key in ("json", "data", "value"):
-            value = getattr(item, key, None)
-            if isinstance(value, dict):
-                return value
-        text = getattr(item, "text", None)
+            value = _item_get(item, key)
+            payload = _coerce_payload_dict(value)
+            if isinstance(payload, dict):
+                return payload
+        text = _item_get(item, "text")
         if not isinstance(text, str):
             continue
         raw_text = text.strip()
@@ -232,8 +299,9 @@ def _extract_mcp_result_payload(result: Any) -> dict[str, Any] | None:
             decoded = json.loads(raw_text)
         except json.JSONDecodeError:
             continue
-        if isinstance(decoded, dict):
-            return decoded
+        payload = _coerce_payload_dict(decoded)
+        if isinstance(payload, dict):
+            return payload
     return None
 
 
@@ -917,6 +985,12 @@ async def run_agent(
 async def run_system_with_config(config: runtime_app.RuntimeConfig) -> None:
     """Connect MCP runtime, wire agents/coordinator, run, and ensure cleanup."""
     logger = runtime_app.configure_logging(config)
+    startup_diagnostics = _normalize_tracking_decision_startup_configuration()
+    print(
+        "[phase2d_tracking_decision_startup] "
+        f"{json.dumps(startup_diagnostics, sort_keys=True)}",
+        flush=True,
+    )
 
     services = await runtime_app.initialize_services(
         config,

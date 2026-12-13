@@ -127,6 +127,15 @@ def _collect_semantic_selector(decision: dict[str, Any], key: str) -> Any:
     return None
 
 
+def _has_semantic_selector(decision: dict[str, Any], key: str) -> bool:
+    if key in decision:
+        return True
+    target = decision.get("target")
+    if isinstance(target, dict):
+        return key in target
+    return False
+
+
 def _collect_semantic_optional_bounds(decision: dict[str, Any], allowed_keys: set[str]) -> dict[str, Any]:
     arguments: dict[str, Any] = {}
 
@@ -143,7 +152,12 @@ def _collect_semantic_optional_bounds(decision: dict[str, Any], allowed_keys: se
     return arguments
 
 
-def _build_semantic_tool_arguments(action: str | None, decision: dict[str, Any]) -> dict[str, Any] | None:
+def _build_semantic_tool_arguments(
+    action: str | None,
+    decision: dict[str, Any],
+    *,
+    fallback_track_id: str | None = None,
+) -> dict[str, Any] | None:
     if action == "request_identity_snapshot":
         arguments: dict[str, Any] = {}
 
@@ -182,9 +196,10 @@ def _build_semantic_tool_arguments(action: str | None, decision: dict[str, Any])
 
     if action == "request_additional_tracking_evidence":
         arguments = {}
-        track_id = _collect_semantic_selector(decision, "track_id")
-        if track_id is not None:
-            arguments["track_id"] = track_id
+        if _has_semantic_selector(decision, "track_id"):
+            arguments["track_id"] = _collect_semantic_selector(decision, "track_id")
+        elif fallback_track_id is not None:
+            arguments["track_id"] = fallback_track_id
 
         target = decision.get("target")
         if isinstance(target, dict):
@@ -223,6 +238,43 @@ def normalize_compact_response_payload(
     if not isinstance(parsed, dict):
         return parsed
 
+    available_track_ids = {
+        candidate
+        for candidate in (
+            nonempty_str(getattr(detection, "yolo_track_id", None))
+            for detection in (detections or [])
+        )
+        if candidate is not None
+    }
+    available_detection_references = {
+        candidate
+        for candidate in (
+            nonempty_str(getattr(detection, "detection_reference", None))
+            for detection in (detections or [])
+        )
+        if candidate is not None
+    }
+    available_app_identity_ids = {
+        candidate
+        for candidate in (
+            nonempty_str(getattr(detection, "app_identity_id", None))
+            for detection in (detections or [])
+        )
+        if candidate is not None
+    }
+    trusted_context_track_ids = set(available_track_ids)
+    if isinstance(follow_up_context, dict):
+        follow_up_track_id = nonempty_str(follow_up_context.get("track_id"))
+        if follow_up_track_id is not None:
+            trusted_context_track_ids.add(follow_up_track_id)
+        mcp_result = follow_up_context.get("mcp_result")
+        if isinstance(mcp_result, dict):
+            mcp_track_id = nonempty_str(mcp_result.get("track_id"))
+            if mcp_track_id is not None:
+                trusted_context_track_ids.add(mcp_track_id)
+
+    fallback_track_id = next(iter(trusted_context_track_ids)) if len(trusted_context_track_ids) == 1 else None
+
     if isinstance(parsed.get("decision"), dict):
         output = dict(parsed)
         decision = dict(parsed.get("decision"))
@@ -258,6 +310,21 @@ def normalize_compact_response_payload(
         decision_uncertainty = _normalize_uncertainty_for_decision(decision.get("uncertainty"))
         if decision_uncertainty is not None:
             decision["uncertainty"] = decision_uncertainty
+
+        raw_evidence_references = decision.get("evidence_references")
+        if raw_evidence_references is not None:
+            if isinstance(raw_evidence_references, dict):
+                normalized_evidence_references: dict[str, str] = {}
+                for key in ("frame_reference", "detection_reference", "tracking_message_id"):
+                    normalized_value = nonempty_str(raw_evidence_references.get(key))
+                    if normalized_value is not None:
+                        normalized_evidence_references[key] = normalized_value
+                if normalized_evidence_references:
+                    decision["evidence_references"] = normalized_evidence_references
+                else:
+                    decision.pop("evidence_references", None)
+            else:
+                decision.pop("evidence_references", None)
 
         tool_requests = decision.get("tool_requests")
         if isinstance(tool_requests, list) and tool_requests:
@@ -313,7 +380,11 @@ def normalize_compact_response_payload(
         else:
             action = nonempty_str(decision.get("action"))
             inferred_tool_name = _inferred_tool_name_for_action(action)
-            semantic_arguments = _build_semantic_tool_arguments(action, decision)
+            semantic_arguments = _build_semantic_tool_arguments(
+                action,
+                decision,
+                fallback_track_id=fallback_track_id,
+            )
             explicit_semantic_tool_name = (
                 nonempty_str(decision.get("tool_name"))
                 or nonempty_str(decision.get("tool"))
@@ -390,6 +461,21 @@ def normalize_compact_response_payload(
     if decision_uncertainty is not None:
         decision["uncertainty"] = decision_uncertainty
 
+    raw_evidence_references = decision.get("evidence_references")
+    if raw_evidence_references is not None:
+        if isinstance(raw_evidence_references, dict):
+            normalized_evidence_references: dict[str, str] = {}
+            for key in ("frame_reference", "detection_reference", "tracking_message_id"):
+                normalized_value = nonempty_str(raw_evidence_references.get(key))
+                if normalized_value is not None:
+                    normalized_evidence_references[key] = normalized_value
+            if normalized_evidence_references:
+                decision["evidence_references"] = normalized_evidence_references
+            else:
+                decision.pop("evidence_references", None)
+        else:
+            decision.pop("evidence_references", None)
+
     trusted_follow_up_investigation_id = (
         nonempty_str(follow_up_context.get("investigation_id"))
         if isinstance(follow_up_context, dict)
@@ -464,7 +550,11 @@ def normalize_compact_response_payload(
         if not isinstance(arguments, dict):
             arguments = tool_request.get("parameters")
         if not isinstance(arguments, dict):
-            semantic_arguments = _build_semantic_tool_arguments(action, parsed)
+            semantic_arguments = _build_semantic_tool_arguments(
+                action,
+                parsed,
+                fallback_track_id=fallback_track_id,
+            )
             if isinstance(semantic_arguments, dict):
                 arguments = semantic_arguments
 
@@ -482,7 +572,11 @@ def normalize_compact_response_payload(
             }
         ]
     elif action in TRACKING_DECISION_REQUEST_ACTIONS:
-        semantic_arguments = _build_semantic_tool_arguments(action, parsed)
+        semantic_arguments = _build_semantic_tool_arguments(
+            action,
+            parsed,
+            fallback_track_id=fallback_track_id,
+        )
         explicit_semantic_tool_name = (
             nonempty_str(parsed.get("tool_name"))
             or nonempty_str(parsed.get("tool"))

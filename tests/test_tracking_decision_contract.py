@@ -21,8 +21,10 @@ from camera_tracker.agents.orchestration.runtime.tracking_decision_ipc import Tr
 class _CaptureCompletions:
     def __init__(self, content: str) -> None:
         self._content = content
+        self.last_kwargs: dict[str, object] = {}
 
     async def create(self, **kwargs):
+        self.last_kwargs = dict(kwargs)
         choice = SimpleNamespace(
             message=SimpleNamespace(content=self._content),
             finish_reason="stop",
@@ -75,6 +77,27 @@ def _make_detection() -> DetectionCandidate:
     )
 
 
+def _make_detection_with_track(*, track_id: str, detection_id: str, detection_reference: str) -> DetectionCandidate:
+    return DetectionCandidate(
+        detection_id=detection_id,
+        timestamp=1000.0,
+        yolo_track_id=track_id,
+        label="person",
+        detection_confidence=0.91,
+        pixel_bbox=BoundingBox(x1=10.0, y1=20.0, x2=50.0, y2=80.0),
+        pixel_center_x=30.0,
+        pixel_center_y=80.0,
+        relative_depth=0.4,
+        ground_x=1.0,
+        ground_z=2.0,
+        ground_coordinate_unit="relative_units",
+        position_kind="relative_ground_estimate",
+        motion_history=[],
+        app_identity_id=None,
+        detection_reference=detection_reference,
+    )
+
+
 def _build_response(*, decision: dict | None = None, proposals: list[dict] | None = None) -> str:
     if proposals is None:
         proposals = [
@@ -112,6 +135,7 @@ def _invoke(
     env = {
         "PROVIDER_CALL_BUDGET_ENABLED": "0",
         "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
+        "TRACKING_AGENT_COMPACT_DECISION_MODE": "0",
     }
     if isinstance(env_overrides, dict):
         env.update(env_overrides)
@@ -125,6 +149,36 @@ def _invoke(
                 request_timeout_seconds=1.0,
             )
         )
+
+
+def _invoke_with_capture(
+    response_payload: str,
+    *,
+    env_overrides: dict[str, str] | None = None,
+    follow_up_context: dict | None = None,
+    detections: list[DetectionCandidate] | None = None,
+):
+    completions = _CaptureCompletions(response_payload)
+    client = _CaptureClient(completions)
+    agent = LLMVisualTrackingAgent(client=client)
+    env = {
+        "PROVIDER_CALL_BUDGET_ENABLED": "0",
+        "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
+        "TRACKING_AGENT_COMPACT_DECISION_MODE": "0",
+    }
+    if isinstance(env_overrides, dict):
+        env.update(env_overrides)
+    with patch.dict(os.environ, env, clear=False):
+        result = asyncio.run(
+            agent.propose_associations(
+                frame_reference=None,
+                detections=list(detections) if isinstance(detections, list) and detections else [_make_detection()],
+                event_reasons=["possible_id_switch"],
+                follow_up_context=follow_up_context,
+                request_timeout_seconds=1.0,
+            )
+        )
+    return result, completions.last_kwargs
 
 
 def _follow_up_context_with_observation_assessment(*, assessment_action: str, assessment_reason: str) -> dict:
@@ -157,6 +211,33 @@ def _follow_up_context_with_observation_assessment(*, assessment_action: str, as
             "mutation_authorized": False,
         },
     }
+
+
+def _extract_structured_input_payload(last_kwargs: dict[str, object]) -> dict:
+    messages = last_kwargs.get("messages")
+    if not isinstance(messages, list) or len(messages) < 2:
+        raise AssertionError("missing messages payload")
+    user_message = messages[1]
+    if not isinstance(user_message, dict):
+        raise AssertionError("invalid user message")
+    content = user_message.get("content")
+    if not isinstance(content, list) or not content:
+        raise AssertionError("invalid user content")
+    first_content = content[0]
+    if not isinstance(first_content, dict):
+        raise AssertionError("invalid text content")
+    text = first_content.get("text")
+    if not isinstance(text, str):
+        raise AssertionError("missing text prompt")
+    marker = "Structured input:\n"
+    marker_index = text.find(marker)
+    if marker_index < 0:
+        raise AssertionError("structured input marker missing")
+    payload_text = text[marker_index + len(marker):].strip()
+    parsed = json.loads(payload_text)
+    if not isinstance(parsed, dict):
+        raise AssertionError("structured input is not object")
+    return parsed
 
 
 class TestTrackingDecisionContract(unittest.TestCase):
@@ -785,6 +866,152 @@ class TestTrackingDecisionContract(unittest.TestCase):
         self.assertEqual(requests[0].get("tool_name"), "get_track_evidence_history")
         self.assertEqual(requests[0].get("request_id"), "req-alias-1")
 
+    def test_compact_mode_autofills_track_id_when_single_detection_track_available(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "request_additional_tracking_evidence",
+                "proposals": [],
+            }
+        )
+        result = _invoke(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context={"investigation_id": "inv-autofill-1", "request_id": "req-autofill-1"},
+        )
+        self.assertTrue(result.available)
+        self.assertIsNotNone(result.decision)
+        assert isinstance(result.decision, dict)
+        requests = result.decision.get("tool_requests")
+        self.assertIsInstance(requests, list)
+        assert isinstance(requests, list)
+        self.assertEqual(requests[0].get("tool_name"), "get_track_evidence_history")
+        self.assertEqual(requests[0].get("arguments", {}).get("track_id"), "track-1")
+
+    def test_compact_mode_autofills_track_id_from_trusted_followup_context_when_unambiguous(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "request_additional_tracking_evidence",
+                "proposals": [],
+            }
+        )
+        detections = [
+            _make_detection_with_track(
+                track_id="",
+                detection_id="det-no-track",
+                detection_reference="fdet-no-track",
+            )
+        ]
+        result, _ = _invoke_with_capture(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context={
+                "investigation_id": "inv-followup-track-1",
+                "request_id": "req-followup-track-1",
+                "mcp_result": {"track_id": "track-followup-1"},
+            },
+            detections=detections,
+        )
+        self.assertTrue(result.available)
+        assert isinstance(result.decision, dict)
+        requests = result.decision.get("tool_requests")
+        self.assertIsInstance(requests, list)
+        assert isinstance(requests, list)
+        self.assertEqual(requests[0].get("arguments", {}).get("track_id"), "track-followup-1")
+
+    def test_compact_mode_does_not_override_explicit_invalid_track_id_with_fallback(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "request_additional_tracking_evidence",
+                "track_id": "track-explicit-invalid",
+                "proposals": [],
+            }
+        )
+        result, _ = _invoke_with_capture(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context={
+                "investigation_id": "inv-explicit-track",
+                "request_id": "req-explicit-track",
+                "mcp_result": {"track_id": "track-followup-candidate"},
+            },
+            detections=[_make_detection()],
+        )
+        self.assertTrue(result.available)
+        assert isinstance(result.decision, dict)
+        requests = result.decision.get("tool_requests")
+        self.assertIsInstance(requests, list)
+        assert isinstance(requests, list)
+        self.assertEqual(requests[0].get("arguments", {}).get("track_id"), "track-explicit-invalid")
+
+    def test_compact_mode_does_not_select_arbitrary_track_id_when_trusted_context_is_ambiguous(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "request_additional_tracking_evidence",
+                "proposals": [],
+            }
+        )
+        detections = [
+            _make_detection_with_track(
+                track_id="track-a",
+                detection_id="det-a",
+                detection_reference="fdet-a",
+            ),
+            _make_detection_with_track(
+                track_id="track-b",
+                detection_id="det-b",
+                detection_reference="fdet-b",
+            ),
+        ]
+        result, _ = _invoke_with_capture(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context={"investigation_id": "inv-amb", "request_id": "req-amb"},
+            detections=detections,
+        )
+        self.assertFalse(result.available)
+        self.assertEqual(result.error, "vlm_invalid_decision_contract")
+        self.assertIn("decision_track_history_track_id_required", result.uncertainty_flags)
+
+    def test_compact_mode_does_not_fabricate_evidence_references(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "inconclusive",
+                "investigation_id": "inv-no-refs",
+                "reason": "insufficient_evidence",
+                "proposals": [],
+            }
+        )
+        result = _invoke(
+            compact,
+            env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"},
+            follow_up_context={
+                "investigation_id": "inv-no-refs",
+                "request_id": "req-no-refs",
+                "evidence_references": {
+                    "detection_reference": "fdet-1000000-0-det-1-track-1",
+                },
+            },
+        )
+        self.assertTrue(result.available)
+        assert isinstance(result.decision, dict)
+        self.assertNotIn("evidence_references", result.decision)
+
+    def test_compact_mode_drops_malformed_evidence_references(self) -> None:
+        compact = json.dumps(
+            {
+                "action": "inconclusive",
+                "investigation_id": "inv-evidence-1",
+                "reason": "insufficient_evidence",
+                "evidence_references": "invalid-shape",
+                "proposals": [],
+            }
+        )
+        result = _invoke(compact, env_overrides={"TRACKING_AGENT_COMPACT_DECISION_MODE": "1"})
+        self.assertTrue(result.available)
+        self.assertIsNotNone(result.decision)
+        assert isinstance(result.decision, dict)
+        self.assertNotIn("evidence_references", result.decision)
+
     def test_compact_mode_conflicting_actionable_proposals_are_rejected(self) -> None:
         compact = json.dumps(
             {
@@ -1097,6 +1324,117 @@ class TestTrackingDecisionContract(unittest.TestCase):
         inv_b = normalized_b["decision"]["investigation_id"]
         self.assertEqual(req_a, req_b)
         self.assertEqual(inv_a, inv_b)
+
+    def test_opt_in_action_argument_guidance_adds_decision_argument_context(self) -> None:
+        response_payload = _build_response(
+            decision={
+                "action": "inconclusive",
+                "investigation_id": "inv-guidance-1",
+                "reason": "insufficient_evidence",
+            },
+            proposals=[],
+        )
+        follow_up = {
+            "investigation_id": "inv-guidance-1",
+            "request_id": "req-guidance-1",
+            "evidence_references": {
+                "tracking_message_id": "trkmsg-1",
+                "detection_reference": "fdet-1000000-0-det-1-track-1",
+            },
+        }
+        result, captured_kwargs = _invoke_with_capture(
+            response_payload,
+            env_overrides={
+                "TRACKING_AGENT_COMPACT_DECISION_MODE": "1",
+                "TRACKING_AGENT_PROMPT_ACTION_ARGUMENT_GUIDANCE_ENABLED": "1",
+            },
+            follow_up_context=follow_up,
+            detections=[_make_detection()],
+        )
+
+        self.assertTrue(result.available)
+        structured_payload = _extract_structured_input_payload(captured_kwargs)
+        decision_context = structured_payload.get("decision_argument_context")
+        self.assertIsInstance(decision_context, dict)
+        assert isinstance(decision_context, dict)
+        self.assertEqual(decision_context.get("available_track_ids"), ["track-1"])
+        self.assertEqual(
+            decision_context.get("available_detection_references"),
+            ["fdet-1000000-0-det-1-track-1"],
+        )
+        trusted_refs = decision_context.get("trusted_evidence_references")
+        self.assertIsInstance(trusted_refs, dict)
+        assert isinstance(trusted_refs, dict)
+        self.assertEqual(trusted_refs.get("tracking_message_id"), "trkmsg-1")
+
+    def test_action_argument_guidance_context_disables_identity_snapshot_without_selector(self) -> None:
+        detection = _make_detection()
+        detection.detection_reference = None
+        detection.app_identity_id = None
+
+        response_payload = _build_response(
+            decision={
+                "action": "inconclusive",
+                "investigation_id": "inv-guidance-2",
+                "reason": "insufficient_evidence",
+            },
+            proposals=[],
+        )
+        result, captured_kwargs = _invoke_with_capture(
+            response_payload,
+            env_overrides={
+                "TRACKING_AGENT_COMPACT_DECISION_MODE": "1",
+                "TRACKING_AGENT_PROMPT_ACTION_ARGUMENT_GUIDANCE_ENABLED": "1",
+            },
+            detections=[detection],
+        )
+
+        self.assertTrue(result.available)
+        structured_payload = _extract_structured_input_payload(captured_kwargs)
+        decision_context = structured_payload.get("decision_argument_context")
+        self.assertIsInstance(decision_context, dict)
+        assert isinstance(decision_context, dict)
+        guidance = decision_context.get("guidance")
+        self.assertIsInstance(guidance, dict)
+        assert isinstance(guidance, dict)
+        self.assertFalse(guidance.get("request_identity_snapshot_allowed"))
+        self.assertTrue(guidance.get("request_tracking_evidence_allowed"))
+
+    def test_tracking_reasoning_effort_forwards_when_explicitly_configured(self) -> None:
+        response_payload = _build_response(
+            decision={
+                "action": "inconclusive",
+                "investigation_id": "inv-reasoning-1",
+                "reason": "insufficient_evidence",
+            },
+            proposals=[],
+        )
+        result, captured_kwargs = _invoke_with_capture(
+            response_payload,
+            env_overrides={
+                "TRACKING_AGENT_REASONING_EFFORT": "low",
+            },
+        )
+        self.assertTrue(result.available)
+        self.assertEqual(captured_kwargs.get("reasoning_effort"), "low")
+
+    def test_tracking_reasoning_effort_omitted_when_unset(self) -> None:
+        response_payload = _build_response(
+            decision={
+                "action": "inconclusive",
+                "investigation_id": "inv-reasoning-2",
+                "reason": "insufficient_evidence",
+            },
+            proposals=[],
+        )
+        result, captured_kwargs = _invoke_with_capture(
+            response_payload,
+            env_overrides={
+                "TRACKING_AGENT_REASONING_EFFORT": "",
+            },
+        )
+        self.assertTrue(result.available)
+        self.assertNotIn("reasoning_effort", captured_kwargs)
 
     def test_reused_loop_bound_client_succeeds_when_calls_share_persistent_loop(self) -> None:
         decision = {

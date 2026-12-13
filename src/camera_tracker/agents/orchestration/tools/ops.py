@@ -46,6 +46,7 @@ VALID_INVESTIGATION_STATES = {
 OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS = 1.5
 OBSERVATION_TOOL_REQUEST_TTL_SECONDS = 30.0
 OBSERVATION_TOOL_REQUESTS_ENABLED_ENV = "OBSERVATION_TOOL_REQUESTS_ENABLED"
+PHASE2D_TRACKING_DECISION_REQUESTS_ENABLED_ENV = "PHASE2D_TRACKING_DECISION_REQUEST_ENABLED"
 OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS_ENV = "OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS"
 OBSERVATION_TOOL_REQUESTS_PATH_ENV = "PHASE2D_TRACKING_DECISION_TOOL_REQUESTS_PATH"
 OBSERVATION_TOOL_RESULTS_PATH_ENV = "PHASE2D_TRACKING_DECISION_TOOL_RESULTS_PATH"
@@ -82,7 +83,10 @@ OBSERVATION_TOOL_REQUEST_TIMEOUT_SECONDS = _resolve_observation_tool_request_tim
 
 
 def _observation_tool_requests_enabled() -> bool:
-    raw = os.getenv(OBSERVATION_TOOL_REQUESTS_ENABLED_ENV, "1").strip().lower()
+    raw = os.getenv(PHASE2D_TRACKING_DECISION_REQUESTS_ENABLED_ENV)
+    if raw is None:
+        raw = os.getenv(OBSERVATION_TOOL_REQUESTS_ENABLED_ENV, "1")
+    raw = raw.strip().lower()
     return raw in {"1", "true", "yes", "on"}
 
 
@@ -769,6 +773,14 @@ def _evaluate_track_for_cycle(
         summary_payload=summary_payload,
         request_evidence_on_uncertainty=request_evidence_on_uncertainty and _observation_tool_requests_enabled(),
     )
+    decision_provenance: dict[str, Any] = {
+        "decision_source": _coerce_nonempty_str(observation_decision.get("decision_source")),
+        "phase": _coerce_nonempty_str(observation_decision.get("phase")),
+        "action": _coerce_nonempty_str(observation_decision.get("action")),
+        "request_path_enabled": _observation_tool_requests_enabled(),
+        "ipc_consumer_enabled": os.getenv("PHASE2D_TRACKING_DECISION_IPC_ENABLED", "0").strip().lower()
+        in {"1", "true", "yes", "on"},
+    }
     observation_tool_request: dict[str, Any] | None = None
     observation_tool_result: dict[str, Any] | None = None
 
@@ -814,6 +826,10 @@ def _evaluate_track_for_cycle(
                         "idempotency_key": correlated_result.get("idempotency_key"),
                         "result_payload": correlated_result.get("result_payload"),
                     }
+                    decision_provenance["request_id"] = _coerce_nonempty_str(correlated_result.get("request_id"))
+                    decision_provenance["investigation_id"] = _coerce_nonempty_str(correlated_result.get("investigation_id"))
+                    decision_provenance["result_status"] = _coerce_nonempty_str(correlated_result.get("status"))
+                    decision_provenance["lifecycle"] = "tool_result_correlated"
 
                     if isinstance(summary_payload, dict):
                         follow_up_payload = _observation_follow_up_input(
@@ -903,8 +919,13 @@ def _evaluate_track_for_cycle(
                         observation_decision["phase"] = "terminal_invalid_explicit_decision"
                     else:
                         observation_decision["phase"] = "follow_up_terminal"
+                    decision_provenance["phase"] = _coerce_nonempty_str(observation_decision.get("phase"))
+                    decision_provenance["decision_source"] = _coerce_nonempty_str(observation_decision.get("decision_source"))
+                    decision_provenance["action"] = _coerce_nonempty_str(observation_decision.get("action"))
                 else:
                     observation_decision["phase"] = "awaiting_tool_result"
+                    decision_provenance["lifecycle"] = "awaiting_tool_result"
+                    decision_provenance["phase"] = "awaiting_tool_result"
         else:
             transport = _observation_ipc_transport()
             resolved_track_id = _coerce_nonempty_str(track_id)
@@ -994,6 +1015,10 @@ def _evaluate_track_for_cycle(
                         "created_at": time.time(),
                     }
                     observation_decision["phase"] = "tool_request_submitted"
+                    decision_provenance["request_id"] = request_id
+                    decision_provenance["investigation_id"] = investigation_id
+                    decision_provenance["lifecycle"] = "tool_request_submitted"
+                    decision_provenance["phase"] = "tool_request_submitted"
                 else:
                     rejected_action = (
                         OBSERVATION_ACTION_PREDICT_BOUNDED
@@ -1007,8 +1032,18 @@ def _evaluate_track_for_cycle(
                         "decision_source": observation_decision.get("decision_source", "llm_summary_inference"),
                         "phase": "tool_request_rejected",
                     }
+                    decision_provenance["request_id"] = request_id
+                    decision_provenance["investigation_id"] = investigation_id
+                    decision_provenance["lifecycle"] = "tool_request_rejected"
+                    decision_provenance["phase"] = "tool_request_rejected"
 
     result["observation_decision"] = observation_decision
+    decision_provenance["phase"] = _coerce_nonempty_str(observation_decision.get("phase"))
+    decision_provenance["decision_source"] = _coerce_nonempty_str(observation_decision.get("decision_source"))
+    decision_provenance["action"] = _coerce_nonempty_str(observation_decision.get("action"))
+    if "lifecycle" not in decision_provenance:
+        decision_provenance["lifecycle"] = "decision_only"
+    result["observation_decision_provenance"] = decision_provenance
     if observation_tool_request is not None:
         result["observation_tool_request"] = observation_tool_request
     if observation_tool_result is not None:
@@ -1143,6 +1178,11 @@ def _build_reasoning_cycle_event(
 ) -> dict[str, Any]:
     evidence_requested = result.get("evidence_request") is not None
     observation_decision = result.get("observation_decision") if isinstance(result.get("observation_decision"), dict) else {}
+    observation_decision_provenance = (
+        result.get("observation_decision_provenance")
+        if isinstance(result.get("observation_decision_provenance"), dict)
+        else None
+    )
     observation_tool_request = result.get("observation_tool_request") if isinstance(result.get("observation_tool_request"), dict) else None
     observation_tool_result = result.get("observation_tool_result") if isinstance(result.get("observation_tool_result"), dict) else None
     investigation_id = (
@@ -1235,6 +1275,8 @@ def _build_reasoning_cycle_event(
         "observation_decision_action": observation_decision.get("action"),
         "observation_decision_reason": observation_decision.get("reason"),
         "observation_decision_phase": observation_decision.get("phase"),
+        "observation_decision_source": observation_decision.get("decision_source"),
+        "observation_decision_provenance": observation_decision_provenance,
         "observation_decision_uncertainty": _coerce_str_list(observation_decision.get("uncertainty")),
         "observation_tool_request": observation_tool_request,
         "observation_tool_result": observation_tool_result,

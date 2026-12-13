@@ -315,6 +315,45 @@ class _FakeSession:
         return SimpleNamespace(content=[item])
 
 
+class _FakeDictContentSession:
+    def __init__(self, *, payload: dict | None = None) -> None:
+        self._payload = payload if payload is not None else {"available": True}
+        self.call_count = 0
+
+    async def call_tool(self, tool_name: str, arguments: dict) -> SimpleNamespace:
+        self.call_count += 1
+        return SimpleNamespace(content=[{"json": dict(self._payload)}])
+
+
+class _FakeNestedEnvelopeSession:
+    def __init__(self, *, envelope_key: str = "payload", payload: dict | None = None) -> None:
+        self._envelope_key = envelope_key
+        self._payload = payload if payload is not None else {"available": True, "state": "recorded_observation"}
+        self.call_count = 0
+
+    async def call_tool(self, tool_name: str, arguments: dict) -> SimpleNamespace:
+        self.call_count += 1
+        return SimpleNamespace(content=[{"json": {self._envelope_key: dict(self._payload)}}])
+
+
+class _FakeInvalidJsonTextSession:
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    async def call_tool(self, tool_name: str, arguments: dict) -> SimpleNamespace:
+        self.call_count += 1
+        return SimpleNamespace(content=[{"text": "{not-valid-json"}])
+
+
+class _FakeMalformedContentSession:
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    async def call_tool(self, tool_name: str, arguments: dict) -> SimpleNamespace:
+        self.call_count += 1
+        return SimpleNamespace(content=[{"json": ["not", "an", "object"]}])
+
+
 class TestTrackingDecisionIpcProcessIntegration(unittest.TestCase):
     def test_two_process_fixture_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -560,7 +599,7 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
             polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 1.0)
             self.assertEqual(polled["result_count"], 2)
             statuses = sorted(result["status"] for result in polled["results"])
-            self.assertEqual(statuses, ["ok", "rejected"])
+            self.assertEqual(statuses, ["ok", "terminal"])
 
     async def test_rejects_invalid_tool_arguments_before_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -592,6 +631,167 @@ class TestTrackingDecisionIpcBoundedMcpExecution(unittest.IsolatedAsyncioTestCas
             self.assertEqual(polled["result_count"], 1)
             self.assertEqual(polled["results"][0]["status"], "rejected")
             self.assertEqual(polled["results"][0]["error_code"], "invalid_tool_arguments")
+
+    async def test_accepts_dict_style_mcp_content_items(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeDictContentSession(payload={"available": True, "state": "recorded_observation"})
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-dict-content", request_id="req-dict-content"),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            self.assertEqual(session.call_count, 1)
+            polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.1)
+            self.assertEqual(polled["result_count"], 1)
+            self.assertEqual(polled["results"][0]["status"], "ok")
+
+    async def test_accepts_attribute_style_mcp_content_items(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeSession(payload={"available": True, "state": "recorded_observation"})
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-attr-content", request_id="req-attr-content"),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            self.assertEqual(session.call_count, 1)
+            polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.1)
+            self.assertEqual(polled["result_count"], 1)
+            self.assertEqual(polled["results"][0]["status"], "ok")
+
+    async def test_accepts_nested_payload_and_result_envelopes(self) -> None:
+        for envelope_key in ("payload", "result"):
+            with self.subTest(envelope_key=envelope_key):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    dashboard_transport = _transport(root, role="dashboard")
+                    orchestration_transport = _transport(root, role="orchestration")
+                    session = _FakeNestedEnvelopeSession(
+                        envelope_key=envelope_key,
+                        payload={"available": True, "state": "recorded_observation"},
+                    )
+                    now = time.time()
+
+                    dashboard_transport.dashboard_submit_decision_request(
+                        decision=_decision(
+                            investigation_id=f"inv-nested-{envelope_key}",
+                            request_id=f"req-nested-{envelope_key}",
+                        ),
+                        now_timestamp=now,
+                    )
+
+                    await main._run_tracking_decision_ipc_mcp_cycle(
+                        session=session,
+                        transport=orchestration_transport,
+                        max_requests_per_cycle=8,
+                        tool_timeout_seconds=0.5,
+                    )
+
+                    self.assertEqual(session.call_count, 1)
+                    polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.1)
+                    self.assertEqual(polled["result_count"], 1)
+                    self.assertEqual(polled["results"][0]["status"], "ok")
+
+    async def test_invalid_json_text_response_is_rejected_as_malformed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeInvalidJsonTextSession()
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-invalid-json", request_id="req-invalid-json"),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            self.assertEqual(session.call_count, 1)
+            polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.1)
+            self.assertEqual(polled["result_count"], 1)
+            self.assertEqual(polled["results"][0]["status"], "rejected")
+            self.assertEqual(polled["results"][0]["error_code"], "malformed_tool_response")
+
+    async def test_malformed_non_object_payload_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeMalformedContentSession()
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-malformed-content", request_id="req-malformed-content"),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            self.assertEqual(session.call_count, 1)
+            polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.1)
+            self.assertEqual(polled["result_count"], 1)
+            self.assertEqual(polled["results"][0]["status"], "rejected")
+            self.assertEqual(polled["results"][0]["error_code"], "malformed_tool_response")
+
+    async def test_missing_required_available_field_does_not_classify_as_ok(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            dashboard_transport = _transport(root, role="dashboard")
+            orchestration_transport = _transport(root, role="orchestration")
+            session = _FakeDictContentSession(payload={"state": "recorded_observation"})
+            now = time.time()
+
+            dashboard_transport.dashboard_submit_decision_request(
+                decision=_decision(investigation_id="inv-missing-available", request_id="req-missing-available"),
+                now_timestamp=now,
+            )
+
+            await main._run_tracking_decision_ipc_mcp_cycle(
+                session=session,
+                transport=orchestration_transport,
+                max_requests_per_cycle=8,
+                tool_timeout_seconds=0.5,
+            )
+
+            self.assertEqual(session.call_count, 1)
+            polled = dashboard_transport.dashboard_poll_results(now_timestamp=now + 0.1)
+            self.assertEqual(polled["result_count"], 1)
+            self.assertEqual(polled["results"][0]["status"], "unavailable")
+            self.assertEqual(polled["results"][0]["error_code"], "track_evidence_unavailable")
 
     async def test_timeout_is_persisted_without_blocking_future_cycles(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

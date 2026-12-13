@@ -240,6 +240,51 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 
 class TestTrackingDecisionFollowUp(unittest.TestCase):
+    def test_extract_visual_evidence_request_requires_exact_marker(self) -> None:
+        marker = tracking_loop._tracking_hybrid_visual_event_reason_marker()
+        payload = {
+            "action": "request_additional_tracking_evidence",
+            "reason": marker,
+        }
+
+        extracted = tracking_loop._extract_visual_evidence_request_from_decision_payload(
+            payload,
+            source="test",
+        )
+
+        self.assertTrue(extracted.get("visual_evidence_requested"))
+        self.assertEqual(extracted.get("visual_evidence_request_reason"), marker)
+
+    def test_extract_visual_evidence_request_accepts_structured_provenance_marker(self) -> None:
+        marker = tracking_loop._tracking_hybrid_visual_event_reason_marker()
+        payload = {
+            "action": "request_additional_tracking_evidence",
+            "provenance": {
+                "visual_evidence_request_reason": marker,
+            },
+        }
+
+        extracted = tracking_loop._extract_visual_evidence_request_from_decision_payload(
+            payload,
+            source="test",
+        )
+
+        self.assertTrue(extracted.get("visual_evidence_requested"))
+        self.assertEqual(extracted.get("visual_evidence_request_reason"), marker)
+
+    def test_extract_visual_evidence_request_rejects_non_marker_natural_language_reason(self) -> None:
+        payload = {
+            "action": "request_additional_tracking_evidence",
+            "reason": "need visual evidence please",
+        }
+
+        extracted = tracking_loop._extract_visual_evidence_request_from_decision_payload(
+            payload,
+            source="test",
+        )
+
+        self.assertFalse(extracted.get("visual_evidence_requested"))
+
     def test_submit_registers_initial_investigation(self) -> None:
         state = SharedDashboardState()
         state.tracking_decision_ipc_enabled = True
@@ -380,6 +425,118 @@ class TestTrackingDecisionFollowUp(unittest.TestCase):
         self.assertFalse(assessment.get("provenance", {}).get("identity_verification_authorized", True))
         self.assertFalse(assessment.get("provenance", {}).get("identity_mutation_authorized", True))
 
+    def test_follow_up_context_does_not_route_visual_after_assessment_decision(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_decision_ipc_enabled = True
+        state.tracking_decision_ipc_transport = _FakeResultTransport(
+            [
+                {
+                    "investigation_id": "inv-1",
+                    "request_id": "req-1",
+                    "tool_name": "get_track_evidence_history",
+                    "status": "ok",
+                    "idempotency_key": "rk-1",
+                    "result_payload": {
+                        "available": True,
+                        "messages": [{"message_id": "m-1"}],
+                        "observation_llm_follow_up_assessment": {
+                            "available": True,
+                            "state": "observation_follow_up_completed",
+                            "uncertainties": ["motion_conflict"],
+                            "needs_more_observations": True,
+                            "decision": {
+                                "action": "request_additional_tracking_evidence",
+                                "reason": "need_visual_verification",
+                            },
+                        },
+                    },
+                }
+            ]
+        )
+        state.tracking_decision_investigations["inv-1"] = _base_investigation_state()
+
+        captured_context: dict[str, object] = {}
+        captured_event_reasons: list[str] = []
+
+        def _capture_submit(**kwargs):
+            follow_up = kwargs.get("follow_up_context")
+            if isinstance(follow_up, dict):
+                captured_context.update(follow_up)
+            event_reasons = kwargs.get("event_reasons")
+            if isinstance(event_reasons, list):
+                captured_event_reasons.extend([str(item) for item in event_reasons])
+            return True
+
+        with patch.object(tracking_loop, "submit_tracking_runtime_candidates", side_effect=_capture_submit):
+            tracking_loop._consume_tracking_decision_results_if_enabled(
+                state=state,
+                tracking_runtime=_FakeRuntime(),
+                frame=types.SimpleNamespace(shape=(10, 10, 3)),
+                tracking_candidates=[],
+                now=1001.0,
+            )
+
+        self.assertFalse(bool(captured_context.get("visual_evidence_requested", False)))
+        self.assertIsNone(captured_context.get("visual_evidence_request_reason"))
+        self.assertIsNone(captured_context.get("visual_evidence_request_source"))
+        self.assertIsNone(captured_context.get("visual_evidence_request_decision_action"))
+        self.assertIsNone(captured_context.get("visual_evidence_request_decision_reason"))
+        self.assertTrue(bool(captured_context.get("visual_evidence_result_available", False)))
+        self.assertIn("tracking_decision_follow_up", captured_event_reasons)
+        self.assertNotIn("explicit_visual_evidence_request", captured_event_reasons)
+
+    def test_follow_up_context_does_not_set_visual_request_marker_from_uncertainty_only(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_decision_ipc_enabled = True
+        state.tracking_decision_ipc_transport = _FakeResultTransport(
+            [
+                {
+                    "investigation_id": "inv-1",
+                    "request_id": "req-1",
+                    "tool_name": "get_track_evidence_history",
+                    "status": "ok",
+                    "idempotency_key": "rk-1",
+                    "result_payload": {
+                        "available": True,
+                        "messages": [{"message_id": "m-1"}],
+                        "observation_llm_follow_up_assessment": {
+                            "available": True,
+                            "state": "observation_follow_up_completed",
+                            "uncertainties": ["occlusion_overlap", "identity_ambiguity"],
+                            "needs_more_observations": True,
+                            "decision": {"action": "inconclusive", "reason": "ambiguous_motion"},
+                        },
+                    },
+                }
+            ]
+        )
+        state.tracking_decision_investigations["inv-1"] = _base_investigation_state()
+
+        captured_context: dict[str, object] = {}
+        captured_event_reasons: list[str] = []
+
+        def _capture_submit(**kwargs):
+            follow_up = kwargs.get("follow_up_context")
+            if isinstance(follow_up, dict):
+                captured_context.update(follow_up)
+            event_reasons = kwargs.get("event_reasons")
+            if isinstance(event_reasons, list):
+                captured_event_reasons.extend([str(item) for item in event_reasons])
+            return True
+
+        with patch.object(tracking_loop, "submit_tracking_runtime_candidates", side_effect=_capture_submit):
+            tracking_loop._consume_tracking_decision_results_if_enabled(
+                state=state,
+                tracking_runtime=_FakeRuntime(),
+                frame=types.SimpleNamespace(shape=(10, 10, 3)),
+                tracking_candidates=[],
+                now=1001.0,
+            )
+
+        self.assertFalse(bool(captured_context.get("visual_evidence_requested", False)))
+        self.assertIsNone(captured_context.get("visual_evidence_request_reason"))
+        self.assertNotIn("explicit_visual_evidence_request", captured_event_reasons)
+
     def test_late_observation_assessment_is_processed_after_mcp_result_consumed(self) -> None:
         state = SharedDashboardState()
         state.tracking_decision_ipc_enabled = True
@@ -458,6 +615,88 @@ class TestTrackingDecisionFollowUp(unittest.TestCase):
         self.assertIn("obs-2", assessment.get("supporting_observation_ids", []))
         self.assertIn("occlusion_overlap", assessment.get("uncertainties", []))
         self.assertFalse(assessment.get("provenance", {}).get("identity_mutation_authorized", True))
+
+    def test_visual_request_waits_for_observation_assessment_before_follow_up_submit(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_decision_ipc_enabled = True
+        investigation_state = _base_investigation_state()
+        investigation_state["visual_evidence_requested"] = True
+        investigation_state["visual_evidence_request_reason"] = "explicit_visual_evidence_request"
+        investigation_state["visual_evidence_request_source"] = "tracking_decision_initial_observation"
+        investigation_state["visual_evidence_request_decision_action"] = "request_additional_tracking_evidence"
+        investigation_state["visual_evidence_request_decision_reason"] = "explicit_visual_evidence_request"
+        state.tracking_decision_investigations["inv-1"] = investigation_state
+
+        captured_contexts: list[dict[str, object]] = []
+
+        def _capture_submit(**kwargs):
+            follow_up = kwargs.get("follow_up_context")
+            if isinstance(follow_up, dict):
+                captured_contexts.append(dict(follow_up))
+            return True
+
+        with patch.object(tracking_loop, "submit_tracking_runtime_candidates", side_effect=_capture_submit):
+            state.tracking_decision_ipc_transport = _FakeResultTransport(
+                [
+                    {
+                        "delivery_kind": "mcp_result",
+                        "investigation_id": "inv-1",
+                        "request_id": "req-1",
+                        "tool_name": "get_track_evidence_history",
+                        "status": "ok",
+                        "idempotency_key": "rk-1",
+                        "result_payload": {"available": True, "messages": [{"message_id": "m-1"}]},
+                    }
+                ]
+            )
+            tracking_loop._consume_tracking_decision_results_if_enabled(
+                state=state,
+                tracking_runtime=_FakeRuntime(),
+                frame=types.SimpleNamespace(shape=(10, 10, 3)),
+                tracking_candidates=[],
+                now=1001.0,
+            )
+
+            self.assertEqual(len(captured_contexts), 0)
+            pending_state = state.tracking_decision_investigations["inv-1"]
+            self.assertTrue(bool(pending_state.get("follow_up_submit_pending", False)))
+
+            state.tracking_decision_ipc_transport = _FakeResultTransport(
+                [
+                    {
+                        "delivery_kind": "observation_follow_up_assessment",
+                        "investigation_id": "inv-1",
+                        "request_id": "req-1",
+                        "tool_name": "get_track_evidence_history",
+                        "status": "ok",
+                        "idempotency_key": "rk-1:observation_follow_up_assessment",
+                        "result_payload": {
+                            "observation_llm_follow_up_assessment": {
+                                "available": True,
+                                "state": "observation_follow_up_completed",
+                                "decision": {
+                                    "action": "request_additional_tracking_evidence",
+                                    "reason": "need_visual_verification",
+                                },
+                                "supporting_observation_ids": ["obs-2"],
+                            }
+                        },
+                    }
+                ]
+            )
+            tracking_loop._consume_tracking_decision_results_if_enabled(
+                state=state,
+                tracking_runtime=_FakeRuntime(),
+                frame=types.SimpleNamespace(shape=(10, 10, 3)),
+                tracking_candidates=[],
+                now=1001.1,
+            )
+
+        self.assertEqual(len(captured_contexts), 1)
+        dispatched_context = captured_contexts[0]
+        self.assertFalse(bool(dispatched_context.get("visual_evidence_requested", False)))
+        self.assertIsNone(dispatched_context.get("visual_evidence_request_reason"))
+        self.assertTrue(bool(dispatched_context.get("visual_evidence_result_available", False)))
 
     def test_late_assessment_does_not_resubmit_when_follow_up_already_submitted(self) -> None:
         state = SharedDashboardState()
