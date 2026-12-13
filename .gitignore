@@ -458,3 +458,14 @@ source/
 !captures/probes/**/*.patch
 
 yolo11n.pt
+
+# Generated docs artifacts (timestamped experiment/review outputs)
+docs/experiments/*_20[0-9][0-9][0-1][0-9][0-3][0-9]_*/
+docs/experiments/*_20[0-9][0-9][0-1][0-9][0-3][0-9].json
+docs/experiments/*_20[0-9][0-9][0-1][0-9][0-3][0-9].md
+docs/reviews/*_20[0-9][0-9][0-1][0-9][0-3][0-9]*.md
+docs/reviews/*_20[0-9][0-9][0-1][0-9][0-3][0-9]*.json
+!docs/experiments/matched_direct_multimodal_tracking_agent_eval_20261213_082839/
+docs/experiments/matched_direct_multimodal_tracking_agent_eval_20261213_082839/**
+!docs/experiments/matched_direct_multimodal_tracking_agent_eval_20261213_082839/raw/
+!docs/experiments/matched_direct_multimodal_tracking_agent_eval_20261213_082839/raw/attempt_rows.json
