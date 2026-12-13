@@ -1,0 +1,5 @@
+image_path,model_id,view,background,in_flight,source,source_url,license
+dji_mini_4_pro/own_0001.jpg,dji_mini_4_pro,below,sky,true,own_footage,,own
+dji_mavic_3/wikimedia_0001.jpg,dji_mavic_3,three_quarter,ground,false,wikimedia,https://commons.wikimedia.org/wiki/File:DJI_-_Drohne_Mavic_3.JPG,CC-BY-SA-4.0
+dji_phantom_4/zenodo_0001.jpg,dji_phantom_4,side,sky,true,zenodo,https://zenodo.org/records/14625277,CC-BY-4.0
+unknown/own_bird_0001.jpg,unknown,side,sky,true,own_footage,,own

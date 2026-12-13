@@ -1,0 +1,68 @@
+{
+  "_comment": "Several prompts per model_id. Their text embeddings are averaged (prompt ensembling). Describe what is visible from a camera: colour, shape, arms, camera placement.",
+  "templates": [
+    "a photo of a {name} drone.",
+    "a photo of a {name} drone flying in the sky.",
+    "a blurry photo of a {name} drone.",
+    "a low resolution photo of a {name} quadcopter.",
+    "a photo of a {name} drone seen from below."
+  ],
+  "models": {
+    "dji_mini_4_pro": {
+      "name": "DJI Mini 4 Pro",
+      "descriptions": [
+        "a small light grey folding quadcopter with a gimbal camera on its nose",
+        "a compact grey DJI drone with thin arms and small propellers"
+      ]
+    },
+    "dji_air_3": {
+      "name": "DJI Air 3",
+      "descriptions": [
+        "a grey folding quadcopter with two cameras stacked vertically on its gimbal",
+        "a mid-sized grey DJI drone with a dual-camera gimbal on the front"
+      ]
+    },
+    "dji_mavic_3": {
+      "name": "DJI Mavic 3",
+      "descriptions": [
+        "a large dark grey folding quadcopter with a wide dual-lens camera on the front",
+        "a grey DJI Mavic drone with long folding arms"
+      ]
+    },
+    "dji_phantom_3_pro": {
+      "name": "DJI Phantom 3 Professional",
+      "descriptions": [
+        "a white quadcopter with fixed arms, gold stripes on its arms, landing skids and a camera hanging below",
+        "a white DJI Phantom drone with gold stripes"
+      ]
+    },
+    "dji_phantom_4": {
+      "name": "DJI Phantom 4",
+      "descriptions": [
+        "a glossy white quadcopter with fixed arms, landing skids and a gimbal camera under its body",
+        "a white DJI Phantom drone with a streamlined body and no stripes"
+      ]
+    },
+    "dji_fpv": {
+      "name": "DJI FPV",
+      "descriptions": [
+        "a dark grey angular racing drone with the camera in its nose and coloured LED lights",
+        "an aggressive-looking first-person-view racing quadcopter"
+      ]
+    },
+    "autel_evo": {
+      "name": "Autel EVO",
+      "descriptions": [
+        "an orange folding quadcopter with a gimbal camera on the front",
+        "a bright orange Autel drone"
+      ]
+    },
+    "parrot_anafi": {
+      "name": "Parrot Anafi",
+      "descriptions": [
+        "a slim dark grey folding quadcopter with a small camera gimbal on its nose",
+        "a narrow lightweight Parrot drone with long thin arms"
+      ]
+    }
+  }
+}
