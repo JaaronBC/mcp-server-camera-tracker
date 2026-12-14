@@ -327,6 +327,7 @@ def draw_radar_panel(
     trails: dict[str, deque[tuple[float, float]]],
     now: float,
     display_identity_by_track: dict[str, dict] | None = None,
+    partner_labels_by_track: dict[str, str] | None = None,
     prediction_evidence_by_identity: dict[str, dict] | None = None,
     prediction_detection_advisories: list[dict] | None = None,
     synthetic_projection_fixtures: list[dict] | None = None,
@@ -402,6 +403,7 @@ def draw_radar_panel(
         display_track_label = _resolve_track_display_label(
             track_id,
             display_identity_by_track,
+            partner_labels_by_track,
         )
         if not depth_available and isinstance(depth_reason, str) and depth_reason.strip():
             status_label = f"{status_label}({depth_reason})"
@@ -1077,6 +1079,13 @@ def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
                 state.tracking_stable_identity_visualization_enabled
             ),
             "display_identity_by_track": dict(state.latest_tracking_display_identity_by_track),
+            "partner_identification_enabled": bool(state.tracking_partner_identification_enabled),
+            "partner_labels_by_track": dict(state.latest_tracking_partner_identification_by_track),
+            "partner_identification_summary": (
+                dict(state.latest_tracking_partner_identification_summary)
+                if isinstance(state.latest_tracking_partner_identification_summary, dict)
+                else None
+            ),
             "prediction_evidence_by_identity": dict(
                 state.latest_tracking_prediction_evidence_by_identity
             ),
@@ -1094,16 +1103,24 @@ def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
 def _resolve_track_display_label(
     track_id: str,
     display_identity_by_track: dict[str, dict] | None,
+    partner_labels_by_track: dict[str, str] | None = None,
 ) -> str:
+    resolved_track_id = track_id.strip() if isinstance(track_id, str) else str(track_id)
     if not isinstance(display_identity_by_track, dict):
-        return track_id
-    metadata = display_identity_by_track.get(track_id)
-    if not isinstance(metadata, dict):
-        return track_id
-    display_label = metadata.get("display_label")
-    if not isinstance(display_label, str) or not display_label.strip():
-        return track_id
-    return display_label.strip()
+        display_label = None
+    else:
+        metadata = display_identity_by_track.get(track_id)
+        display_label = metadata.get("display_label") if isinstance(metadata, dict) else None
+
+    if isinstance(display_label, str) and display_label.strip():
+        return display_label.strip()
+
+    if isinstance(partner_labels_by_track, dict):
+        partner_label = partner_labels_by_track.get(track_id)
+        if isinstance(partner_label, str) and partner_label.strip():
+            return f"{resolved_track_id} ({partner_label.strip()})"
+
+    return f"{resolved_track_id} (unknown model)"
 
 
 def _resolve_assessment_display(
@@ -1498,6 +1515,7 @@ def render_dashboard(state: SharedDashboardState) -> None:
             "tracking_stable_identity_visualization_enabled"
         ]
         display_identity_by_track = snapshot["display_identity_by_track"]
+        partner_labels_by_track = snapshot["partner_labels_by_track"]
         prediction_evidence_by_identity = snapshot["prediction_evidence_by_identity"]
         prediction_detection_advisories = snapshot["prediction_detection_advisories"]
         estimate_proposal_summary = snapshot["estimate_proposal_summary"]
@@ -1554,6 +1572,11 @@ def render_dashboard(state: SharedDashboardState) -> None:
             display_identity_by_track=(
                 display_identity_by_track
                 if stable_identity_visualization_enabled
+                else None
+            ),
+            partner_labels_by_track=(
+                partner_labels_by_track
+                if snapshot["partner_identification_enabled"]
                 else None
             ),
             prediction_evidence_by_identity=prediction_evidence_by_identity,

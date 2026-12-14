@@ -72,6 +72,64 @@ class TestDashboardRenderingAssessmentSummary(unittest.TestCase):
             published_snapshot["coordinate_system"],
         )
 
+    def test_published_snapshot_includes_partner_identification_fields(self) -> None:
+        state = SharedDashboardState()
+        with state.lock:
+            state.tracking_partner_identification_enabled = True
+            state.latest_tracking_partner_identification_by_track = {
+                "t1": "DJI Mini 4 Pro",
+            }
+            state.latest_tracking_partner_identification_summary = {
+                "enabled": True,
+                "available": True,
+                "reason": None,
+            }
+
+        published_snapshot = collect_radar_publish_snapshot(state)
+
+        self.assertTrue(published_snapshot["tracking_partner_identification_enabled"])
+        self.assertEqual(
+            published_snapshot["latest_tracking_partner_identification_by_track"].get("t1"),
+            "DJI Mini 4 Pro",
+        )
+        self.assertEqual(
+            published_snapshot["latest_tracking_partner_identification_summary"].get("available"),
+            True,
+        )
+
+    def test_renderer_snapshot_includes_partner_identification_fields(self) -> None:
+        state = SharedDashboardState()
+        with state.lock:
+            state.tracking_partner_identification_enabled = True
+            state.latest_tracking_partner_identification_by_track = {
+                "12": "DJI Mini 4 Pro",
+            }
+            state.latest_tracking_partner_identification_summary = {
+                "enabled": True,
+                "available": True,
+                "reason": None,
+            }
+
+        snapshot = rendering._read_dashboard_state_snapshot(state)
+        self.assertTrue(snapshot["partner_identification_enabled"])
+        self.assertEqual(
+            snapshot["partner_labels_by_track"].get("12"),
+            "DJI Mini 4 Pro",
+        )
+        self.assertEqual(
+            snapshot["partner_identification_summary"].get("available"),
+            True,
+        )
+
+    def test_track_display_label_falls_back_to_partner_identification_label(self) -> None:
+        resolved = rendering._resolve_track_display_label(
+            "12",
+            display_identity_by_track=None,
+            partner_labels_by_track={"12": "DJI Mini 4 Pro"},
+        )
+
+        self.assertEqual(resolved, "12 (DJI Mini 4 Pro)")
+
     def test_radar_panel_title_uses_relative_mode_and_units(self) -> None:
         title = rendering._build_radar_panel_title(
             mapping_mode="relative_image_plane",
@@ -420,14 +478,14 @@ class TestDashboardModelDepthAvailabilityPresentation(unittest.TestCase):
         label = rendering._resolve_track_display_label("12", display_map)
         self.assertEqual(label, "app-1")
 
-    def test_resolve_track_display_label_falls_back_to_raw_track_id(self) -> None:
+    def test_resolve_track_display_label_falls_back_to_unknown_model(self) -> None:
         self.assertEqual(
             rendering._resolve_track_display_label("12", None),
-            "12",
+            "12 (unknown model)",
         )
         self.assertEqual(
             rendering._resolve_track_display_label("12", {"12": {"display_label": ""}}),
-            "12",
+            "12 (unknown model)",
         )
 
     def test_wait_delay_uses_default_for_webcam(self) -> None:

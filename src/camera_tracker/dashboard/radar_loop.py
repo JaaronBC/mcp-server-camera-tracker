@@ -146,6 +146,30 @@ def run_radar_loop(state: SharedDashboardState) -> None:
                 tracking_agent_status=radar_publish_snapshot["tracking_agent_status"],
                 last_observation_timestamp=radar_publish_snapshot["last_observation_time"],
                 tracking_agent_observation=radar_publish_snapshot["tracking_agent_observation"],
+                latest_tracking_prediction_evidence_by_identity=radar_publish_snapshot[
+                    "latest_tracking_prediction_evidence_by_identity"
+                ],
+                latest_tracking_prediction_evidence_unresolved=radar_publish_snapshot[
+                    "latest_tracking_prediction_evidence_unresolved"
+                ],
+                latest_tracking_prediction_evidence_summary=radar_publish_snapshot[
+                    "latest_tracking_prediction_evidence_summary"
+                ],
+                latest_tracking_prediction_detection_advisories=radar_publish_snapshot[
+                    "latest_tracking_prediction_detection_advisories"
+                ],
+                latest_tracking_prediction_detection_advisory_summary=radar_publish_snapshot[
+                    "latest_tracking_prediction_detection_advisory_summary"
+                ],
+                tracking_partner_identification_enabled=radar_publish_snapshot[
+                    "tracking_partner_identification_enabled"
+                ],
+                latest_tracking_partner_identification_by_track=radar_publish_snapshot[
+                    "latest_tracking_partner_identification_by_track"
+                ],
+                latest_tracking_partner_identification_summary=radar_publish_snapshot[
+                    "latest_tracking_partner_identification_summary"
+                ],
                 tracks=radar_publish_snapshot["tracks"],
             )
         except OSError:

@@ -25,6 +25,7 @@ from camera_tracker.agents.observation.tools.track_evidence_history_contract imp
     validate_track_evidence_history_arguments,
 )
 from camera_tracker.core.config import resolve_captures_dir
+from camera_tracker.core.providers import llm_call
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 CAPTURES_DIR = resolve_captures_dir(Path(__file__))
@@ -56,6 +57,55 @@ AUTHORITATIVE_OBSERVATION_VISUAL_LEGACY_MODEL_ENV = "OBSERVATION_VISUAL_AGENT_MO
 AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV = "TRACKING_DETECTION_MODEL_PATH"
 AUTHORITATIVE_TRACKING_DETECTION_MODEL_DEFAULT_PATH = PROJECT_ROOT / "models" / "detection" / "droneModel.pt"
 AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV = "PARTNER_IDENTIFICATION_ENABLED"
+STARTUP_COMPONENT_FLAG_DEFAULTS: dict[str, bool] = {
+    "PHASE2D_TRACKING_DECISION_IPC_ENABLED": True,
+    "PHASE2D_TRACKING_DECISION_REQUEST_ENABLED": True,
+    "OBSERVATION_TOOL_REQUESTS_ENABLED": True,
+    "IDENTITY_REASSOCIATION_INTENT_ENABLED": True,
+    "PHASE2D_IDENTITY_REASSOCIATION_ENABLED": True,
+    "IDENTITY_REGISTRY_ENABLED": True,
+    "IDENTITY_SNAPSHOT_BRIDGE_ENABLED": True,
+    "TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED": True,
+    "PHASE2E_STABLE_IDENTITY_VISUALIZATION_ENABLED": True,
+    "PARTNER_IDENTIFICATION_ENABLED": True,
+}
+AUTHORITATIVE_ENV_PROPAGATION_KEYS: tuple[str, ...] = (
+    AUTHORITATIVE_TRACKING_MODEL_ENV,
+    AUTHORITATIVE_OBSERVATION_MODEL_ENV,
+    AUTHORITATIVE_REASONING_MODEL_ENV,
+    AUTHORITATIVE_OBSERVATION_VISUAL_MODEL_ENV,
+    AUTHORITATIVE_OBSERVATION_VISUAL_LEGACY_MODEL_ENV,
+    AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV,
+    AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV,
+    "PHASE2D_TRACKING_DECISION_REQUEST_ENABLED",
+    "OBSERVATION_TOOL_REQUESTS_ENABLED",
+    "PHASE2D_TRACKING_DECISION_IPC_ENABLED",
+    "IDENTITY_REASSOCIATION_INTENT_ENABLED",
+    "PHASE2D_IDENTITY_REASSOCIATION_ENABLED",
+    "IDENTITY_REGISTRY_ENABLED",
+    "IDENTITY_SNAPSHOT_BRIDGE_ENABLED",
+    "TRACKING_EXPERIMENTAL_SCHEDULER_ENABLED",
+    "PHASE2E_STABLE_IDENTITY_VISUALIZATION_ENABLED",
+)
+
+DEFAULT_TRACKING_AGENT_MODEL = "qwen-3.8-27b"
+DEFAULT_TRACKING_AGENT_MAX_OUTPUT_TOKENS = 384
+DEFAULT_OBSERVATION_AGENT_MODEL = "gpt-oss-120b"
+DEFAULT_OBSERVATION_AGENT_MAX_OUTPUT_TOKENS = 1536
+PARTNER_IDENTIFICATION_LEGACY_DATA_DIR = PROJECT_ROOT / "data" / "partner_identification"
+PARTNER_IDENTIFICATION_RECOVERED_DATA_DIR = PROJECT_ROOT / "data" / "identification"
+PARTNER_IDENTIFICATION_REFERENCE_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp"}
+PARTNER_IDENTIFICATION_DEMO_MODEL_IDS = (
+    "dji_mini_4_pro",
+    "dji_air_3",
+    "dji_mavic_3",
+    "dji_phantom_3_pro",
+    "dji_phantom_4",
+    "dji_fpv",
+    "autel_evo",
+    "parrot_anafi",
+    "unknown",
+)
 
 
 def _env_flag_enabled(name: str, default: bool = False) -> bool:
@@ -192,6 +242,7 @@ def _resolve_authoritative_server_environment() -> tuple[dict[str, str], dict[st
         "timestamp": time.time(),
         "authoritative_model": AUTHORITATIVE_LLM_MODEL,
         "models": {},
+        "feature_flags": {},
     }
 
     def _resolve_model_env(key: str) -> str:
@@ -249,23 +300,379 @@ def _resolve_authoritative_server_environment() -> tuple[dict[str, str], dict[st
                 "source": "authoritative_default_missing_artifact",
             }
 
-        partner_identification_raw = resolved_env.get(AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV)
-        if isinstance(partner_identification_raw, str) and partner_identification_raw.strip():
-            normalized = partner_identification_raw.strip().lower()
-            enabled = normalized in {"1", "true", "yes", "on"}
-            resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = "1" if enabled else "0"
-            diagnostics["models"][AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = {
-                "value": resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV],
+    partner_identification_raw = resolved_env.get(AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV)
+    if isinstance(partner_identification_raw, str) and partner_identification_raw.strip():
+        normalized = partner_identification_raw.strip().lower()
+        enabled = normalized in {"1", "true", "yes", "on"}
+        resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = "1" if enabled else "0"
+        diagnostics["models"][AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = {
+            "value": resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV],
+            "source": "environment",
+        }
+    else:
+        resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = "1"
+        diagnostics["models"][AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = {
+            "value": "1",
+            "source": "authoritative_default",
+        }
+
+    for flag_name, enabled_default in STARTUP_COMPONENT_FLAG_DEFAULTS.items():
+        raw = resolved_env.get(flag_name)
+        if isinstance(raw, str) and raw.strip():
+            enabled = raw.strip().lower() in {"1", "true", "yes", "on"}
+            resolved_env[flag_name] = "1" if enabled else "0"
+            diagnostics["feature_flags"][flag_name] = {
+                "value": resolved_env[flag_name],
                 "source": "environment",
             }
         else:
-            resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = "1"
-            diagnostics["models"][AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = {
-                "value": "1",
+            resolved_env[flag_name] = "1" if enabled_default else "0"
+            diagnostics["feature_flags"][flag_name] = {
+                "value": resolved_env[flag_name],
                 "source": "authoritative_default",
             }
 
     return resolved_env, diagnostics
+
+
+def _read_json_artifact(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    if not path.is_file():
+        return None, "missing"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None, "invalid_json"
+    if not isinstance(payload, dict):
+        return None, "not_object"
+    return payload, None
+
+
+def _propagate_effective_environment(
+    effective_env: dict[str, str],
+    *,
+    keys: tuple[str, ...] = AUTHORITATIVE_ENV_PROPAGATION_KEYS,
+) -> dict[str, str]:
+    propagated: dict[str, str] = {}
+    for key in keys:
+        value = effective_env.get(key)
+        if not isinstance(value, str):
+            continue
+        os.environ[key] = value
+        propagated[key] = value
+    return propagated
+
+
+def _resolve_startup_feature_flags() -> dict[str, dict[str, Any]]:
+    states: dict[str, dict[str, Any]] = {}
+    for name, default in STARTUP_COMPONENT_FLAG_DEFAULTS.items():
+        raw = os.getenv(name)
+        if isinstance(raw, str):
+            enabled = raw.strip().lower() in {"1", "true", "yes", "on"}
+            source = "environment"
+            raw_value = raw
+        else:
+            enabled = bool(default)
+            source = "default"
+            raw_value = None
+        states[name] = {
+            "enabled": enabled,
+            "source": source,
+            "default": bool(default),
+            "raw": raw_value,
+        }
+    return states
+
+
+async def _call_tool_payload(
+    session: ClientSession,
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        result = await session.call_tool(tool_name, arguments=arguments or {})
+    except Exception as error:
+        return None, f"call_failed:{type(error).__name__}:{error}"
+
+    payload = _extract_mcp_result_payload(result)
+    if isinstance(payload, dict):
+        return payload, None
+    return None, "malformed_payload"
+
+
+def _component_status(
+    *,
+    state: str,
+    configured: bool,
+    initialized: bool,
+    reason: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "state": state,
+        "configured": configured,
+        "initialized": initialized,
+    }
+    if reason is not None:
+        payload["reason"] = reason
+    if isinstance(details, dict) and details:
+        payload["details"] = details
+    return payload
+
+
+async def _collect_startup_component_statuses(
+    *,
+    session: ClientSession,
+    startup_diagnostics: dict[str, Any],
+    startup_runtime_report: dict[str, Any] | None,
+    model_diagnostics: dict[str, Any],
+) -> dict[str, Any]:
+    feature_flags = _resolve_startup_feature_flags()
+
+    tool_names: set[str] = set()
+    tool_list_error: str | None = None
+    try:
+        tool_list = await session.list_tools()
+        tool_names = {tool.name for tool in tool_list.tools}
+    except Exception as error:
+        tool_list_error = f"list_tools_failed:{type(error).__name__}:{error}"
+
+    required_tools = {
+        "live_tracking",
+        "detect_objects",
+        "dashboard_health_status",
+        "verify_dashboard_pipeline_contract",
+        "run_reasoning_cycle_and_log",
+    }
+    optional_tools = {
+        "summarize_agent_event_health",
+        "dashboard_depth_coverage_metrics",
+        "dashboard_demo_status",
+    }
+
+    missing_required_tools = sorted(tool for tool in required_tools if tool not in tool_names)
+    available_optional_tools = sorted(tool for tool in optional_tools if tool in tool_names)
+
+    health_payload, health_error = await _call_tool_payload(session, "dashboard_health_status")
+    contract_payload, contract_error = await _call_tool_payload(
+        session,
+        "verify_dashboard_pipeline_contract",
+        {"max_observation_age_seconds": 3.0, "require_live_pipeline": False},
+    )
+    process_payload, process_error = await _call_tool_payload(session, "dashboard_demo_status")
+
+    latest_radar_state_path = CAPTURES_DIR / "latest_radar_state.json"
+    latest_radar_state, latest_radar_state_error = _read_json_artifact(latest_radar_state_path)
+    advisory_path = CAPTURES_DIR / "latest_tracking_prediction_detection_advisories.json"
+    advisory_payload, advisory_error = _read_json_artifact(advisory_path)
+
+    request_enabled = bool(startup_diagnostics.get("phase2d_tracking_decision_request_enabled", False))
+    ipc_enabled = bool(startup_diagnostics.get("phase2d_tracking_decision_ipc_enabled", False))
+
+    components: dict[str, dict[str, Any]] = {
+        "mcp_server_connection": _component_status(
+            state="active",
+            configured=True,
+            initialized=True,
+            details={
+                "python_executable": sys.executable,
+                "server_path": str(SERVER_PATH),
+            },
+        ),
+        "required_tool_contract": _component_status(
+            state="active" if not missing_required_tools else "unavailable",
+            configured=True,
+            initialized=not missing_required_tools,
+            reason=(None if not missing_required_tools else "required_tools_missing"),
+            details={
+                "missing_required_tools": missing_required_tools,
+                "available_optional_tools": available_optional_tools,
+                "tool_list_error": tool_list_error,
+            },
+        ),
+        "dashboard_process": _component_status(
+            state=(
+                "active"
+                if isinstance(process_payload, dict) and bool(process_payload.get("running", False))
+                else "unavailable"
+            ),
+            configured=True,
+            initialized=bool(isinstance(process_payload, dict) and process_payload.get("running", False)),
+            reason=(
+                process_error
+                if process_error is not None
+                else (
+                    None
+                    if isinstance(process_payload, dict) and process_payload.get("running", False)
+                    else "dashboard_not_running"
+                )
+            ),
+            details=process_payload if isinstance(process_payload, dict) else None,
+        ),
+        "live_tracking_pipeline": _component_status(
+            state=(
+                "active"
+                if isinstance(health_payload, dict) and bool(health_payload.get("available", False))
+                else "unavailable"
+            ),
+            configured=True,
+            initialized=bool(isinstance(health_payload, dict) and health_payload.get("available", False)),
+            reason=health_error,
+            details=health_payload if isinstance(health_payload, dict) else None,
+        ),
+        "pipeline_contract": _component_status(
+            state=(
+                "active"
+                if isinstance(contract_payload, dict) and bool(contract_payload.get("ready", False))
+                else "degraded"
+            ),
+            configured=True,
+            initialized=bool(isinstance(contract_payload, dict)),
+            reason=(
+                contract_error
+                if contract_error is not None
+                else (
+                    None
+                    if isinstance(contract_payload, dict) and bool(contract_payload.get("ready", False))
+                    else "contract_not_ready"
+                )
+            ),
+            details=contract_payload if isinstance(contract_payload, dict) else None,
+        ),
+        "agent_ops_startup_activation": _component_status(
+            state=(
+                "active"
+                if bool(startup_runtime_report and startup_runtime_report.get("startup_agent_ops_enabled", False))
+                else "degraded"
+            ),
+            configured=True,
+            initialized=bool(startup_runtime_report is not None),
+            reason=(
+                None
+                if bool(startup_runtime_report and startup_runtime_report.get("startup_agent_ops_enabled", False))
+                else "startup_activation_pending"
+            ),
+            details=startup_runtime_report if isinstance(startup_runtime_report, dict) else None,
+        ),
+        "verification_queue": _component_status(
+            state="active",
+            configured=True,
+            initialized=True,
+        ),
+        "verification_feedback_publisher": _component_status(
+            state="active",
+            configured=True,
+            initialized=True,
+        ),
+        "identity_reassociation_intent_publisher": _component_status(
+            state=("active" if feature_flags["IDENTITY_REASSOCIATION_INTENT_ENABLED"]["enabled"] else "disabled"),
+            configured=True,
+            initialized=bool(feature_flags["IDENTITY_REASSOCIATION_INTENT_ENABLED"]["enabled"]),
+            reason=(None if feature_flags["IDENTITY_REASSOCIATION_INTENT_ENABLED"]["enabled"] else "feature_flag_disabled"),
+            details=feature_flags["IDENTITY_REASSOCIATION_INTENT_ENABLED"],
+        ),
+        "tracking_decision_ipc_dispatcher": _component_status(
+            state=("active" if ipc_enabled else "disabled"),
+            configured=True,
+            initialized=ipc_enabled,
+            reason=(None if ipc_enabled else "feature_flag_disabled"),
+            details={
+                **feature_flags["PHASE2D_TRACKING_DECISION_IPC_ENABLED"],
+                "request_enabled": request_enabled,
+            },
+        ),
+        "tracking_decision_request_path": _component_status(
+            state=(
+                "active"
+                if request_enabled and ipc_enabled
+                else ("conflict" if request_enabled and not ipc_enabled else "disabled")
+            ),
+            configured=True,
+            initialized=request_enabled and ipc_enabled,
+            reason=(
+                "request_producer_disabled_because_ipc_consumer_disabled"
+                if request_enabled and not ipc_enabled
+                else (None if request_enabled else "feature_flag_disabled")
+            ),
+            details={
+                "startup_diagnostics": startup_diagnostics,
+                "flag_state": feature_flags["PHASE2D_TRACKING_DECISION_REQUEST_ENABLED"],
+            },
+        ),
+        "identity_registry": _component_status(
+            state=(
+                "active"
+                if isinstance(latest_radar_state, dict)
+                and isinstance(latest_radar_state.get("latest_tracking_identity_registry_summary"), dict)
+                and bool(latest_radar_state["latest_tracking_identity_registry_summary"].get("available", False))
+                else ("disabled" if not feature_flags["IDENTITY_REGISTRY_ENABLED"]["enabled"] else "unavailable")
+            ),
+            configured=True,
+            initialized=bool(
+                isinstance(latest_radar_state, dict)
+                and isinstance(latest_radar_state.get("latest_tracking_identity_registry_summary"), dict)
+                and latest_radar_state["latest_tracking_identity_registry_summary"].get("available", False)
+            ),
+            reason=(
+                "feature_flag_disabled"
+                if not feature_flags["IDENTITY_REGISTRY_ENABLED"]["enabled"]
+                else (
+                    latest_radar_state_error
+                    if latest_radar_state_error is not None
+                    else "identity_registry_unavailable"
+                )
+            ),
+            details=(
+                latest_radar_state.get("latest_tracking_identity_registry_summary")
+                if isinstance(latest_radar_state, dict)
+                else {"artifact_error": latest_radar_state_error}
+            ),
+        ),
+        "prediction_detection_advisories": _component_status(
+            state=(
+                "active"
+                if isinstance(advisory_payload, dict) and bool(advisory_payload.get("available", False))
+                else "unavailable"
+            ),
+            configured=True,
+            initialized=bool(isinstance(advisory_payload, dict)),
+            reason=(
+                advisory_error
+                if advisory_error is not None
+                else (
+                    advisory_payload.get("summary", {}).get("reason")
+                    if isinstance(advisory_payload, dict)
+                    and isinstance(advisory_payload.get("summary"), dict)
+                    else "advisory_unavailable"
+                )
+            ),
+            details=advisory_payload if isinstance(advisory_payload, dict) else None,
+        ),
+        "partner_identification": _component_status(
+            state=("active" if feature_flags[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV]["enabled"] else "disabled"),
+            configured=True,
+            initialized=bool(feature_flags[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV]["enabled"]),
+            reason=(
+                None
+                if feature_flags[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV]["enabled"]
+                else "restricted_default_disabled"
+            ),
+            details=feature_flags[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV],
+        ),
+    }
+
+    return {
+        "generated_at": time.time(),
+        "feature_flags": feature_flags,
+        "components": components,
+        "artifacts": {
+            "latest_radar_state_path": str(latest_radar_state_path),
+            "latest_radar_state_error": latest_radar_state_error,
+            "prediction_advisory_path": str(advisory_path),
+            "prediction_advisory_error": advisory_error,
+            "tracking_decision_startup_diagnostics_path": startup_diagnostics.get("diagnostics_path"),
+        },
+        "model_defaults": model_diagnostics,
+    }
 
 
 def _normalize_tracking_decision_startup_configuration() -> dict[str, Any]:
@@ -294,12 +701,84 @@ def _normalize_tracking_decision_startup_configuration() -> dict[str, Any]:
         "observation_tool_requests_enabled_env": legacy_raw,
         "compatibility_status": compatibility_status,
         "diagnostics": diagnostics,
+        "runtime_structured_response_contracts": _resolve_runtime_structured_response_contracts(),
     }
 
     diagnostics_path = _resolve_tracking_decision_startup_diagnostics_path()
     _persist_json_artifact(diagnostics_path, payload)
     payload["diagnostics_path"] = str(diagnostics_path)
     return payload
+
+
+def _resolve_runtime_structured_response_contracts() -> dict[str, Any]:
+    tracking_model_raw = os.getenv("TRACKING_AGENT_MODEL")
+    observation_model_raw = os.getenv("OBSERVATION_AGENT_MODEL")
+
+    tracking_compact_mode = _env_flag_enabled("TRACKING_AGENT_COMPACT_DECISION_MODE", False)
+    tracking_decision_required_raw = os.getenv("TRACKING_AGENT_REQUIRE_DECISION")
+    if isinstance(tracking_decision_required_raw, str):
+        tracking_decision_required = tracking_decision_required_raw.strip().lower() in {"1", "true", "yes", "on"}
+        tracking_decision_required_source = "TRACKING_AGENT_REQUIRE_DECISION"
+    else:
+        tracking_decision_required = tracking_compact_mode
+        tracking_decision_required_source = "TRACKING_AGENT_COMPACT_DECISION_MODE"
+
+    tracking_model = llm_call.resolve_model("TRACKING_AGENT_MODEL", DEFAULT_TRACKING_AGENT_MODEL)
+    observation_model = llm_call.resolve_model("OBSERVATION_AGENT_MODEL", DEFAULT_OBSERVATION_AGENT_MODEL)
+
+    tracking_max_output_tokens = llm_call.resolve_max_output_tokens(
+        "TRACKING_AGENT_MAX_OUTPUT_TOKENS",
+        DEFAULT_TRACKING_AGENT_MAX_OUTPUT_TOKENS,
+    )
+    observation_max_output_tokens = llm_call.resolve_max_output_tokens(
+        "OBSERVATION_AGENT_MAX_OUTPUT_TOKENS",
+        DEFAULT_OBSERVATION_AGENT_MAX_OUTPUT_TOKENS,
+    )
+
+    return {
+        "tracking": {
+            "model_identifier": tracking_model,
+            "model_identifier_source": (
+                "environment"
+                if isinstance(tracking_model_raw, str) and tracking_model_raw.strip()
+                else "default"
+            ),
+            "max_output_tokens": tracking_max_output_tokens,
+            "max_output_tokens_source": (
+                "environment"
+                if isinstance(os.getenv("TRACKING_AGENT_MAX_OUTPUT_TOKENS"), str)
+                and os.getenv("TRACKING_AGENT_MAX_OUTPUT_TOKENS", "").strip()
+                else "default"
+            ),
+            "response_format": None,
+            "response_format_source": "runtime_default_none",
+            "schema_enforcement_mode": "decision_contract_and_evidence_reference_validation",
+            "decision_contract_validation_enabled": True,
+            "decision_evidence_reference_validation_enabled": True,
+            "compact_decision_mode_enabled": tracking_compact_mode,
+            "decision_required": tracking_decision_required,
+            "decision_required_source": tracking_decision_required_source,
+        },
+        "observation": {
+            "model_identifier": observation_model,
+            "model_identifier_source": (
+                "environment"
+                if isinstance(observation_model_raw, str) and observation_model_raw.strip()
+                else "default"
+            ),
+            "max_output_tokens": observation_max_output_tokens,
+            "max_output_tokens_source": (
+                "environment"
+                if isinstance(os.getenv("OBSERVATION_AGENT_MAX_OUTPUT_TOKENS"), str)
+                and os.getenv("OBSERVATION_AGENT_MAX_OUTPUT_TOKENS", "").strip()
+                else "default"
+            ),
+            "response_format": None,
+            "response_format_source": "runtime_default_none",
+            "schema_enforcement_mode": "normalize_and_validate_observation_decision_contract",
+            "decision_contract_validation_enabled": True,
+        },
+    }
 
 
 def _resolve_bounded_int_env(name: str, *, default: int, minimum: int, maximum: int) -> int:
@@ -794,12 +1273,12 @@ def load_config(args: list[str] | None = None) -> runtime_app.RuntimeConfig:
     )
 
 
-async def initialize_runtime_services(session: ClientSession, config: runtime_app.RuntimeConfig) -> None:
+async def initialize_runtime_services(session: ClientSession, config: runtime_app.RuntimeConfig) -> dict[str, Any]:
     """Run startup checks and activate required runtime services/tools."""
     async def start_tracking(session: ClientSession) -> None:
         await start_live_tracking(session, video_path=config.video_path)
 
-    await runtime_flow.start_runtime_services(
+    return await runtime_flow.start_runtime_services(
         session,
         config,
         format_runtime_config_banner_fn=format_runtime_config_banner,
@@ -1076,8 +1555,9 @@ async def run_agent(
 async def run_system_with_config(config: runtime_app.RuntimeConfig) -> None:
     """Connect MCP runtime, wire agents/coordinator, run, and ensure cleanup."""
     logger = runtime_app.configure_logging(config)
-    startup_diagnostics = _normalize_tracking_decision_startup_configuration()
     server_env, model_diagnostics = _resolve_authoritative_server_environment()
+    propagated_env = _propagate_effective_environment(server_env)
+    startup_diagnostics = _normalize_tracking_decision_startup_configuration()
     print(
         "[phase2d_tracking_decision_startup] "
         f"{json.dumps(startup_diagnostics, sort_keys=True)}",
@@ -1086,6 +1566,11 @@ async def run_system_with_config(config: runtime_app.RuntimeConfig) -> None:
     print(
         "[runtime_model_defaults] "
         f"{json.dumps(model_diagnostics, sort_keys=True)}",
+        flush=True,
+    )
+    print(
+        "[runtime_environment_propagation] "
+        f"{json.dumps({'propagated_keys': sorted(propagated_env.keys())}, sort_keys=True)}",
         flush=True,
     )
 
@@ -1115,6 +1600,19 @@ async def run_system_with_config(config: runtime_app.RuntimeConfig) -> None:
 
     try:
         await services.start()
+        if services.session is None:
+            raise RuntimeError("Runtime services session became unavailable after startup")
+        startup_component_summary = await _collect_startup_component_statuses(
+            session=services.session,
+            startup_diagnostics=startup_diagnostics,
+            startup_runtime_report=services.startup_report,
+            model_diagnostics=model_diagnostics,
+        )
+        print(
+            "[runtime_startup_summary] "
+            f"{json.dumps(startup_component_summary, sort_keys=True)}",
+            flush=True,
+        )
         await operator.run()
     finally:
         await _stop_operator_and_services(operator=operator, services=services)
@@ -1159,14 +1657,175 @@ def cli_main(args: list[str] | None = None) -> None:
         )
         raise SystemExit(1) from error
 
+
+def _resolve_partner_identification_data_dir() -> Path:
+    override_path = os.getenv("PARTNER_IDENTIFICATION_DATA_DIR", "").strip()
+    if override_path:
+        return Path(override_path).expanduser().resolve()
+    if PARTNER_IDENTIFICATION_RECOVERED_DATA_DIR.is_dir():
+        return PARTNER_IDENTIFICATION_RECOVERED_DATA_DIR
+    return PARTNER_IDENTIFICATION_LEGACY_DATA_DIR
+
+
+def _resolve_partner_identification_demo_fixtures(reference_images_dir: Path) -> list[tuple[str, Path]]:
+    fixtures: list[tuple[str, Path]] = []
+    for model_id in PARTNER_IDENTIFICATION_DEMO_MODEL_IDS:
+        model_dir = reference_images_dir / model_id
+        if not model_dir.is_dir():
+            continue
+        candidates = sorted(
+            path
+            for path in model_dir.iterdir()
+            if path.is_file() and path.suffix.lower() in PARTNER_IDENTIFICATION_REFERENCE_IMAGE_SUFFIXES
+        )
+        if not candidates:
+            continue
+        fixtures.append((model_id, candidates[0]))
+    return fixtures
+
+
+def _run_partner_identification_demo() -> int:
+    print("[partner_identification_demo] Starting offline partner identification demo.", flush=True)
+    allow_downloads = _env_flag_enabled("PARTNER_IDENTIFICATION_DEMO_ALLOW_DOWNLOADS", False)
+    if not allow_downloads and "HF_HUB_OFFLINE" not in os.environ:
+        os.environ["HF_HUB_OFFLINE"] = "1"
+
+    data_dir = _resolve_partner_identification_data_dir()
+    prompts_path = data_dir / "prompts" / "drone_prompts.json"
+    reference_images_dir = data_dir / "reference" / "images"
+    prototype_cache_path = data_dir / "reference" / "cache" / "prototypes.pt"
+
+    print(
+        "[partner_identification_demo] "
+        f"data_dir={data_dir} prompts_exists={prompts_path.is_file()} "
+        f"reference_images_exists={reference_images_dir.is_dir()} "
+        f"downloads_allowed={allow_downloads}",
+        flush=True,
+    )
+
+    if not reference_images_dir.is_dir():
+        print(
+            "[partner_identification_demo] unavailable: reference image directory is missing. "
+            "Recover identification assets under data/identification/reference/images.",
+            flush=True,
+        )
+        return 1
+
+    fixtures = _resolve_partner_identification_demo_fixtures(reference_images_dir)
+    if not fixtures:
+        print(
+            "[partner_identification_demo] unavailable: no fixed reference fixtures were found.",
+            flush=True,
+        )
+        return 1
+
+    try:
+        import numpy as np
+        from PIL import Image, ImageOps
+        from camera_tracker.research.identification.drone_identification import DroneIdentifier, open_clip
+    except Exception as error:
+        print(
+            "[partner_identification_demo] unavailable: partner identification dependencies "
+            f"are not importable ({type(error).__name__}): {error}",
+            flush=True,
+        )
+        return 1
+
+    if open_clip is None:
+        print(
+            "[partner_identification_demo] unavailable: open_clip is not installed.",
+            flush=True,
+        )
+        return 1
+
+    try:
+        identifier = DroneIdentifier(
+            prompts_path=(prompts_path if prompts_path.is_file() else None),
+            reference_dir=reference_images_dir,
+            prototype_cache=prototype_cache_path,
+        )
+    except Exception as error:
+        print(
+            "[partner_identification_demo] unavailable: runtime initialization failed "
+            f"({type(error).__name__}): {error}",
+            flush=True,
+        )
+        return 1
+
+    print(
+        "[partner_identification_demo] initialized: "
+        f"fixtures={len(fixtures)} device={getattr(identifier, 'device', 'unknown')}",
+        flush=True,
+    )
+    print("[partner_identification_demo] Results:", flush=True)
+
+    for expected_model_id, fixture_path in fixtures:
+        try:
+            with Image.open(fixture_path) as opened:
+                image = ImageOps.exif_transpose(opened).convert("RGB")
+                image_bgr = np.asarray(image, dtype=np.uint8)[:, :, ::-1].copy()
+        except Exception as error:
+            print(
+                f"- {expected_model_id}: {fixture_path.name} -> unavailable "
+                f"(read_error={type(error).__name__}:{error})",
+                flush=True,
+            )
+            continue
+
+        try:
+            result = identifier.identify(image_bgr)
+        except Exception as error:
+            print(
+                f"- {expected_model_id}: {fixture_path.name} -> unavailable "
+                f"(inference_error={type(error).__name__}:{error})",
+                flush=True,
+            )
+            continue
+
+        manufacturer = result.get("manufacturer")
+        model_id = result.get("model_id")
+        identification_level = result.get("identification_level")
+        confidence = result.get("confidence")
+        if model_id is None or identification_level == "unknown":
+            state = "uncertain"
+        else:
+            state = "classified"
+
+        confidence_label = f"{float(confidence):.3f}" if isinstance(confidence, (int, float)) else "n/a"
+        print(
+            f"- {expected_model_id}: {fixture_path.name} -> {state} "
+            f"(manufacturer={manufacturer}, model_id={model_id}, "
+            f"level={identification_level}, confidence={confidence_label})",
+            flush=True,
+        )
+
+    return 0
+
 def user_main() -> None:
     """Choose webcam or video-file input before starting the runtime."""
     args = sys.argv[1:]
+    if "--partner-identification-demo" in args:
+        runtime_args = [arg for arg in args if arg != "--partner-identification-demo"]
+        if "--video-path" in runtime_args:
+            print("Error: --partner-identification-demo cannot be combined with --video-path.")
+            sys.exit(2)
+        exit_code = _run_partner_identification_demo()
+        if exit_code != 0:
+            sys.exit(exit_code)
+        return
+
+    if "--direct-startup" in args:
+        args = [arg for arg in args if arg != "--direct-startup"]
+        cli_main(args)
+        return
+
+    args = [arg for arg in args if arg != "--interactive-startup"]
+
     if "--video-path" in args:
         cli_main(args)
         return
 
-    print("Type 0 for webcam, 1 for video:")
+    print("Type 0 for webcam or 1 for video:")
     try:
         choice = input().strip()
     except EOFError:

@@ -30,6 +30,19 @@ class TestTrackingPartnerIdentificationIntegration(unittest.TestCase):
         self.assertFalse(summary.get("enabled"))
         self.assertEqual(summary.get("reason"), "disabled_by_env")
 
+    def test_apply_partner_identification_labels_normalizes_numeric_track_ids(self) -> None:
+        candidate = SimpleNamespace(yolo_track_id="12", label="drone")
+        detections_for_file = [{"track_id": "12", "label": "drone"}]
+
+        tracking_loop._apply_partner_identification_labels(
+            tracking_candidates=[candidate],
+            detections_for_file=detections_for_file,
+            labels_by_track={12: "DJI Mini 4 Pro"},
+        )
+
+        self.assertEqual(candidate.label, "DJI Mini 4 Pro")
+        self.assertEqual(detections_for_file[0]["label"], "DJI Mini 4 Pro")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import importlib
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -35,32 +37,114 @@ class TestMainCliArgs(unittest.TestCase):
         config = main.load_config(["--video-path", "sample.mp4"])
         self.assertEqual(config.video_path, "sample.mp4")
 
-    def test_user_main_reports_eof_when_input_is_non_interactive(self) -> None:
+    def test_user_main_prompts_and_uses_webcam_when_selected(self) -> None:
+        with (
+            patch("main.sys.argv", ["main.py"]),
+            patch("main.cli_main") as cli_main_mock,
+            patch("builtins.input", side_effect=["0"]) as input_mock,
+        ):
+            main.user_main()
+
+        cli_main_mock.assert_called_once_with([])
+        input_mock.assert_called_once()
+
+    def test_user_main_direct_startup_flag_skips_prompt(self) -> None:
+        with (
+            patch("main.sys.argv", ["main.py", "--direct-startup"]),
+            patch("main.cli_main") as cli_main_mock,
+            patch("builtins.input") as input_mock,
+        ):
+            main.user_main()
+
+        cli_main_mock.assert_called_once_with([])
+        input_mock.assert_not_called()
+
+    def test_user_main_prompts_and_uses_video_when_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sample_file = Path(temp_dir) / "sample.mp4"
+            sample_file.write_bytes(b"video")
+            with (
+                patch("main.sys.argv", ["main.py"]),
+                patch("main.cli_main") as cli_main_mock,
+                patch("builtins.input", side_effect=["1", str(sample_file)]) as input_mock,
+            ):
+                main.user_main()
+
+        cli_main_mock.assert_called_once_with(["--video-path", str(sample_file)])
+        self.assertEqual(input_mock.call_count, 2)
+
+    def test_user_main_forwards_cli_args_when_video_path_is_explicit(self) -> None:
+        with (
+            patch("main.sys.argv", ["main.py", "--video-path", "sample.mp4"]),
+            patch("main.cli_main") as cli_main_mock,
+            patch("builtins.input") as input_mock,
+        ):
+            main.user_main()
+
+        cli_main_mock.assert_called_once_with(["--video-path", "sample.mp4"])
+        input_mock.assert_not_called()
+
+    def test_user_main_runs_partner_identification_demo_from_flag(self) -> None:
+        with (
+            patch("main.sys.argv", ["main.py", "--partner-identification-demo"]),
+            patch("main._run_partner_identification_demo", return_value=0) as demo_mock,
+            patch("main.cli_main") as cli_main_mock,
+            patch("builtins.input") as input_mock,
+        ):
+            main.user_main()
+
+        demo_mock.assert_called_once_with()
+        cli_main_mock.assert_not_called()
+        input_mock.assert_not_called()
+
+    def test_user_main_rejects_demo_flag_combined_with_video_path(self) -> None:
+        with (
+            patch("main.sys.argv", ["main.py", "--partner-identification-demo", "--video-path", "sample.mp4"]),
+            patch("main._run_partner_identification_demo") as demo_mock,
+            patch("main.cli_main") as cli_main_mock,
+        ):
+            with self.assertRaises(SystemExit) as error:
+                main.user_main()
+
+        self.assertEqual(error.exception.code, 2)
+        demo_mock.assert_not_called()
+        cli_main_mock.assert_not_called()
+
+    def test_user_main_exits_when_no_interactive_input_available(self) -> None:
         with (
             patch("main.sys.argv", ["main.py"]),
             patch("builtins.input", side_effect=EOFError),
-            patch("builtins.print") as print_mock,
-            self.assertRaises(SystemExit) as exit_context,
+            patch("main.cli_main") as cli_main_mock,
         ):
-            main.user_main()
+            with self.assertRaises(SystemExit) as error:
+                main.user_main()
 
-        self.assertEqual(exit_context.exception.code, 2)
-        self.assertIn("--video-path", print_mock.call_args.args[0])
+        self.assertEqual(error.exception.code, 2)
+        cli_main_mock.assert_not_called()
 
-    def test_user_main_reports_eof_when_video_path_is_missing(self) -> None:
+    def test_user_main_rejects_removed_prompt_choice_for_partner_demo(self) -> None:
+        with (
+            patch("main.sys.argv", ["main.py"]),
+            patch("builtins.input", side_effect=["2"]),
+            patch("main.cli_main") as cli_main_mock,
+        ):
+            with self.assertRaises(SystemExit) as error:
+                main.user_main()
+
+        self.assertEqual(error.exception.code, 2)
+        cli_main_mock.assert_not_called()
+
+    def test_user_main_exits_when_video_path_input_is_cancelled(self) -> None:
         with (
             patch("main.sys.argv", ["main.py"]),
             patch("builtins.input", side_effect=["1", EOFError]),
-            patch("builtins.print") as print_mock,
-            self.assertRaises(SystemExit) as exit_context,
+            patch("main.cli_main") as cli_main_mock,
         ):
-            main.user_main()
+            with self.assertRaises(SystemExit) as error:
+                main.user_main()
 
-        self.assertEqual(exit_context.exception.code, 2)
-        self.assertEqual(
-            print_mock.call_args.args[0],
-            "Error: No video path was provided.",
-        )
+        self.assertEqual(error.exception.code, 2)
+        cli_main_mock.assert_not_called()
 
     def test_parse_cli_args_agent_ops_overrides(self) -> None:
         # Performs test parse cli args agent ops overrides logic.
@@ -207,6 +291,59 @@ class TestMainCliArgs(unittest.TestCase):
         self.assertEqual(normalized_request_env, "0")
         self.assertEqual(normalized_observation_env, "0")
 
+        contracts = diagnostics.get("runtime_structured_response_contracts", {})
+        tracking_contract = contracts.get("tracking", {})
+        observation_contract = contracts.get("observation", {})
+
+        self.assertIsInstance(tracking_contract.get("model_identifier"), str)
+        self.assertIn(tracking_contract.get("model_identifier_source"), {"environment", "default"})
+        self.assertIsInstance(tracking_contract.get("max_output_tokens"), int)
+        self.assertIsNone(tracking_contract.get("response_format"))
+        self.assertEqual(
+            tracking_contract.get("schema_enforcement_mode"),
+            "decision_contract_and_evidence_reference_validation",
+        )
+
+        self.assertIsInstance(observation_contract.get("model_identifier"), str)
+        self.assertIn(observation_contract.get("model_identifier_source"), {"environment", "default"})
+        self.assertIsInstance(observation_contract.get("max_output_tokens"), int)
+        self.assertIsNone(observation_contract.get("response_format"))
+        self.assertEqual(
+            observation_contract.get("schema_enforcement_mode"),
+            "normalize_and_validate_observation_decision_contract",
+        )
+
+    def test_tracking_decision_startup_reports_env_overrides_for_contract_config(self) -> None:
+        with patch.dict(
+            "main.os.environ",
+            {
+                "TRACKING_AGENT_MODEL": "vertex_ai/gemini-3.5-flash-lite",
+                "OBSERVATION_AGENT_MODEL": "vertex_ai/gemini-3.5-flash-lite",
+                "TRACKING_AGENT_MAX_OUTPUT_TOKENS": "768",
+                "OBSERVATION_AGENT_MAX_OUTPUT_TOKENS": "1024",
+                "TRACKING_AGENT_COMPACT_DECISION_MODE": "1",
+                "TRACKING_AGENT_REQUIRE_DECISION": "1",
+            },
+            clear=False,
+        ):
+            diagnostics = main._normalize_tracking_decision_startup_configuration()
+
+        contracts = diagnostics.get("runtime_structured_response_contracts", {})
+        tracking_contract = contracts.get("tracking", {})
+        observation_contract = contracts.get("observation", {})
+
+        self.assertEqual(tracking_contract.get("model_identifier"), "vertex_ai/gemini-3.5-flash-lite")
+        self.assertEqual(tracking_contract.get("model_identifier_source"), "environment")
+        self.assertEqual(tracking_contract.get("max_output_tokens"), 768)
+        self.assertEqual(tracking_contract.get("max_output_tokens_source"), "environment")
+        self.assertTrue(tracking_contract.get("compact_decision_mode_enabled"))
+        self.assertTrue(tracking_contract.get("decision_required"))
+
+        self.assertEqual(observation_contract.get("model_identifier"), "vertex_ai/gemini-3.5-flash-lite")
+        self.assertEqual(observation_contract.get("model_identifier_source"), "environment")
+        self.assertEqual(observation_contract.get("max_output_tokens"), 1024)
+        self.assertEqual(observation_contract.get("max_output_tokens_source"), "environment")
+
     def test_resolve_authoritative_server_environment_sets_tracking_detection_model_default(self) -> None:
         if not main.AUTHORITATIVE_TRACKING_DETECTION_MODEL_DEFAULT_PATH.is_file():
             self.skipTest("default drone detection model artifact missing")
@@ -235,6 +372,30 @@ class TestMainCliArgs(unittest.TestCase):
             "authoritative_default",
         )
 
+    def test_resolve_authoritative_server_environment_enables_feature_flags_by_default(self) -> None:
+        with patch.dict("main.os.environ", {}, clear=True):
+            server_env, diagnostics = main._resolve_authoritative_server_environment()
+
+        self.assertEqual(server_env.get("PHASE2D_TRACKING_DECISION_IPC_ENABLED"), "1")
+        self.assertEqual(server_env.get("IDENTITY_REGISTRY_ENABLED"), "1")
+        self.assertEqual(server_env.get("PHASE2D_IDENTITY_REASSOCIATION_ENABLED"), "1")
+        self.assertEqual(server_env.get("IDENTITY_REASSOCIATION_INTENT_ENABLED"), "1")
+        self.assertIsNone(server_env.get("TRACKING_MODEL_DEPTH_ENABLED"))
+        feature_flag_diagnostics = diagnostics.get("feature_flags", {})
+        self.assertEqual(
+            feature_flag_diagnostics.get("PHASE2D_TRACKING_DECISION_IPC_ENABLED", {}).get("source"),
+            "authoritative_default",
+        )
+        self.assertNotIn("TRACKING_MODEL_DEPTH_ENABLED", feature_flag_diagnostics)
+
+    def test_resolve_authoritative_server_environment_respects_explicit_tracking_model_depth_flag(self) -> None:
+        with patch.dict("main.os.environ", {"TRACKING_MODEL_DEPTH_ENABLED": "1"}, clear=True):
+            server_env, diagnostics = main._resolve_authoritative_server_environment()
+
+        self.assertEqual(server_env.get("TRACKING_MODEL_DEPTH_ENABLED"), "1")
+        feature_flag_diagnostics = diagnostics.get("feature_flags", {})
+        self.assertNotIn("TRACKING_MODEL_DEPTH_ENABLED", feature_flag_diagnostics)
+
 
 class TestShutdownLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_run_system_with_config_attempts_services_stop_when_operator_stop_fails(self) -> None:
@@ -259,6 +420,8 @@ class TestShutdownLifecycle(unittest.IsolatedAsyncioTestCase):
             observation_agent="observation_agent",
             reasoning_agent="reasoning_agent",
             observation_source=object(),
+            session=object(),
+            startup_report={"startup_agent_ops_enabled": False},
             start=AsyncMock(return_value=None),
             stop=AsyncMock(return_value=None),
         )
@@ -273,6 +436,10 @@ class TestShutdownLifecycle(unittest.IsolatedAsyncioTestCase):
             patch("main.runtime_app.initialize_services", AsyncMock(return_value=services)),
             patch("main.runtime_app.RuntimeLoopCoordinator", return_value=MagicMock()),
             patch("main.runtime_app.OrchestrationAgent", return_value=operator),
+            patch(
+                "main._collect_startup_component_statuses",
+                AsyncMock(return_value={"components": {}}),
+            ),
         ):
             with self.assertRaisesRegex(RuntimeError, "operator stop failed"):
                 await main.run_system_with_config(config)

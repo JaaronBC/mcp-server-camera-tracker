@@ -47,7 +47,7 @@ async def start_runtime_services(
     start_live_tracking_fn: Callable[[ClientSession], Awaitable[None]],
     start_orchestration_agents_fn: Callable[..., Awaitable[bool]],
     emit: Callable[[str], None],
-) -> None:
+) -> dict[str, Any]:
     if config.show_startup_banner:
         emit("Initializing MCP pipeline and connecting to server.py...")
         emit(
@@ -90,6 +90,13 @@ async def start_runtime_services(
             "Startup activation pending: proceeding with runtime and continuing "
             "agent warm-up in the background heartbeat."
         )
+
+    return {
+        "required_tools_verified": True,
+        "live_tracking_started": True,
+        "startup_agent_ops_enabled": startup_agent_ops_enabled,
+        "agent_ops_heartbeat_configured": bool(config.enable_agent_ops_heartbeat),
+    }
 
 
 async def run_operator_loop(

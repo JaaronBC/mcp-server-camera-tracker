@@ -379,11 +379,13 @@ def _extract_evidence_trace(summary: Any) -> dict[str, Any]:
             "latest_track_snapshot": {"available": False},
             "tracking_agent_context": {"available": False},
             "coordinate_context": {"available": False},
+            "prediction_context": {"available": False},
         }
 
     latest_track_snapshot = summary.get("latest_track_snapshot")
     tracking_agent_context = summary.get("tracking_agent_context")
     coordinate_context = summary.get("coordinate_context")
+    prediction_context = summary.get("prediction_context")
 
     if not isinstance(latest_track_snapshot, dict):
         latest_track_snapshot = {"available": False}
@@ -391,6 +393,8 @@ def _extract_evidence_trace(summary: Any) -> dict[str, Any]:
         tracking_agent_context = {"available": False}
     if not isinstance(coordinate_context, dict):
         coordinate_context = {"available": False}
+    if not isinstance(prediction_context, dict):
+        prediction_context = {"available": False}
 
     normalized_snapshot = {
         "available": bool(latest_track_snapshot.get("available")),
@@ -443,10 +447,50 @@ def _extract_evidence_trace(summary: Any) -> dict[str, Any]:
         "last_observation_timestamp": coordinate_context.get("last_observation_timestamp"),
     }
 
+    def _normalize_prediction_records(records: Any, *, max_items: int = 5) -> list[dict[str, Any]]:
+        if not isinstance(records, list):
+            return []
+        normalized: list[dict[str, Any]] = []
+        for item in records:
+            if not isinstance(item, dict):
+                continue
+            normalized.append(
+                {
+                    "app_identity_id": _coerce_nonempty_str(item.get("app_identity_id")),
+                    "source_yolo_track_id": _coerce_nonempty_str(item.get("source_yolo_track_id")),
+                    "track_id": _coerce_nonempty_str(item.get("track_id")),
+                    "classification": _coerce_nonempty_str(item.get("classification")),
+                    "predicted_for_timestamp": item.get("predicted_for_timestamp"),
+                    "expires_at": item.get("expires_at"),
+                    "diagnostic_reason": _coerce_nonempty_str(item.get("diagnostic_reason")),
+                }
+            )
+            if len(normalized) >= max_items:
+                break
+        return normalized
+
+    normalized_prediction_context = {
+        "available": bool(prediction_context.get("available")),
+        "evidence_by_identity": _normalize_prediction_records(prediction_context.get("evidence_by_identity")),
+        "unresolved_evidence": _normalize_prediction_records(prediction_context.get("unresolved_evidence")),
+        "detection_advisories": _normalize_prediction_records(prediction_context.get("detection_advisories")),
+        "evidence_summary": (
+            dict(prediction_context.get("evidence_summary"))
+            if isinstance(prediction_context.get("evidence_summary"), dict)
+            else None
+        ),
+        "detection_advisory_summary": (
+            dict(prediction_context.get("detection_advisory_summary"))
+            if isinstance(prediction_context.get("detection_advisory_summary"), dict)
+            else None
+        ),
+    }
+
     return {
         "latest_track_snapshot": normalized_snapshot,
         "tracking_agent_context": normalized_tracking_context,
         "coordinate_context": normalized_coordinate_context,
+        "prediction_context": normalized_prediction_context,
     }
 
 

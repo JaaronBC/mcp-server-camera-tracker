@@ -17,7 +17,7 @@ import torch
 from PIL import Image, ImageOps
 
 from camera_tracker.core.config import resolve_project_root
-from camera_tracker.research.partner_identification.drone_specifications import get_drone_specs
+from camera_tracker.research.identification.drone_specifications import get_drone_specs
 
 try:
     open_clip = importlib.import_module("open_clip")
@@ -32,7 +32,15 @@ _CLIP_PRETRAINED = "laion2b_s34b_b79k"
 _CLIP_INPUT_PX = 224
 _PAD_COLOR = (114, 114, 114)
 
-_DATA_DIR = resolve_project_root() / "data" / "partner_identification"
+def _resolve_identification_data_dir() -> Path:
+    project_root = resolve_project_root()
+    recovered_path = project_root / "data" / "identification"
+    if recovered_path.is_dir():
+        return recovered_path
+    return project_root / "data" / "partner_identification"
+
+
+_DATA_DIR = _resolve_identification_data_dir()
 DEFAULT_PROMPTS_PATH = _DATA_DIR / "prompts" / "drone_prompts.json"
 DEFAULT_REFERENCE_DIR = _DATA_DIR / "reference" / "images"
 DEFAULT_PROTOTYPE_CACHE = _DATA_DIR / "reference" / "cache" / "prototypes.pt"

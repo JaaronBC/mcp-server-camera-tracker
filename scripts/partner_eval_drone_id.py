@@ -115,7 +115,7 @@ def majority_vote_strategy(outputs: Sequence[CropOutput]) -> str:
 
 
 def aggregate_strategy(outputs: Sequence[CropOutput], config: Any = None) -> str:
-    from camera_tracker.research.partner_identification.drone_identification import (
+    from camera_tracker.research.identification.drone_identification import (
         AggregationConfig,
         ScoreAggregator,
         decide,
@@ -225,7 +225,7 @@ def sweep_thresholds(
 ) -> list[dict[str, Any]]:
     from dataclasses import replace
 
-    from camera_tracker.research.partner_identification.drone_identification import AggregationConfig
+    from camera_tracker.research.identification.drone_identification import AggregationConfig
 
     base = AggregationConfig()
     rows = []
@@ -325,7 +325,7 @@ def _load_bgr_image(path: Path) -> Any:
 
 
 def build_zero_shot_classifier(image_weight: float | None = None) -> CropClassifier:
-    from camera_tracker.research.partner_identification.drone_identification import (
+    from camera_tracker.research.identification.drone_identification import (
         DEFAULT_IMAGE_WEIGHT,
         AggregationConfig,
         DroneIdentifier,

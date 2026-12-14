@@ -355,14 +355,16 @@ def publish_prediction_detection_advisory_snapshot(
     available: bool,
     summary: dict[str, Any],
     advisories: list[dict[str, Any]],
+    advisory_path: Path = LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
     history_path: Path = TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
+    write_json_payload_fn: Callable[[Path, dict[str, Any]], None] = write_json_payload,
 ) -> None:
     with state.lock:
         state.latest_tracking_prediction_detection_advisories = list(advisories)
         state.latest_tracking_prediction_detection_advisory_summary = dict(summary)
     try:
-        write_json_payload(
-            LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
+        write_json_payload_fn(
+            advisory_path,
             {
                 "schema_version": "1.0",
                 "updated_at": float(now),

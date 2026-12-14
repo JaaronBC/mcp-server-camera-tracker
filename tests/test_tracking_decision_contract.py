@@ -136,6 +136,7 @@ def _invoke(
         "PROVIDER_CALL_BUDGET_ENABLED": "0",
         "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
         "TRACKING_AGENT_COMPACT_DECISION_MODE": "0",
+        "TRACKING_AGENT_REQUIRE_DECISION": "1",
     }
     if isinstance(env_overrides, dict):
         env.update(env_overrides)
@@ -165,6 +166,7 @@ def _invoke_with_capture(
         "PROVIDER_CALL_BUDGET_ENABLED": "0",
         "TRACKING_IDENTITY_EVIDENCE_ENABLED": "0",
         "TRACKING_AGENT_COMPACT_DECISION_MODE": "0",
+        "TRACKING_AGENT_REQUIRE_DECISION": "1",
     }
     if isinstance(env_overrides, dict):
         env.update(env_overrides)

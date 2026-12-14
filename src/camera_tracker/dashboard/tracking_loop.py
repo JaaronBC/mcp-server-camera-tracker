@@ -2207,6 +2207,12 @@ def _apply_stable_identity_webcam_overlays(
 
         class_name_raw = getattr(candidate, "label", None)
         class_name = class_name_raw.strip() if isinstance(class_name_raw, str) and class_name_raw.strip() else "object"
+        normalized_class_name = class_name.lower()
+        model_label = (
+            "unknown model"
+            if normalized_class_name in {"object", "drone", "unknown"}
+            else class_name
+        )
         class_index = class_index_by_name.get(class_name, 0)
 
         confidence_value = getattr(candidate, "detection_confidence", None)
@@ -2218,7 +2224,7 @@ def _apply_stable_identity_webcam_overlays(
 
         identity_label = f"BT: {track_id} | P: {persistent_id}"
 
-        label_parts = [class_name, identity_label]
+        label_parts = [model_label, identity_label]
         if isinstance(confidence_text, str):
             label_parts.append(confidence_text)
         rendered_label = " ".join(label_parts)
@@ -2307,7 +2313,9 @@ def _publish_prediction_detection_advisory_snapshot(
         available=available,
         summary=summary,
         advisories=advisories,
+        advisory_path=LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
         history_path=TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
+        write_json_payload_fn=write_json_payload,
     )
 
 
@@ -3540,7 +3548,7 @@ def _initialize_partner_identification_runtime_if_enabled() -> tuple[Any | None,
         }
 
     try:
-        from camera_tracker.research.partner_identification import AsyncDroneIdentificationRuntime
+        from camera_tracker.research.identification import AsyncDroneIdentificationRuntime
     except Exception as error:
         return None, {
             "enabled": True,
@@ -3572,14 +3580,17 @@ def _apply_partner_identification_labels(
     detections_for_file: list[dict[str, Any]],
     labels_by_track: dict[str, str],
 ) -> None:
-    if not isinstance(labels_by_track, dict) or not labels_by_track:
+    normalized_labels_by_track = _normalize_partner_identification_labels_by_track(
+        labels_by_track
+    )
+    if not normalized_labels_by_track:
         return
 
     for candidate in tracking_candidates:
         track_id = getattr(candidate, "yolo_track_id", None)
         if not isinstance(track_id, str):
             continue
-        label = labels_by_track.get(track_id)
+        label = normalized_labels_by_track.get(track_id)
         if not isinstance(label, str) or not label.strip():
             continue
         candidate.label = label.strip()
@@ -3590,10 +3601,36 @@ def _apply_partner_identification_labels(
         track_id = detection.get("track_id")
         if not isinstance(track_id, str):
             continue
-        label = labels_by_track.get(track_id)
+        label = normalized_labels_by_track.get(track_id)
         if not isinstance(label, str) or not label.strip():
             continue
         detection["label"] = label.strip()
+
+
+def _normalize_partner_identification_labels_by_track(labels_by_track: Any) -> dict[str, str]:
+    if not isinstance(labels_by_track, dict):
+        return {}
+
+    normalized: dict[str, str] = {}
+    for raw_track_id, raw_label in labels_by_track.items():
+        if not isinstance(raw_label, str):
+            continue
+        label = raw_label.strip()
+        if not label:
+            continue
+
+        if isinstance(raw_track_id, str):
+            track_id = raw_track_id.strip()
+        elif isinstance(raw_track_id, (int, float)):
+            track_id = str(int(raw_track_id))
+        else:
+            continue
+
+        if not track_id:
+            continue
+        normalized[track_id] = label
+
+    return normalized
 
 
 def _reset_tracking_runtime_state_locked(state: SharedDashboardState) -> TrackingEvidenceStore | None:
@@ -4035,9 +4072,35 @@ def run_live_tracking_loop(
             if partner_identification_runtime is not None:
                 try:
                     partner_identification_runtime.submit_new_tracks(frame, tracking_candidates)
-                    partner_labels = partner_identification_runtime.labels_snapshot()
-                except Exception:
+                    partner_labels_raw = partner_identification_runtime.labels_snapshot()
+                    partner_labels = _normalize_partner_identification_labels_by_track(
+                        partner_labels_raw
+                    )
+                except Exception as error:
                     partner_labels = {}
+                    with state.lock:
+                        previous_summary = state.latest_tracking_partner_identification_summary
+                        state.latest_tracking_partner_identification_summary = {
+                            **(dict(previous_summary) if isinstance(previous_summary, dict) else {}),
+                            "enabled": True,
+                            "available": False,
+                            "reason": "runtime_cycle_failed",
+                            "error": f"{type(error).__name__}:{error}",
+                            "updated_at": now,
+                            "labels_count": 0,
+                        }
+                else:
+                    with state.lock:
+                        previous_summary = state.latest_tracking_partner_identification_summary
+                        state.latest_tracking_partner_identification_summary = {
+                            **(dict(previous_summary) if isinstance(previous_summary, dict) else {}),
+                            "enabled": True,
+                            "available": True,
+                            "reason": None,
+                            "error": None,
+                            "updated_at": now,
+                            "labels_count": len(partner_labels),
+                        }
 
                 _apply_partner_identification_labels(
                     tracking_candidates=tracking_candidates,

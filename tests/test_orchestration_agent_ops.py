@@ -615,6 +615,30 @@ class TestOrchestrationAgentOps(unittest.TestCase):
                 "camera_status": "connected",
                 "detector_status": "running",
             },
+            "prediction_context": {
+                "available": True,
+                "evidence_by_identity": [
+                    {
+                        "app_identity_id": "identity-1",
+                        "source_yolo_track_id": "track-1",
+                        "classification": "predicted_estimate",
+                        "predicted_for_timestamp": 1001.0,
+                    }
+                ],
+                "unresolved_evidence": [
+                    {
+                        "source_yolo_track_id": "track-1",
+                        "classification": "occlusion_candidate",
+                        "diagnostic_reason": "identity_resolution_unavailable",
+                    }
+                ],
+                "detection_advisories": [
+                    {
+                        "track_id": "track-1",
+                        "classification": "prediction_detection_advisory",
+                    }
+                ],
+            },
         }
 
         trace = orchestration_agent_ops._extract_evidence_trace(summary)
@@ -626,6 +650,15 @@ class TestOrchestrationAgentOps(unittest.TestCase):
         self.assertEqual(
             len(trace["tracking_agent_context"]["selected_updates"][0]["supporting_evidence"]),
             5,
+        )
+        self.assertTrue(trace["prediction_context"]["available"])
+        self.assertEqual(
+            trace["prediction_context"]["evidence_by_identity"][0]["source_yolo_track_id"],
+            "track-1",
+        )
+        self.assertEqual(
+            trace["prediction_context"]["detection_advisories"][0]["track_id"],
+            "track-1",
         )
 
     def test_summarize_agent_event_health_invalid_window_size(self) -> None:

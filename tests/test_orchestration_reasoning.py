@@ -754,6 +754,53 @@ class TestOrchestrationReasoning(unittest.TestCase):
             "camera_status": "connected",
             "detector_status": "running",
             "last_observation_timestamp": 7100.0,
+            "latest_tracking_prediction_evidence_by_identity": {
+                "identity-track-1": {
+                    "app_identity_id": "identity-track-1",
+                    "source_yolo_track_id": "track-1",
+                    "classification": "predicted_estimate",
+                    "predicted_for_timestamp": 7101.0,
+                    "expires_at": 7102.0,
+                },
+                "identity-other": {
+                    "app_identity_id": "identity-other",
+                    "source_yolo_track_id": "track-2",
+                    "classification": "predicted_estimate",
+                    "predicted_for_timestamp": 7101.0,
+                    "expires_at": 7102.0,
+                },
+            },
+            "latest_tracking_prediction_evidence_unresolved": [
+                {
+                    "source_yolo_track_id": "track-1",
+                    "classification": "occlusion_candidate",
+                    "diagnostic_reason": "identity_resolution_unavailable",
+                    "predicted_for_timestamp": 7101.0,
+                }
+            ],
+            "latest_tracking_prediction_detection_advisories": [
+                {
+                    "track_id": "track-1",
+                    "classification": "prediction_detection_advisory",
+                    "predicted_for_timestamp": 7101.0,
+                    "expires_at": 7102.0,
+                },
+                {
+                    "track_id": "track-2",
+                    "classification": "prediction_detection_advisory",
+                    "predicted_for_timestamp": 7101.0,
+                    "expires_at": 7102.0,
+                },
+            ],
+            "latest_tracking_prediction_evidence_summary": {
+                "updated_at": 7100.0,
+                "store_count": 2,
+                "unresolved_count": 1,
+            },
+            "latest_tracking_prediction_detection_advisory_summary": {
+                "generated_at": 7100.0,
+                "advisory_count": 2,
+            },
             "tracking_agent_observation": {
                 "timestamp": 7100.0,
                 "source_agent": "visual_tracking",
@@ -834,6 +881,7 @@ class TestOrchestrationReasoning(unittest.TestCase):
         self.assertIn("latest_track_snapshot", payload)
         self.assertIn("tracking_agent_context", payload)
         self.assertIn("coordinate_context", payload)
+        self.assertIn("prediction_context", payload)
 
         latest_track_snapshot = payload["latest_track_snapshot"]
         self.assertTrue(latest_track_snapshot["available"])
@@ -855,6 +903,19 @@ class TestOrchestrationReasoning(unittest.TestCase):
         self.assertTrue(coordinate_context["available"])
         self.assertEqual(coordinate_context["coordinate_system"], "calibrated_ground_plane")
         self.assertEqual(coordinate_context["calibration_status"], "loaded")
+
+        prediction_context = payload["prediction_context"]
+        self.assertTrue(prediction_context["available"])
+        self.assertEqual(len(prediction_context["evidence_by_identity"]), 1)
+        self.assertEqual(
+            prediction_context["evidence_by_identity"][0]["source_yolo_track_id"],
+            "track-1",
+        )
+        self.assertEqual(len(prediction_context["detection_advisories"]), 1)
+        self.assertEqual(
+            prediction_context["detection_advisories"][0]["track_id"],
+            "track-1",
+        )
 
     def test_reasoning_handoff_preserves_tracking_and_coordinate_evidence(self) -> None:
         # Performs test reasoning handoff preserves tracking and coordinate evidence logic.

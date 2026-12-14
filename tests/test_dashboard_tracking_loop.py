@@ -579,6 +579,36 @@ class TestStableIdentityDisplayIntegration(unittest.TestCase):
 
         self.assertEqual(fake_annotator.text_calls, [])
 
+    def test_stable_overlay_uses_unknown_model_for_generic_drone_label(self) -> None:
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        fake_annotator = _FakeAnnotator()
+        candidate = _candidate(
+            detection_id="det-1",
+            yolo_track_id="1",
+            timestamp=530.0,
+            detection_reference="fdet-1",
+        )
+        candidate.label = "drone"
+
+        with patch.object(tracking_loop, "Annotator", return_value=fake_annotator):
+            tracking_loop._apply_stable_identity_webcam_overlays(
+                frame=frame,
+                tracking_candidates=[candidate],
+                stable_identity_visualization_enabled=True,
+                display_identity_by_track={
+                    "1": {
+                        "display_label": "app-1",
+                        "app_identity_id": "app-1",
+                        "status": "visible",
+                        "provisional": False,
+                    }
+                },
+                result_names={0: "drone"},
+            )
+
+        drawn_texts = [str(call["text"]) for call in fake_annotator.text_calls]
+        self.assertIn("unknown model BT: 1 | P: app-1 0.90", drawn_texts)
+
 
 class TestDashboardTrackingLoopInitialization(unittest.TestCase):
     def test_initialize_runtime_closes_socket_and_releases_camera_when_agent_init_fails(self) -> None:

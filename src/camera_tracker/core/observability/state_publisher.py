@@ -9,6 +9,48 @@ from typing import Any
 from camera_tracker.perception.tracking_types import GroundPosition, RadarTrackSnapshot
 from camera_tracker.perception.runtime_support import compute_relative_depth_coverage
 
+MAX_TRACKING_PREDICTION_EVIDENCE_ITEMS = 12
+MAX_TRACKING_PREDICTION_UNRESOLVED_ITEMS = 12
+MAX_TRACKING_PREDICTION_ADVISORY_ITEMS = 12
+
+
+def _sanitize_tracking_prediction_map(
+    value: Any,
+    *,
+    max_items: int = MAX_TRACKING_PREDICTION_EVIDENCE_ITEMS,
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(value, dict):
+        return {}
+
+    sanitized: dict[str, dict[str, Any]] = {}
+    for key, record in value.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        if not isinstance(record, dict):
+            continue
+        sanitized[key] = dict(record)
+        if len(sanitized) >= max_items:
+            break
+    return sanitized
+
+
+def _sanitize_tracking_prediction_list(
+    value: Any,
+    *,
+    max_items: int,
+) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+
+    sanitized: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        sanitized.append(dict(item))
+        if len(sanitized) >= max_items:
+            break
+    return sanitized
+
 
 def write_json_payload(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -167,6 +209,60 @@ def collect_radar_publish_snapshot(state: Any) -> dict[str, Any]:
         last_observation_time = state.last_observation_time
         tracking_agent_observation = state.latest_tracking_agent_observation
         tracking_agent_status = build_tracking_agent_status_from_state(state)
+        prediction_evidence_by_identity = _sanitize_tracking_prediction_map(
+            getattr(state, "latest_tracking_prediction_evidence_by_identity", {}),
+            max_items=MAX_TRACKING_PREDICTION_EVIDENCE_ITEMS,
+        )
+        prediction_evidence_unresolved = _sanitize_tracking_prediction_list(
+            getattr(state, "latest_tracking_prediction_evidence_unresolved", []),
+            max_items=MAX_TRACKING_PREDICTION_UNRESOLVED_ITEMS,
+        )
+        prediction_evidence_summary = getattr(state, "latest_tracking_prediction_evidence_summary", None)
+        if isinstance(prediction_evidence_summary, dict):
+            prediction_evidence_summary = dict(prediction_evidence_summary)
+        else:
+            prediction_evidence_summary = None
+        prediction_detection_advisories = _sanitize_tracking_prediction_list(
+            getattr(state, "latest_tracking_prediction_detection_advisories", []),
+            max_items=MAX_TRACKING_PREDICTION_ADVISORY_ITEMS,
+        )
+        prediction_detection_advisory_summary = getattr(
+            state,
+            "latest_tracking_prediction_detection_advisory_summary",
+            None,
+        )
+        if isinstance(prediction_detection_advisory_summary, dict):
+            prediction_detection_advisory_summary = dict(prediction_detection_advisory_summary)
+        else:
+            prediction_detection_advisory_summary = None
+        partner_identification_enabled = bool(
+            getattr(state, "tracking_partner_identification_enabled", False)
+        )
+        partner_labels_by_track_raw = getattr(
+            state,
+            "latest_tracking_partner_identification_by_track",
+            {},
+        )
+        if isinstance(partner_labels_by_track_raw, dict):
+            partner_labels_by_track = {
+                str(track_id): str(label).strip()
+                for track_id, label in partner_labels_by_track_raw.items()
+                if isinstance(track_id, str)
+                and track_id.strip()
+                and isinstance(label, str)
+                and label.strip()
+            }
+        else:
+            partner_labels_by_track = {}
+        partner_identification_summary = getattr(
+            state,
+            "latest_tracking_partner_identification_summary",
+            None,
+        )
+        if isinstance(partner_identification_summary, dict):
+            partner_identification_summary = dict(partner_identification_summary)
+        else:
+            partner_identification_summary = None
 
     return {
         "tracks": snapshot_tracks,
@@ -177,6 +273,14 @@ def collect_radar_publish_snapshot(state: Any) -> dict[str, Any]:
         "last_observation_time": last_observation_time,
         "tracking_agent_observation": tracking_agent_observation,
         "tracking_agent_status": tracking_agent_status,
+        "latest_tracking_prediction_evidence_by_identity": prediction_evidence_by_identity,
+        "latest_tracking_prediction_evidence_unresolved": prediction_evidence_unresolved,
+        "latest_tracking_prediction_evidence_summary": prediction_evidence_summary,
+        "latest_tracking_prediction_detection_advisories": prediction_detection_advisories,
+        "latest_tracking_prediction_detection_advisory_summary": prediction_detection_advisory_summary,
+        "tracking_partner_identification_enabled": partner_identification_enabled,
+        "latest_tracking_partner_identification_by_track": partner_labels_by_track,
+        "latest_tracking_partner_identification_summary": partner_identification_summary,
     }
 
 
@@ -193,6 +297,14 @@ def publish_tracking_radar_state(
     last_observation_timestamp: float,
     tracking_agent_observation: dict | None,
     tracks: list[RadarTrackSnapshot],
+    latest_tracking_prediction_evidence_by_identity: dict[str, dict[str, Any]] | None = None,
+    latest_tracking_prediction_evidence_unresolved: list[dict[str, Any]] | None = None,
+    latest_tracking_prediction_evidence_summary: dict[str, Any] | None = None,
+    latest_tracking_prediction_detection_advisories: list[dict[str, Any]] | None = None,
+    latest_tracking_prediction_detection_advisory_summary: dict[str, Any] | None = None,
+    tracking_partner_identification_enabled: bool = False,
+    latest_tracking_partner_identification_by_track: dict[str, str] | None = None,
+    latest_tracking_partner_identification_summary: dict[str, Any] | None = None,
 ) -> dict[str, float | int]:
     relative_depth_coverage = compute_relative_depth_coverage(tracks)
 
@@ -209,6 +321,46 @@ def publish_tracking_radar_state(
             "last_observation_timestamp": last_observation_timestamp,
             "relative_depth_coverage": relative_depth_coverage,
             "tracking_agent_observation": tracking_agent_observation,
+            "latest_tracking_prediction_evidence_by_identity": _sanitize_tracking_prediction_map(
+                latest_tracking_prediction_evidence_by_identity,
+                max_items=MAX_TRACKING_PREDICTION_EVIDENCE_ITEMS,
+            ),
+            "latest_tracking_prediction_evidence_unresolved": _sanitize_tracking_prediction_list(
+                latest_tracking_prediction_evidence_unresolved,
+                max_items=MAX_TRACKING_PREDICTION_UNRESOLVED_ITEMS,
+            ),
+            "latest_tracking_prediction_evidence_summary": (
+                dict(latest_tracking_prediction_evidence_summary)
+                if isinstance(latest_tracking_prediction_evidence_summary, dict)
+                else None
+            ),
+            "latest_tracking_prediction_detection_advisories": _sanitize_tracking_prediction_list(
+                latest_tracking_prediction_detection_advisories,
+                max_items=MAX_TRACKING_PREDICTION_ADVISORY_ITEMS,
+            ),
+            "latest_tracking_prediction_detection_advisory_summary": (
+                dict(latest_tracking_prediction_detection_advisory_summary)
+                if isinstance(latest_tracking_prediction_detection_advisory_summary, dict)
+                else None
+            ),
+            "tracking_partner_identification_enabled": bool(tracking_partner_identification_enabled),
+            "latest_tracking_partner_identification_by_track": (
+                {
+                    str(track_id): str(label).strip()
+                    for track_id, label in latest_tracking_partner_identification_by_track.items()
+                    if isinstance(track_id, str)
+                    and track_id.strip()
+                    and isinstance(label, str)
+                    and label.strip()
+                }
+                if isinstance(latest_tracking_partner_identification_by_track, dict)
+                else {}
+            ),
+            "latest_tracking_partner_identification_summary": (
+                dict(latest_tracking_partner_identification_summary)
+                if isinstance(latest_tracking_partner_identification_summary, dict)
+                else None
+            ),
             "tracks": [track.to_dict() for track in tracks],
         },
     )

@@ -9,15 +9,17 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from camera_tracker.research.partner_identification.drone_identification import (
+from camera_tracker.research.identification.drone_identification import (
     AggregationConfig,
     AsyncDroneIdentificationRuntime,
+    DEFAULT_PROMPTS_PATH,
+    DEFAULT_REFERENCE_DIR,
     DroneIdentifier,
     _DRONE_CANDIDATES,
     _crop_detection,
     _format_drone_label,
 )
-from camera_tracker.research.partner_identification.drone_specifications import (
+from camera_tracker.research.identification.drone_specifications import (
     DRONE_SPECS,
     SPEC_EXEMPT_MODEL_IDS,
     get_drone_specs,
@@ -115,6 +117,10 @@ class TestDroneIdentifier(unittest.TestCase):
 
 
 class TestDroneSpecificationLookup(unittest.TestCase):
+    def test_default_identification_paths_use_recovered_data_layout_when_available(self) -> None:
+        self.assertIn("/data/identification/", str(DEFAULT_REFERENCE_DIR).replace("\\", "/"))
+        self.assertIn("/data/identification/", str(DEFAULT_PROMPTS_PATH).replace("\\", "/"))
+
     def test_specs_are_retrieved_by_model_id(self) -> None:
         self.assertEqual(
             get_drone_specs("dji_mavic_3"),

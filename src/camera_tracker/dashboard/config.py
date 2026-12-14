@@ -230,7 +230,7 @@ TRACKING_MODEL_DEPTH_MIN_POSITIVE_RATIO = _env_positive_float(
 )
 TRACKING_MODEL_DEPTH_MODEL_PATH = _env_path(
     "TRACKING_MODEL_DEPTH_MODEL_PATH",
-    resolve_depth_models_dir(Path(__file__)) / "yolo26n-depth.pt",
+    resolve_depth_models_dir(Path(__file__)) / "yolo26s-depth.pt",
 )
 TRACKING_MODEL_DEPTH_DEVICE = os.getenv("TRACKING_MODEL_DEPTH_DEVICE", "auto").strip().lower() or "auto"
 TRACKING_MODEL_DEPTH_DISPLAY_MAX = _env_positive_float(

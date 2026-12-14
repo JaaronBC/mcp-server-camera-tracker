@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from camera_tracker.research.partner_identification.drone_identification import (
+from camera_tracker.research.identification.drone_identification import (
     _DRONE_CANDIDATES,
     AggregationConfig,
     AsyncDroneIdentificationRuntime,
@@ -274,7 +274,7 @@ class TestRuntimeAggregation(unittest.TestCase):
         config = AggregationConfig(sample_interval_frames=1, max_samples_per_track=2)
         runtime = AsyncDroneIdentificationRuntime(identifier_factory=lambda: identifier, config=config)
         try:
-            with self.assertLogs("camera_tracker.research.partner_identification.drone_identification", level="ERROR"):
+            with self.assertLogs("camera_tracker.research.identification.drone_identification", level="ERROR"):
                 self._run_frames(runtime, [_detection("5")], 4)
             self.assertEqual(identifier.calls, 2)
             self.assertEqual(runtime.results_snapshot(), {})

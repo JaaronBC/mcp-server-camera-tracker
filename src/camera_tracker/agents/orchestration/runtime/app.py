@@ -44,7 +44,7 @@ class RuntimeServices:
         server_env: dict[str, str] | None = None,
         stdio_client_fn: Callable[..., Any],
         client_session_cls: type[ClientSession],
-        startup_runner: Callable[[ClientSession, RuntimeConfig], Awaitable[None]],
+        startup_runner: Callable[[ClientSession, RuntimeConfig], Awaitable[Any]],
     ) -> None:
         self.config = config
         self.logger = logger
@@ -66,6 +66,7 @@ class RuntimeServices:
         self._stdio_context = None
         self._session_context = None
         self.session: ClientSession | None = None
+        self.startup_report: dict[str, Any] | None = None
 
     async def connect(self) -> None:
         self._stdio_context = self._stdio_client_fn(self._server_params)
@@ -79,7 +80,8 @@ class RuntimeServices:
     async def start(self) -> None:
         if self.session is None:
             raise RuntimeError("Runtime services are not connected")
-        await self._startup_runner(self.session, self.config)
+        report = await self._startup_runner(self.session, self.config)
+        self.startup_report = report if isinstance(report, dict) else None
 
     async def stop(self) -> None:
         session_stop_error: Exception | None = None
@@ -118,7 +120,7 @@ async def initialize_services(
     server_env: dict[str, str] | None = None,
     stdio_client_fn: Callable[..., Any],
     client_session_cls: type[ClientSession],
-    startup_runner: Callable[[ClientSession, RuntimeConfig], Awaitable[None]],
+    startup_runner: Callable[[ClientSession, RuntimeConfig], Awaitable[Any]],
 ) -> RuntimeServices:
     services = RuntimeServices(
         config,
@@ -130,7 +132,11 @@ async def initialize_services(
         client_session_cls=client_session_cls,
         startup_runner=startup_runner,
     )
-    await services.connect()
+    try:
+        await services.connect()
+    except Exception:
+        await services.stop()
+        raise
     return services
 
 

@@ -826,6 +826,75 @@ def extract_coordinate_context(radar_state: dict[str, Any] | None) -> dict[str, 
     }
 
 
+def _prediction_record_matches_track(record: dict[str, Any], track_id: str) -> bool:
+    source_track_id = record.get("source_yolo_track_id")
+    if isinstance(source_track_id, str) and source_track_id == track_id:
+        return True
+    advisory_track_id = record.get("track_id")
+    if isinstance(advisory_track_id, str) and advisory_track_id == track_id:
+        return True
+    return False
+
+
+def extract_prediction_context(
+    radar_state: dict[str, Any] | None,
+    track_id: str,
+) -> dict[str, Any]:
+    if not isinstance(radar_state, dict):
+        return {"available": False}
+
+    by_identity = radar_state.get("latest_tracking_prediction_evidence_by_identity")
+    unresolved = radar_state.get("latest_tracking_prediction_evidence_unresolved")
+    advisories = radar_state.get("latest_tracking_prediction_detection_advisories")
+    evidence_summary = radar_state.get("latest_tracking_prediction_evidence_summary")
+    advisory_summary = radar_state.get("latest_tracking_prediction_detection_advisory_summary")
+
+    matched_estimates: list[dict[str, Any]] = []
+    if isinstance(by_identity, dict):
+        for app_identity_id, record in by_identity.items():
+            if not isinstance(record, dict):
+                continue
+            if not _prediction_record_matches_track(record, track_id):
+                continue
+            record_payload = dict(record)
+            if isinstance(app_identity_id, str) and app_identity_id.strip():
+                record_payload.setdefault("app_identity_id", app_identity_id)
+            matched_estimates.append(record_payload)
+            if len(matched_estimates) >= 5:
+                break
+
+    matched_unresolved: list[dict[str, Any]] = []
+    if isinstance(unresolved, list):
+        for record in unresolved:
+            if not isinstance(record, dict):
+                continue
+            if not _prediction_record_matches_track(record, track_id):
+                continue
+            matched_unresolved.append(dict(record))
+            if len(matched_unresolved) >= 5:
+                break
+
+    matched_advisories: list[dict[str, Any]] = []
+    if isinstance(advisories, list):
+        for advisory in advisories:
+            if not isinstance(advisory, dict):
+                continue
+            if not _prediction_record_matches_track(advisory, track_id):
+                continue
+            matched_advisories.append(dict(advisory))
+            if len(matched_advisories) >= 5:
+                break
+
+    return {
+        "available": bool(matched_estimates or matched_unresolved or matched_advisories),
+        "evidence_by_identity": matched_estimates,
+        "unresolved_evidence": matched_unresolved,
+        "detection_advisories": matched_advisories,
+        "evidence_summary": dict(evidence_summary) if isinstance(evidence_summary, dict) else None,
+        "detection_advisory_summary": dict(advisory_summary) if isinstance(advisory_summary, dict) else None,
+    }
+
+
 def build_observation_llm_input(
     track_id: str,
     created_at: float,
@@ -847,9 +916,11 @@ def build_observation_llm_input(
     latest_track_snapshot = extract_latest_track_snapshot(radar_state, track_id)
     tracking_agent_context = extract_tracking_agent_context(radar_state, track_id)
     coordinate_context = extract_coordinate_context(radar_state)
+    prediction_context = extract_prediction_context(radar_state, track_id)
     summary_payload["latest_track_snapshot"] = latest_track_snapshot
     summary_payload["tracking_agent_context"] = tracking_agent_context
     summary_payload["coordinate_context"] = coordinate_context
+    summary_payload["prediction_context"] = prediction_context
 
     measurements_payload = {
         "velocity_x": deterministic_summary.velocity_x,
@@ -868,6 +939,7 @@ def build_observation_llm_input(
         "latest_track_snapshot": latest_track_snapshot,
         "tracking_agent_context": tracking_agent_context,
         "coordinate_context": coordinate_context,
+        "prediction_context": prediction_context,
     }
 
     return summary_payload, relevant_history, supporting_ids, [llm_input]
