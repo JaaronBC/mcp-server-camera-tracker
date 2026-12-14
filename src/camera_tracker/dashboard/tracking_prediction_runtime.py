@@ -4,11 +4,13 @@ from pathlib import Path
 from typing import Any
 
 from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
-from camera_tracker.core.observability.state_publisher import write_json_payload
+from camera_tracker.core.observability.state_publisher import append_jsonl_payload, write_json_payload
 
 from .config import (
     LATEST_TRACKING_ESTIMATE_DIAGNOSTICS_PATH,
     LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
+    TRACKING_ESTIMATE_DIAGNOSTICS_HISTORY_PATH,
+    TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
     TRACKING_MAX_EFFECTIVE_HORIZON_SECONDS,
 )
 from .state import SharedDashboardState
@@ -353,6 +355,7 @@ def publish_prediction_detection_advisory_snapshot(
     available: bool,
     summary: dict[str, Any],
     advisories: list[dict[str, Any]],
+    history_path: Path = TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
 ) -> None:
     with state.lock:
         state.latest_tracking_prediction_detection_advisories = list(advisories)
@@ -365,6 +368,44 @@ def publish_prediction_detection_advisory_snapshot(
                 "updated_at": float(now),
                 "available": bool(available),
                 "summary": dict(summary),
+                "advisories": list(advisories),
+            },
+        )
+    except OSError:
+        pass
+    _append_prediction_advisory_history_record(
+        now=now,
+        available=available,
+        summary=summary,
+        advisories=advisories,
+        history_path=history_path,
+        status_reason=(summary.get("reason") if isinstance(summary, dict) else None),
+    )
+
+
+def _append_prediction_advisory_history_record(
+    *,
+    now: float,
+    available: bool,
+    summary: dict[str, Any],
+    advisories: list[dict[str, Any]],
+    history_path: Path,
+    status_reason: str | None,
+) -> None:
+    try:
+        append_jsonl_payload(
+            history_path,
+            {
+                "schema_version": "1.0",
+                "logged_at": float(now),
+                "record_type": "prediction_detection_advisory_snapshot",
+                "available": bool(available),
+                "status_reason": status_reason,
+                "provenance": {
+                    "publisher": "tracking_prediction_runtime.publish_prediction_detection_advisory_snapshot",
+                },
+                "summary": dict(summary) if isinstance(summary, dict) else {},
+                "advisory_count": len(advisories),
                 "advisories": list(advisories),
             },
         )
@@ -802,6 +843,8 @@ def build_tracking_estimate_diagnostic_payload(
     current_valid_estimates: list[dict[str, Any]] = []
     rejected_or_invalid_count = 0
     expired_count = 0
+    rejected_reason_counts: dict[str, int] = {}
+    rejected_examples: list[dict[str, Any]] = []
 
     accepted_payload = None
     if isinstance(proposal_summary, dict):
@@ -855,6 +898,8 @@ def build_tracking_estimate_diagnostic_payload(
                 "source_tracking_evidence_ids": source_tracking_message_ids,
                 "source_verification_observation_id": proposal.get("source_verification_observation_id"),
                 "source_verification_message_id": proposal.get("source_verification_message_id"),
+                "provenance": proposal.get("provenance") if isinstance(proposal.get("provenance"), dict) else None,
+                "estimation_method": proposal.get("estimation_method"),
                 "coordinator_validation": {
                     "valid": True,
                     "freshness_status": validation.get("freshness_status"),
@@ -866,15 +911,44 @@ def build_tracking_estimate_diagnostic_payload(
             }
         )
 
+    rejected_payload = proposal_summary.get("rejected") if isinstance(proposal_summary, dict) else None
+    rejected_items = rejected_payload if isinstance(rejected_payload, list) else []
+    for rejected_item in rejected_items:
+        if not isinstance(rejected_item, dict):
+            continue
+        reason_value = rejected_item.get("reason")
+        reason = (
+            reason_value.strip()
+            if isinstance(reason_value, str) and reason_value.strip()
+            else "unspecified_rejection"
+        )
+        rejected_reason_counts[reason] = rejected_reason_counts.get(reason, 0) + 1
+        if len(rejected_examples) >= 16:
+            continue
+        rejected_examples.append(
+            {
+                "feedback_id": rejected_item.get("feedback_id"),
+                "reason": reason,
+                "errors": rejected_item.get("errors", []),
+            }
+        )
+
     bounded_estimates = current_valid_estimates[-max(1, int(max_current_valid_estimates)) :]
     return {
         "schema_version": "1.0",
         "generated_at": float(now),
         "classification": "predicted_estimate_diagnostics",
+        "source_generated_at": (
+            proposal_summary.get("generated_at")
+            if isinstance(proposal_summary, dict)
+            else None
+        ),
         "current_valid_estimates": bounded_estimates,
         "current_valid_count": len(bounded_estimates),
         "expired_count": expired_count,
         "rejected_or_invalid_count": rejected_or_invalid_count,
+        "rejected_reason_counts": rejected_reason_counts,
+        "rejected_examples": rejected_examples,
     }
 
 
@@ -883,6 +957,7 @@ def publish_tracking_estimate_diagnostics(
     state: SharedDashboardState,
     now: float,
     diagnostics_path: Path = LATEST_TRACKING_ESTIMATE_DIAGNOSTICS_PATH,
+    history_path: Path = TRACKING_ESTIMATE_DIAGNOSTICS_HISTORY_PATH,
 ) -> None:
     with state.lock:
         proposal_summary = state.latest_tracking_estimate_proposals
@@ -891,4 +966,112 @@ def publish_tracking_estimate_diagnostics(
         proposal_summary=proposal_summary,
         now=now,
     )
+    payload["available"] = True
+    payload["summary"] = {
+        "updated_at": float(now),
+        "available": True,
+        "reason": None,
+        "current_valid_count": int(payload.get("current_valid_count", 0)),
+        "expired_count": int(payload.get("expired_count", 0)),
+        "rejected_or_invalid_count": int(payload.get("rejected_or_invalid_count", 0)),
+    }
     write_json_payload(diagnostics_path, payload)
+    _append_tracking_estimate_diagnostic_history_record(
+        payload=payload,
+        now=now,
+        history_path=history_path,
+        status_reason=None,
+    )
+
+
+def publish_tracking_estimate_runtime_stopped_snapshot(
+    *,
+    state: SharedDashboardState,
+    now: float,
+    diagnostics_path: Path = LATEST_TRACKING_ESTIMATE_DIAGNOSTICS_PATH,
+    history_path: Path = TRACKING_ESTIMATE_DIAGNOSTICS_HISTORY_PATH,
+) -> None:
+    with state.lock:
+        proposal_summary = state.latest_tracking_estimate_proposals
+
+    payload = build_tracking_estimate_diagnostic_payload(
+        proposal_summary=proposal_summary,
+        now=now,
+    )
+    payload["available"] = False
+    payload["summary"] = {
+        "updated_at": float(now),
+        "available": False,
+        "reason": "tracking_runtime_stopped",
+        "current_valid_count": int(payload.get("current_valid_count", 0)),
+        "expired_count": int(payload.get("expired_count", 0)),
+        "rejected_or_invalid_count": int(payload.get("rejected_or_invalid_count", 0)),
+    }
+    write_json_payload(diagnostics_path, payload)
+    _append_tracking_estimate_diagnostic_history_record(
+        payload=payload,
+        now=now,
+        history_path=history_path,
+        status_reason="tracking_runtime_stopped",
+    )
+
+
+def publish_prediction_detection_advisory_runtime_stopped_snapshot(
+    *,
+    state: SharedDashboardState,
+    now: float,
+    advisory_path: Path = LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
+    history_path: Path = TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
+) -> None:
+    with state.lock:
+        last_summary = state.latest_tracking_prediction_detection_advisory_summary
+
+    summary = {
+        "updated_at": float(now),
+        "available": False,
+        "reason": "tracking_runtime_stopped",
+        "advisory_count": 0,
+        "last_runtime_summary": dict(last_summary) if isinstance(last_summary, dict) else None,
+    }
+    payload = {
+        "schema_version": "1.0",
+        "updated_at": float(now),
+        "available": False,
+        "summary": summary,
+        "advisories": [],
+    }
+    write_json_payload(advisory_path, payload)
+    _append_prediction_advisory_history_record(
+        now=now,
+        available=False,
+        summary=summary,
+        advisories=[],
+        history_path=history_path,
+        status_reason="tracking_runtime_stopped",
+    )
+
+
+def _append_tracking_estimate_diagnostic_history_record(
+    *,
+    payload: dict[str, Any],
+    now: float,
+    history_path: Path,
+    status_reason: str | None,
+) -> None:
+    try:
+        append_jsonl_payload(
+            history_path,
+            {
+                "schema_version": "1.0",
+                "logged_at": float(now),
+                "record_type": "tracking_estimate_diagnostics",
+                "available": bool(payload.get("available", True)),
+                "status_reason": status_reason,
+                "provenance": {
+                    "publisher": "tracking_prediction_runtime.publish_tracking_estimate_diagnostics",
+                },
+                "diagnostics": dict(payload),
+            },
+        )
+    except OSError:
+        pass

@@ -326,7 +326,6 @@ class TestDashboardModelDepthAvailabilityPresentation(unittest.TestCase):
 
         self.assertFalse(available)
         self.assertEqual(reason, "model_depth_stale")
-
     def test_invalid_numeric_model_depth_measurement_is_unavailable(self) -> None:
         snapshot = self._snapshot(
             model_depth={
@@ -594,6 +593,86 @@ class TestDashboardModelDepthAvailabilityPresentation(unittest.TestCase):
         lines = rendering._build_experimental_depth_display_lines(snapshot)
         self.assertEqual(lines[0], "model_depth(unvalidated): Unavailable")
         self.assertEqual(lines[3], "model_depth_status: unavailable reason=model_depth_stale")
+
+
+class TestPredictionAvailabilityStatus(unittest.TestCase):
+    def test_prediction_status_runtime_stopped(self) -> None:
+        line, color = rendering._resolve_prediction_overlay_status(
+            running=False,
+            camera_status="stopped",
+            detector_status="stopped",
+            mapping_mode="relative_image_plane",
+            calibration_status="loaded",
+            estimate_diagnostics=None,
+            prediction_evidence_by_identity=None,
+        )
+
+        self.assertIn("runtime stopped", line)
+        self.assertEqual(color, (170, 170, 170))
+
+    def test_prediction_status_unsupported_coordinate_mode(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="relative_image_plane",
+            calibration_status="loaded",
+            estimate_diagnostics=None,
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("unsupported coordinate mode", line)
+
+    def test_prediction_status_no_generated_estimate(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="calibrated_ground_plane",
+            calibration_status="loaded",
+            estimate_diagnostics={
+                "current_valid_count": 0,
+                "expired_count": 0,
+                "rejected_or_invalid_count": 0,
+            },
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("no estimate generated", line)
+
+    def test_prediction_status_rejected_estimate(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="calibrated_ground_plane",
+            calibration_status="loaded",
+            estimate_diagnostics={
+                "current_valid_count": 0,
+                "expired_count": 0,
+                "rejected_or_invalid_count": 2,
+            },
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("estimate rejected", line)
+
+    def test_prediction_status_expired_estimate(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="calibrated_ground_plane",
+            calibration_status="loaded",
+            estimate_diagnostics={
+                "current_valid_count": 0,
+                "expired_count": 1,
+                "rejected_or_invalid_count": 0,
+            },
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("estimate expired", line)
 
 
 if __name__ == "__main__":

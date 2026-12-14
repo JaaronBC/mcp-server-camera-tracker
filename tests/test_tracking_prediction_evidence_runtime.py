@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from camera_tracker.core.contracts import BoundingBox, DetectionCandidate
 from camera_tracker.dashboard.state import SharedDashboardState
 from camera_tracker.dashboard.tracking_prediction_runtime import (
+    publish_prediction_detection_advisory_runtime_stopped_snapshot,
+    publish_prediction_detection_advisory_snapshot,
+    publish_tracking_estimate_diagnostics,
+    publish_tracking_estimate_runtime_stopped_snapshot,
     promote_and_prune_tracking_prediction_evidence,
 )
 from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
@@ -630,6 +637,131 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
         promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
         promoted = state.latest_tracking_prediction_evidence_by_identity.get(app_identity_id)
         self.assertIsInstance(promoted, dict)
+
+
+class TestTrackingPredictionDiagnosticsPersistence(unittest.TestCase):
+    def test_estimate_diagnostics_history_preserves_last_meaningful_snapshot(self) -> None:
+        state = SharedDashboardState()
+        state.latest_tracking_estimate_proposals = {
+            "generated_at": 1000.2,
+            "accepted": [
+                {
+                    "proposal": {
+                        "track_id": "track-1",
+                        "estimate_id": "est-1",
+                        "estimated_pixel_center": {"x": 120.0, "y": 90.0},
+                        "estimated_ground_position": {"x": 1.0, "z": 2.0, "unit": "meters"},
+                        "estimated_at": 1000.2,
+                        "predicted_for_timestamp": 1000.6,
+                        "expires_at": 1001.1,
+                        "coordinate_system": "calibrated_ground_plane",
+                        "source_tracking_message_ids": ["msg-1"],
+                        "source_verification_observation_id": "obs-1",
+                        "source_verification_message_id": "msg-1",
+                        "provenance": {"publisher": "verification_queue"},
+                        "estimation_method": "constant_velocity_extrapolation",
+                    },
+                    "validation": {
+                        "valid": True,
+                        "freshness_status": "fresh",
+                        "plausibility_status": "plausible",
+                        "errors": [],
+                        "warnings": [],
+                    },
+                }
+            ],
+            "rejected": [
+                {
+                    "feedback_id": "fb-2",
+                    "reason": "coordinator_rejected",
+                    "errors": ["verification_stale"],
+                }
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            diagnostics_path = Path(temp_dir) / "latest_tracking_estimate_diagnostics.json"
+            history_path = Path(temp_dir) / "tracking_estimate_diagnostics_history.jsonl"
+
+            publish_tracking_estimate_diagnostics(
+                state=state,
+                now=1000.3,
+                diagnostics_path=diagnostics_path,
+                history_path=history_path,
+            )
+            publish_tracking_estimate_runtime_stopped_snapshot(
+                state=state,
+                now=1000.9,
+                diagnostics_path=diagnostics_path,
+                history_path=history_path,
+            )
+
+            current_payload = json.loads(diagnostics_path.read_text(encoding="utf-8"))
+            self.assertFalse(bool(current_payload.get("available")))
+            summary = current_payload.get("summary")
+            self.assertIsInstance(summary, dict)
+            assert isinstance(summary, dict)
+            self.assertEqual(summary.get("reason"), "tracking_runtime_stopped")
+            self.assertGreaterEqual(int(current_payload.get("current_valid_count", 0)), 1)
+            self.assertIn("coordinator_rejected", current_payload.get("rejected_reason_counts", {}))
+
+            history_rows = [
+                json.loads(line)
+                for line in history_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertGreaterEqual(len(history_rows), 2)
+            self.assertTrue(bool(history_rows[0].get("available")))
+            self.assertEqual(history_rows[-1].get("status_reason"), "tracking_runtime_stopped")
+
+    def test_prediction_advisory_current_state_clears_and_history_persists(self) -> None:
+        state = SharedDashboardState()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            advisory_path = Path(temp_dir) / "latest_tracking_prediction_detection_advisories.json"
+            history_path = Path(temp_dir) / "tracking_prediction_detection_advisories_history.jsonl"
+
+            publish_prediction_detection_advisory_snapshot(
+                state=state,
+                now=1000.4,
+                available=True,
+                summary={
+                    "updated_at": 1000.4,
+                    "available": True,
+                    "matched_count": 1,
+                },
+                advisories=[
+                    {
+                        "decision": "matched",
+                        "estimate_id": "est-1",
+                        "classification": "prediction_detection_advisory",
+                    }
+                ],
+                history_path=history_path,
+            )
+            publish_prediction_detection_advisory_runtime_stopped_snapshot(
+                state=state,
+                now=1001.0,
+                advisory_path=advisory_path,
+                history_path=history_path,
+            )
+
+            current_payload = json.loads(advisory_path.read_text(encoding="utf-8"))
+            self.assertFalse(bool(current_payload.get("available")))
+            self.assertEqual(current_payload.get("advisories"), [])
+            summary = current_payload.get("summary")
+            self.assertIsInstance(summary, dict)
+            assert isinstance(summary, dict)
+            self.assertEqual(summary.get("reason"), "tracking_runtime_stopped")
+
+            history_rows = [
+                json.loads(line)
+                for line in history_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertGreaterEqual(len(history_rows), 2)
+            self.assertEqual(history_rows[0].get("record_type"), "prediction_detection_advisory_snapshot")
+            self.assertEqual(history_rows[-1].get("status_reason"), "tracking_runtime_stopped")
 
 
 if __name__ == "__main__":

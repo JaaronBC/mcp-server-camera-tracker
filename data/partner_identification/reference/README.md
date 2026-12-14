@@ -18,13 +18,13 @@ Use `unknown` for negatives if you train a reject class.
 
 ## manifest.csv columns
 
-| Column | Required | Meaning |
-| --- | --- | --- |
-| `image_path` | yes | Path relative to `data/partner_identification/reference/images/` |
-| `model_id` | yes | Must match the folder name |
-| `view` | yes | `front`, `side`, `top`, `below`, `three_quarter` |
-| `background` | yes | `sky`, `ground`, `studio`, `indoor` |
-| `in_flight` | yes | `true` if photographed flying / unfolded |
-| `source` | yes | `own_footage`, `wikimedia`, `roboflow`, `zenodo`, `manufacturer` |
-| `source_url` | yes | Where it came from (blank for own footage) |
-| `license` | yes | e.g. `CC-BY-SA-4.0`, `CC-BY-4.0`, `own` |
+| Column       | Required | Meaning                                                          |
+| ------------ | -------- | ---------------------------------------------------------------- |
+| `image_path` | yes      | Path relative to `data/partner_identification/reference/images/` |
+| `model_id`   | yes      | Must match the folder name                                       |
+| `view`       | yes      | `front`, `side`, `top`, `below`, `three_quarter`                 |
+| `background` | yes      | `sky`, `ground`, `studio`, `indoor`                              |
+| `in_flight`  | yes      | `true` if photographed flying / unfolded                         |
+| `source`     | yes      | `own_footage`, `wikimedia`, `roboflow`, `zenodo`, `manufacturer` |
+| `source_url` | yes      | Where it came from (blank for own footage)                       |
+| `license`    | yes      | e.g. `CC-BY-SA-4.0`, `CC-BY-4.0`, `own`                          |

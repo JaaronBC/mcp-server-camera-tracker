@@ -5,6 +5,7 @@ import math
 import time
 from collections import deque
 from pathlib import Path
+from typing import Any
 
 import cv2
 
@@ -33,6 +34,7 @@ from .config import (
 )
 from .state import SharedDashboardState
 from .timing_trace import timing_trace
+from .tracking_prediction_runtime import build_tracking_estimate_diagnostic_payload
 
 AGENT_EVENTS_PATH = CAPTURES_DIR / "agent_events.jsonl"
 AGENT_EVENT_FRESHNESS_SECONDS = 30.0
@@ -330,6 +332,8 @@ def draw_radar_panel(
     synthetic_projection_fixtures: list[dict] | None = None,
     mapping_mode: str = "relative_image_plane",
     calibration_status: str = "unknown",
+    prediction_status_line: str | None = None,
+    prediction_status_color: tuple[int, int, int] = (180, 180, 180),
 ):
     panel = cv2.UMat(height, width, cv2.CV_8UC3).get()
     panel[:] = (15, 18, 22)
@@ -499,7 +503,11 @@ def draw_radar_panel(
                 cv2.LINE_AA,
             )
 
-    _draw_prediction_legend(panel)
+    _draw_prediction_legend(
+        panel,
+        prediction_status_line=prediction_status_line,
+        prediction_status_color=prediction_status_color,
+    )
 
     synthetic_entries, _ = build_synthetic_horizontal_projection_entries(
         fixtures=synthetic_projection_fixtures,
@@ -574,9 +582,14 @@ def _draw_estimated_diamond(
     cv2.line(image, points[3], points[0], color, 1)
 
 
-def _draw_prediction_legend(panel) -> None:
+def _draw_prediction_legend(
+    panel,
+    *,
+    prediction_status_line: str | None = None,
+    prediction_status_color: tuple[int, int, int] = (180, 180, 180),
+) -> None:
     x0, y0 = 14, 42
-    legend_w, legend_h = 280, 88
+    legend_w, legend_h = 430, 108
     cv2.rectangle(panel, (x0, y0), (x0 + legend_w, y0 + legend_h), (38, 42, 52), -1)
     cv2.rectangle(panel, (x0, y0), (x0 + legend_w, y0 + legend_h), (90, 90, 90), 1)
 
@@ -595,6 +608,50 @@ def _draw_prediction_legend(panel) -> None:
     cv2.circle(panel, (x0 + 16, y), 4, (70, 230, 70), -1)
     cv2.circle(panel, (x0 + 16, y), 8, (255, 0, 255), 1)
     cv2.putText(panel, "Independent detection", (x0 + 28, y + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (225, 225, 225), 1, cv2.LINE_AA)
+
+    if isinstance(prediction_status_line, str) and prediction_status_line.strip():
+        cv2.putText(
+            panel,
+            prediction_status_line.strip()[:58],
+            (x0 + 8, y0 + legend_h - 8),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.37,
+            prediction_status_color,
+            1,
+            cv2.LINE_AA,
+        )
+
+
+def _resolve_prediction_overlay_status(
+    *,
+    running: bool,
+    camera_status: str,
+    detector_status: str,
+    mapping_mode: str,
+    calibration_status: str,
+    estimate_diagnostics: dict[str, Any] | None,
+    prediction_evidence_by_identity: dict[str, dict] | None,
+) -> tuple[str, tuple[int, int, int]]:
+    if not running or camera_status == "stopped" or detector_status == "stopped":
+        return "prediction unavailable: runtime stopped", (170, 170, 170)
+
+    if mapping_mode != "calibrated_ground_plane" or calibration_status != "loaded":
+        return "prediction unavailable: unsupported coordinate mode", (0, 180, 255)
+
+    diagnostics = estimate_diagnostics if isinstance(estimate_diagnostics, dict) else {}
+    current_valid_count = int(diagnostics.get("current_valid_count", 0) or 0)
+    expired_count = int(diagnostics.get("expired_count", 0) or 0)
+    rejected_or_invalid_count = int(diagnostics.get("rejected_or_invalid_count", 0) or 0)
+
+    if current_valid_count <= 0:
+        if rejected_or_invalid_count > 0:
+            return "prediction unavailable: estimate rejected", (0, 140, 255)
+        if expired_count > 0:
+            return "prediction unavailable: estimate expired", (0, 180, 255)
+        return "prediction unavailable: no estimate generated", (170, 170, 170)
+
+    promoted_count = len(prediction_evidence_by_identity) if isinstance(prediction_evidence_by_identity, dict) else 0
+    return f"prediction available: {promoted_count} overlay candidate(s)", (180, 220, 180)
 
 
 def _draw_synthetic_projection_legend(panel) -> None:
@@ -961,6 +1018,11 @@ def _read_dashboard_state_snapshot(state: SharedDashboardState) -> dict:
             ),
             "prediction_detection_advisories": list(
                 state.latest_tracking_prediction_detection_advisories
+            ),
+            "estimate_proposal_summary": (
+                dict(state.latest_tracking_estimate_proposals)
+                if isinstance(state.latest_tracking_estimate_proposals, dict)
+                else None
             ),
         }
 
@@ -1374,8 +1436,22 @@ def render_dashboard(state: SharedDashboardState) -> None:
         display_identity_by_track = snapshot["display_identity_by_track"]
         prediction_evidence_by_identity = snapshot["prediction_evidence_by_identity"]
         prediction_detection_advisories = snapshot["prediction_detection_advisories"]
+        estimate_proposal_summary = snapshot["estimate_proposal_summary"]
 
         now = time.time()
+        estimate_diagnostics = build_tracking_estimate_diagnostic_payload(
+            proposal_summary=estimate_proposal_summary,
+            now=now,
+        )
+        prediction_status_line, prediction_status_color = _resolve_prediction_overlay_status(
+            running=snapshot["running"],
+            camera_status=camera_status,
+            detector_status=detector_status,
+            mapping_mode=mapping_mode,
+            calibration_status=calibration_status,
+            estimate_diagnostics=estimate_diagnostics,
+            prediction_evidence_by_identity=prediction_evidence_by_identity,
+        )
         (
             latest_event_mtime,
             latest_agent_event_snapshot,
@@ -1420,6 +1496,8 @@ def render_dashboard(state: SharedDashboardState) -> None:
             prediction_detection_advisories=prediction_detection_advisories,
             mapping_mode=mapping_mode,
             calibration_status=calibration_status,
+            prediction_status_line=prediction_status_line,
+            prediction_status_color=prediction_status_color,
         )
         cv2.putText(
             radar_panel,

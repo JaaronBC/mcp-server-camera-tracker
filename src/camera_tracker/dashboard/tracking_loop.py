@@ -53,6 +53,8 @@ from .config import (
     LATEST_TRACKING_ESTIMATE_DIAGNOSTICS_PATH,
     LATEST_TRACKING_FRAME_PATH,
     LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
+    TRACKING_ESTIMATE_DIAGNOSTICS_HISTORY_PATH,
+    TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
     LATEST_OPERATOR_TRACKING_FEEDBACK_PATH,
     TRACKING_FEEDBACK_CONSUMER_DECISIONS_PATH,
     TRACKING_DECISION_IPC_ENABLED,
@@ -923,11 +925,25 @@ def _scheduler_mark_observation_completed_locked(
 
     expected_snapshot_version = _nonempty_str(matched_entry.get("evidence_snapshot_version"))
     observed_snapshot_version = _nonempty_str(metadata.get("evidence_snapshot_version"))
-    if (
+    expected_group_key = _nonempty_str(matched_entry.get("investigation_group_key"))
+    observed_group_key = _nonempty_str(metadata.get("investigation_group_key"))
+
+    snapshot_metadata_invalid = (
         expected_snapshot_version is not None
-        and observed_snapshot_version is not None
-        and expected_snapshot_version != observed_snapshot_version
-    ):
+        and (
+            observed_snapshot_version is None
+            or expected_snapshot_version != observed_snapshot_version
+        )
+    )
+    group_metadata_invalid = (
+        expected_group_key is not None
+        and (
+            observed_group_key is None
+            or expected_group_key != observed_group_key
+        )
+    )
+
+    if snapshot_metadata_invalid or group_metadata_invalid:
         state.tracking_scheduler_active.pop(runtime_investigation_id, None)
         state.tracking_scheduler_accounting["rejected_snapshot_mismatch"] += 1
         state.tracking_scheduler_last_summary = {
@@ -935,6 +951,13 @@ def _scheduler_mark_observation_completed_locked(
             "runtime_investigation_id": runtime_investigation_id,
             "expected_snapshot_version": expected_snapshot_version,
             "observed_snapshot_version": observed_snapshot_version,
+            "expected_investigation_group_key": expected_group_key,
+            "observed_investigation_group_key": observed_group_key,
+            "reason": (
+                "missing_or_mismatched_metadata"
+                if observed_snapshot_version is None or observed_group_key is None
+                else "metadata_mismatch"
+            ),
             "completed_at": now,
         }
         return
@@ -2266,22 +2289,14 @@ def _publish_prediction_detection_advisory_snapshot(
     summary: dict[str, Any],
     advisories: list[dict[str, Any]],
 ) -> None:
-    with state.lock:
-        state.latest_tracking_prediction_detection_advisories = list(advisories)
-        state.latest_tracking_prediction_detection_advisory_summary = dict(summary)
-    try:
-        write_json_payload(
-            LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
-            {
-                "schema_version": "1.0",
-                "updated_at": float(now),
-                "available": bool(available),
-                "summary": dict(summary),
-                "advisories": list(advisories),
-            },
-        )
-    except OSError:
-        pass
+    tracking_prediction_runtime.publish_prediction_detection_advisory_snapshot(
+        state=state,
+        now=now,
+        available=available,
+        summary=summary,
+        advisories=advisories,
+        history_path=TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
+    )
 
 
 def _package_tracking_evidence_if_enabled(
@@ -3971,35 +3986,26 @@ def run_live_tracking_loop(
             state.detector_status = "error"
             state.input_error = f"{type(error).__name__}: {error}"
     finally:
+        shutdown_timestamp = float(time.time())
+        try:
+            tracking_prediction_runtime.publish_tracking_estimate_runtime_stopped_snapshot(
+                state=state,
+                now=shutdown_timestamp,
+                diagnostics_path=LATEST_TRACKING_ESTIMATE_DIAGNOSTICS_PATH,
+                history_path=TRACKING_ESTIMATE_DIAGNOSTICS_HISTORY_PATH,
+            )
+            tracking_prediction_runtime.publish_prediction_detection_advisory_runtime_stopped_snapshot(
+                state=state,
+                now=shutdown_timestamp,
+                advisory_path=LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
+                history_path=TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
+            )
+        except OSError:
+            pass
         with state.lock:
             evidence_store = _reset_tracking_runtime_state_locked(state)
         if evidence_store is not None:
             evidence_store.shutdown()
-        try:
-            write_json_payload(
-                LATEST_TRACKING_ESTIMATE_DIAGNOSTICS_PATH,
-                tracking_prediction_runtime.build_tracking_estimate_diagnostic_payload(
-                    proposal_summary=None,
-                    now=time.time(),
-                ),
-            )
-            write_json_payload(
-                LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
-                {
-                    "schema_version": "1.0",
-                    "updated_at": float(time.time()),
-                    "available": False,
-                    "summary": {
-                        "updated_at": float(time.time()),
-                        "available": False,
-                        "reason": "tracking_runtime_stopped",
-                        "advisory_count": 0,
-                    },
-                    "advisories": [],
-                },
-            )
-        except OSError:
-            pass
         _safe_shutdown_tracking_runtime_resources(
             model_depth_runtime=model_depth_runtime,
             tracking_runtime=tracking_runtime,

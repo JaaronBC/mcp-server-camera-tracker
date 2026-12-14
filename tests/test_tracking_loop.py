@@ -293,10 +293,15 @@ class TestTrackingSchedulerHelpers(unittest.TestCase):
                 "track_ids": ["t8"],
                 "association_candidate_ids": ["t8"],
                 "evidence_snapshot_version": "12",
+                "investigation_group_key": "t8",
             }
         }
         observation = SimpleNamespace(
-            uncertainties=["runtime_investigation_id:runtime_sched_6", "evidence_snapshot_version:11"]
+            uncertainties=[
+                "runtime_investigation_id:runtime_sched_6",
+                "evidence_snapshot_version:11",
+                "investigation_group_key:t8",
+            ]
         )
 
         with state.lock:
@@ -308,6 +313,67 @@ class TestTrackingSchedulerHelpers(unittest.TestCase):
 
         self.assertNotIn("runtime_sched_6", state.tracking_scheduler_active)
         self.assertEqual(state.tracking_scheduler_accounting["rejected_snapshot_mismatch"], 1)
+
+    def test_scheduler_completion_rejects_missing_snapshot_metadata_when_expected(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_active = {
+            "runtime_sched_6b": {
+                "runtime_investigation_id": "runtime_sched_6b",
+                "track_ids": ["t8"],
+                "association_candidate_ids": ["t8"],
+                "evidence_snapshot_version": "12",
+                "investigation_group_key": "t8",
+            }
+        }
+        observation = SimpleNamespace(
+            uncertainties=[
+                "runtime_investigation_id:runtime_sched_6b",
+                "investigation_group_key:t8",
+            ]
+        )
+
+        with state.lock:
+            _scheduler_mark_observation_completed_locked(
+                state,
+                observation=observation,
+                now=43.5,
+            )
+
+        self.assertNotIn("runtime_sched_6b", state.tracking_scheduler_active)
+        self.assertEqual(state.tracking_scheduler_accounting["rejected_snapshot_mismatch"], 1)
+        self.assertEqual(state.tracking_scheduler_accounting["completed"], 0)
+
+    def test_scheduler_completion_rejects_investigation_group_key_mismatch(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_active = {
+            "runtime_sched_6c": {
+                "runtime_investigation_id": "runtime_sched_6c",
+                "track_ids": ["t8"],
+                "association_candidate_ids": ["t8"],
+                "evidence_snapshot_version": "12",
+                "investigation_group_key": "t8",
+            }
+        }
+        observation = SimpleNamespace(
+            uncertainties=[
+                "runtime_investigation_id:runtime_sched_6c",
+                "evidence_snapshot_version:12",
+                "investigation_group_key:t9",
+            ]
+        )
+
+        with state.lock:
+            _scheduler_mark_observation_completed_locked(
+                state,
+                observation=observation,
+                now=43.8,
+            )
+
+        self.assertNotIn("runtime_sched_6c", state.tracking_scheduler_active)
+        self.assertEqual(state.tracking_scheduler_accounting["rejected_snapshot_mismatch"], 1)
+        self.assertEqual(state.tracking_scheduler_accounting["completed"], 0)
 
     def test_scheduler_dispatch_prioritizes_normal_after_follow_up_streak_limit(self) -> None:
         state = SharedDashboardState()
