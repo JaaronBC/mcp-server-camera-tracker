@@ -424,6 +424,45 @@ def build_feedback_index_by_observation_id(feedback_summary: dict[str, Any] | No
     return index
 
 
+def _feedback_record_supports_prediction_candidate(feedback_record: dict[str, Any]) -> bool:
+    if not bool(feedback_record.get("coordinator_valid", True)):
+        return False
+
+    validation_outcome = _nonempty_str(feedback_record.get("validation_outcome"))
+    if validation_outcome is not None and validation_outcome != "accepted":
+        return False
+
+    current_applicability = _nonempty_str(feedback_record.get("current_applicability"))
+    if current_applicability is not None and current_applicability != "current":
+        return False
+
+    if bool(feedback_record.get("historical_observation", False)):
+        return False
+    if bool(feedback_record.get("stale_for_current_decisions", False)):
+        return False
+
+    details = feedback_record.get("details")
+    if not isinstance(details, dict):
+        return True
+
+    identity_consistency = _nonempty_str(details.get("identity_consistency"))
+    if identity_consistency == "inconsistent":
+        return False
+
+    if bool(details.get("possible_id_switch", False)):
+        return False
+
+    verification_status = _nonempty_str(details.get("verification_status"))
+    if verification_status in {"contradicted", "unsupported", "not_supported"}:
+        return False
+
+    contradicting_refs = details.get("contradicting_evidence_refs")
+    if isinstance(contradicting_refs, list) and len(contradicting_refs) > 0:
+        return False
+
+    return True
+
+
 def resolve_active_identity_for_track(
     *,
     registry: PersistentIdentityRegistry | None,
@@ -622,6 +661,10 @@ def promote_and_prune_tracking_prediction_evidence(
                 if isinstance(feedback_observation_id, str)
                 else None
             )
+
+            if isinstance(feedback_record, dict) and not _feedback_record_supports_prediction_candidate(feedback_record):
+                rejected_stale_or_invalid += 1
+                continue
 
             evidence_expires_at = None
             verification_timestamp = None

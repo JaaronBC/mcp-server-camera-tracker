@@ -498,6 +498,54 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
         promote_and_prune_tracking_prediction_evidence(state=state, now=1000.8, tracks={})
         self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
 
+    def test_contradictory_feedback_is_rejected_for_prediction_promotion(self) -> None:
+        state = SharedDashboardState()
+        registry = PersistentIdentityRegistry()
+        registry.process_detections(
+            now=1000.0,
+            detections=[self._candidate(detection_id="d1", yolo_track_id="1", timestamp=1000.0)],
+        )
+        registry.process_detections(now=1000.2, detections=[])
+
+        state.tracking_identity_registry_enabled = True
+        state.tracking_identity_registry = registry
+
+        contradictory_feedback = self._feedback(
+            track_id="1",
+            observation_id="obs-1",
+            message_id="msg-1",
+            expires_at=1004.0,
+        )
+        details = contradictory_feedback.get("details")
+        assert isinstance(details, dict)
+        details["identity_consistency"] = "inconsistent"
+        details["contradicting_evidence_refs"] = ["evidence://frame/frame-contradiction"]
+
+        state.latest_tracking_observation_feedback = {
+            "accepted": [contradictory_feedback]
+        }
+        state.latest_tracking_estimate_proposals = {
+            "generated_at": 1000.3,
+            "accepted": [
+                self._proposal_item(
+                    track_id="1",
+                    estimate_id="est-1",
+                    predicted_for=1000.8,
+                    expires_at=1001.2,
+                    estimated_at=1000.3,
+                    observation_id="obs-1",
+                    message_id="msg-1",
+                )
+            ],
+        }
+
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
+        self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
+
+        summary = state.latest_tracking_prediction_evidence_summary
+        assert isinstance(summary, dict)
+        self.assertGreaterEqual(int(summary.get("rejected_stale_or_invalid_count", 0)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

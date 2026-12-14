@@ -3449,6 +3449,26 @@ def _reset_tracking_runtime_state_locked(state: SharedDashboardState) -> Trackin
     state.tracking_decision_investigations = {}
     state.tracking_decision_consumed_result_keys = set()
     state.tracking_decision_followup_result_keys = set()
+    state.tracking_scheduler_queue = []
+    state.tracking_scheduler_active = {}
+    state.tracking_scheduler_last_seq = 0
+    state.tracking_scheduler_follow_up_streak = 0
+    state.tracking_scheduler_accounting = {
+        "queued": 0,
+        "dispatched": 0,
+        "completed": 0,
+        "inconclusive": 0,
+        "rejected": 0,
+        "coalesced": 0,
+        "expired": 0,
+        "dropped_overflow": 0,
+        "superseded": 0,
+        "rejected_conflict": 0,
+        "rejected_late": 0,
+        "rejected_snapshot_mismatch": 0,
+        "cancelled": 0,
+    }
+    state.tracking_scheduler_last_summary = None
     state.active_tracks = {}
     state.track_trails = {}
     state.tracking_model_depth_cache_by_track = {}
