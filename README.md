@@ -300,6 +300,15 @@ Everything is optional except the LLM credentials.
 number of LLM calls. This is useful for long unattended runs. The `PROVIDER_CALL_BUDGET_*_PATH`
 variables move the budget's state, log and lock files.
 
+### User experience improvements
+The following drive contains several drone videos to test the program:
+Videos: https://drive.google.com/drive/folders/1GYsM96Twc2AP8u6inUcszxpK3l-PkEsZ?usp=sharing 
+Download the videos and input path when prompted by the console
+The sample video provides a consistent input source for demonstrating and evaluating the application without requiring access to a physical webcam.
+
+The following yolo11x model improves the performance of the program through a more trained setup. Switch from the default yolo model (YoloModels/droneModel.pt) and change line 491 in agents/tracking_loop.py to use the better model.
+Accessible here: https://drive.google.com/file/d/1OnoUD0Ut2KmPbc9ZkeFtK0BUABd2RySn/view?usp=sharing 
+
 ### Dashboard
 
 | Variable | Default | Purpose |
