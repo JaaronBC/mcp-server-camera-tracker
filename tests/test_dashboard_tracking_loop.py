@@ -823,58 +823,6 @@ class TestTrackingFeedbackPathResolution(unittest.TestCase):
             self._reload_dashboard_modules()
 
 
-    class TestDashboardRuntimeVisualStateReset(unittest.TestCase):
-        def test_reset_runtime_state_clears_active_tracks_and_trails(self) -> None:
-            state = SharedDashboardState(video_path="data/samples/OcclusionTest.mp4")
-            state.selected_track_id = "track-1"
-            state.active_tracks = {
-                "track-1": RadarTrackSnapshot(
-                    track_id="track-1",
-                    timestamp=1000.0,
-                    pixel_position=None,
-                    ground_position=GroundPosition(x=1.0, z=2.0),
-                    ground_coordinate_unit="relative_units",
-                    position_kind="relative_ground_estimate",
-                    quality_flags=[],
-                    confidence=0.9,
-                )
-            }
-            state.track_trails = {
-                "track-1": deque([(1.0, 2.0), (1.2, 2.2)], maxlen=20),
-                "stale-track": deque([(0.1, 0.3)], maxlen=20),
-            }
-            state.tracking_scheduler_queue = [
-                {
-                    "runtime_investigation_id": "runtime_sched_1",
-                    "created_at": 1000.0,
-                }
-            ]
-            state.tracking_scheduler_active = {
-                "runtime_sched_1": {
-                    "runtime_investigation_id": "runtime_sched_1",
-                    "created_at": 1000.0,
-                }
-            }
-            state.tracking_scheduler_last_seq = 7
-            state.tracking_scheduler_follow_up_streak = 2
-            state.tracking_scheduler_accounting["queued"] = 3
-            state.tracking_scheduler_accounting["cancelled"] = 1
-            state.tracking_scheduler_last_summary = {"event": "queued"}
-
-            with state.lock:
-                tracking_loop._reset_tracking_runtime_state_locked(state)
-
-            self.assertEqual(state.active_tracks, {})
-            self.assertEqual(state.track_trails, {})
-            self.assertIsNone(state.selected_track_id)
-            self.assertEqual(state.tracking_scheduler_queue, [])
-            self.assertEqual(state.tracking_scheduler_active, {})
-            self.assertEqual(state.tracking_scheduler_last_seq, 0)
-            self.assertEqual(state.tracking_scheduler_follow_up_streak, 0)
-            self.assertEqual(state.tracking_scheduler_last_summary, None)
-            self.assertEqual(state.tracking_scheduler_accounting["queued"], 0)
-            self.assertEqual(state.tracking_scheduler_accounting["cancelled"], 0)
-
     def test_env_feedback_path_used_when_set_before_import(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             run_local_path = Path(temp_dir) / "operator_tracking_feedback.json"
@@ -890,6 +838,59 @@ class TestTrackingFeedbackPathResolution(unittest.TestCase):
                 else:
                     os.environ["PHASE16E_OPERATOR_FEEDBACK_PATH"] = original_env
                 self._reload_dashboard_modules()
+
+
+class TestDashboardRuntimeVisualStateReset(unittest.TestCase):
+    def test_reset_runtime_state_clears_active_tracks_and_trails(self) -> None:
+        state = SharedDashboardState(video_path="data/samples/OcclusionTest.mp4")
+        state.selected_track_id = "track-1"
+        state.active_tracks = {
+            "track-1": RadarTrackSnapshot(
+                track_id="track-1",
+                timestamp=1000.0,
+                pixel_position=None,
+                ground_position=GroundPosition(x=1.0, z=2.0),
+                ground_coordinate_unit="relative_units",
+                position_kind="relative_ground_estimate",
+                quality_flags=[],
+                confidence=0.9,
+            )
+        }
+        state.track_trails = {
+            "track-1": deque([(1.0, 2.0), (1.2, 2.2)], maxlen=20),
+            "stale-track": deque([(0.1, 0.3)], maxlen=20),
+        }
+        state.tracking_scheduler_queue = [
+            {
+                "runtime_investigation_id": "runtime_sched_1",
+                "created_at": 1000.0,
+            }
+        ]
+        state.tracking_scheduler_active = {
+            "runtime_sched_1": {
+                "runtime_investigation_id": "runtime_sched_1",
+                "created_at": 1000.0,
+            }
+        }
+        state.tracking_scheduler_last_seq = 7
+        state.tracking_scheduler_follow_up_streak = 2
+        state.tracking_scheduler_accounting["queued"] = 3
+        state.tracking_scheduler_accounting["cancelled"] = 1
+        state.tracking_scheduler_last_summary = {"event": "queued"}
+
+        with state.lock:
+            tracking_loop._reset_tracking_runtime_state_locked(state)
+
+        self.assertEqual(state.active_tracks, {})
+        self.assertEqual(state.track_trails, {})
+        self.assertIsNone(state.selected_track_id)
+        self.assertEqual(state.tracking_scheduler_queue, [])
+        self.assertEqual(state.tracking_scheduler_active, {})
+        self.assertEqual(state.tracking_scheduler_last_seq, 0)
+        self.assertEqual(state.tracking_scheduler_follow_up_streak, 0)
+        self.assertEqual(state.tracking_scheduler_last_summary, None)
+        self.assertEqual(state.tracking_scheduler_accounting["queued"], 0)
+        self.assertEqual(state.tracking_scheduler_accounting["cancelled"], 0)
 
 
 class TestDepthSampleAndHoldCache(unittest.TestCase):

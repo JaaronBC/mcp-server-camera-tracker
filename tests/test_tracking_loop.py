@@ -8,6 +8,7 @@ import numpy as np
 
 from camera_tracker.dashboard.state import SharedDashboardState
 from camera_tracker.dashboard.tracking_loop import (
+    _reset_tracking_runtime_state_locked,
     _scheduler_dispatch_locked,
     _scheduler_enqueue_or_coalesce_locked,
     _scheduler_mark_observation_completed_locked,
@@ -170,6 +171,14 @@ class _FakeSchedulerRuntime:
 
     def active_request_count(self) -> int:
         return int(self.active)
+
+
+class _DummyEvidenceStore:
+    def __init__(self) -> None:
+        self.shutdown_calls = 0
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
 
 
 class TestTrackingSchedulerHelpers(unittest.TestCase):
@@ -380,6 +389,61 @@ class TestTrackingSchedulerHelpers(unittest.TestCase):
         self.assertEqual(queued.get("decision_investigation_id"), "inv_1")
         self.assertEqual(set(queued.get("event_reasons", [])), {"tracking_decision_follow_up", "tracking_decision_follow_up_retry"})
         self.assertEqual(set(queued.get("track_ids", [])), {"t4"})
+
+
+class TestTrackingRuntimeResetSafety(unittest.TestCase):
+    def test_reset_runtime_state_is_idempotent_and_returns_evidence_store_once(self) -> None:
+        state = SharedDashboardState()
+        store = _DummyEvidenceStore()
+        state.tracking_evidence_store = store
+        state.tracking_scheduler_queue = [{"runtime_investigation_id": "runtime_sched_1", "created_at": 10.0}]
+        state.tracking_scheduler_active = {
+            "runtime_sched_1": {"runtime_investigation_id": "runtime_sched_1", "created_at": 10.0}
+        }
+        state.tracking_scheduler_last_seq = 5
+        state.tracking_scheduler_follow_up_streak = 2
+        state.tracking_scheduler_accounting["queued"] = 1
+
+        with state.lock:
+            first = _reset_tracking_runtime_state_locked(state)
+            second = _reset_tracking_runtime_state_locked(state)
+
+        self.assertIs(first, store)
+        self.assertIsNone(second)
+        self.assertEqual(state.tracking_scheduler_queue, [])
+        self.assertEqual(state.tracking_scheduler_active, {})
+        self.assertEqual(state.tracking_scheduler_last_seq, 0)
+        self.assertEqual(state.tracking_scheduler_follow_up_streak, 0)
+        self.assertEqual(state.tracking_scheduler_accounting["queued"], 0)
+
+    def test_late_scheduler_result_after_reset_cannot_mutate_state(self) -> None:
+        state = SharedDashboardState()
+        state.tracking_scheduler_enabled = True
+        state.tracking_scheduler_active = {
+            "runtime_sched_9": {
+                "runtime_investigation_id": "runtime_sched_9",
+                "track_ids": ["t9"],
+                "association_candidate_ids": ["t9"],
+            }
+        }
+
+        with state.lock:
+            _reset_tracking_runtime_state_locked(state)
+
+        late_observation = SimpleNamespace(
+            uncertainties=["runtime_investigation_id:runtime_sched_9", "evidence_snapshot_version:11"],
+            decision={"action": "propose_identity_association"},
+        )
+        with state.lock:
+            _scheduler_mark_observation_completed_locked(
+                state,
+                observation=late_observation,
+                now=101.0,
+            )
+
+        self.assertEqual(state.tracking_scheduler_active, {})
+        self.assertEqual(state.tracking_scheduler_queue, [])
+        self.assertEqual(state.tracking_scheduler_accounting["rejected_late"], 1)
 
 
 if __name__ == "__main__":

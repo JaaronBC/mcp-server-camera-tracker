@@ -546,6 +546,91 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
         assert isinstance(summary, dict)
         self.assertGreaterEqual(int(summary.get("rejected_stale_or_invalid_count", 0)), 1)
 
+    def test_explicit_invalid_verification_outcome_is_rejected(self) -> None:
+        state = SharedDashboardState()
+        registry = PersistentIdentityRegistry()
+        registry.process_detections(
+            now=1000.0,
+            detections=[self._candidate(detection_id="d1", yolo_track_id="1", timestamp=1000.0)],
+        )
+        registry.process_detections(now=1000.2, detections=[])
+
+        state.tracking_identity_registry_enabled = True
+        state.tracking_identity_registry = registry
+
+        feedback = self._feedback(
+            track_id="1",
+            observation_id="obs-1",
+            message_id="msg-1",
+            expires_at=1004.0,
+        )
+        feedback["validation_outcome"] = "rejected"
+
+        state.latest_tracking_observation_feedback = {"accepted": [feedback]}
+        state.latest_tracking_estimate_proposals = {
+            "generated_at": 1000.3,
+            "accepted": [
+                self._proposal_item(
+                    track_id="1",
+                    estimate_id="est-invalid-outcome",
+                    predicted_for=1000.8,
+                    expires_at=1001.2,
+                    estimated_at=1000.3,
+                    observation_id="obs-1",
+                    message_id="msg-1",
+                )
+            ],
+        }
+
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
+        self.assertEqual(state.latest_tracking_prediction_evidence_by_identity, {})
+
+    def test_missing_optional_feedback_fields_remains_compatible_for_valid_feedback(self) -> None:
+        state = SharedDashboardState()
+        registry = PersistentIdentityRegistry()
+        registry.process_detections(
+            now=1000.0,
+            detections=[self._candidate(detection_id="d1", yolo_track_id="1", timestamp=1000.0)],
+        )
+        registry.process_detections(now=1000.2, detections=[])
+        app_identity_id = registry.get_identity_for_yolo_track("1")
+        assert isinstance(app_identity_id, str)
+
+        state.tracking_identity_registry_enabled = True
+        state.tracking_identity_registry = registry
+
+        feedback = self._feedback(
+            track_id="1",
+            observation_id="obs-1",
+            message_id="msg-1",
+            expires_at=1004.0,
+        )
+        feedback.pop("validation_outcome", None)
+        feedback.pop("current_applicability", None)
+        details = feedback.get("details")
+        if isinstance(details, dict):
+            details.pop("verification_status", None)
+
+        state.latest_tracking_observation_feedback = {"accepted": [feedback]}
+        state.latest_tracking_estimate_proposals = {
+            "generated_at": 1000.3,
+            "accepted": [
+                self._proposal_item(
+                    track_id="1",
+                    estimate_id="est-compatible",
+                    predicted_for=1000.8,
+                    expires_at=1001.2,
+                    estimated_at=1000.3,
+                    observation_id="obs-1",
+                    message_id="msg-1",
+                )
+            ],
+        }
+
+        promote_and_prune_tracking_prediction_evidence(state=state, now=1000.4, tracks={})
+        promoted = state.latest_tracking_prediction_evidence_by_identity.get(app_identity_id)
+        self.assertIsInstance(promoted, dict)
+
 
 if __name__ == "__main__":
     unittest.main()
