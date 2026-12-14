@@ -959,6 +959,55 @@ def cli_main(args: list[str] | None = None) -> None:
         )
         raise SystemExit(1) from error
 
+def _select_video_source() -> tuple[bool, str | None]:
+    """Show a popup for choosing the webcam or a video file."""
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+
+    root = tk.Tk()
+    root.title("Choose Video Source")
+    root.resizable(False, False)
+    root.protocol("WM_DELETE_WINDOW", root.destroy)
+
+    selected_video: str | None = None
+    selection_made = False
+
+    def choose_webcam() -> None:
+        nonlocal selection_made
+        selection_made = True
+        root.destroy()
+
+    def choose_video() -> None:
+        nonlocal selected_video, selection_made
+        video_path = filedialog.askopenfilename(
+            parent=root,
+            title="Select a video",
+            filetypes=[
+                ("Video files", "*.mp4 *.avi *.mov *.mkv *.wmv *.m4v"),
+                ("All files", "*.*"),
+            ],
+        )
+        if video_path:
+            selected_video = video_path
+            selection_made = True
+            root.destroy()
+
+    frame = ttk.Frame(root, padding=20)
+    frame.grid()
+    ttk.Label(frame, text="Choose an input source").grid(
+        row=0, column=0, columnspan=2, pady=(0, 14)
+    )
+    ttk.Button(frame, text="Webcam", command=choose_webcam).grid(
+        row=1, column=0, padx=(0, 6), sticky="ew"
+    )
+    ttk.Button(frame, text="Video", command=choose_video).grid(
+        row=1, column=1, padx=(6, 0), sticky="ew"
+    )
+
+    root.mainloop()
+    return selection_made, selected_video
+
+
 def user_main() -> None:
     """Choose webcam or video-file input before starting the runtime."""
     args = sys.argv[1:]
@@ -966,34 +1015,17 @@ def user_main() -> None:
         cli_main(args)
         return
 
-    print("Type 0 for webcam, 1 for video:")
-    try:
-        choice = input().strip()
-    except EOFError:
-        print(
-            "Error: No input available. Use --video-path <path> or run "
-            "interactively to choose webcam or video."
-        )
-        sys.exit(2)
-
-    if choice == "1":
-        print("Enter the path to the video file:")
-        try:
-            video_path = input().strip()
-        except EOFError:
-            print("Error: No video path was provided.")
-            sys.exit(2)
-
-        video_file = Path(video_path).expanduser()
-        if not video_file.is_file():
-            print(f"Error: File '{video_path}' does not exist.")
-            sys.exit(1)
-        cli_main(["--video-path", str(video_file), *args])
-    elif choice == "0":
+    selection_made, video_path = _select_video_source()
+    if not selection_made:
+        return
+    if video_path is None:
         cli_main(args)
-    else:
-        print(f"Error: Invalid input choice '{choice}'. Enter 0 or 1.")
-        sys.exit(2)
+        return
+
+    video_file = Path(video_path).expanduser()
+    if not video_file.is_file():
+        raise FileNotFoundError(f"Selected video file does not exist: {video_file}")
+    cli_main(["--video-path", str(video_file), *args])
 
 
 if __name__ == "__main__":

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 import unittest
-from types import SimpleNamespace
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import main
@@ -35,32 +37,74 @@ class TestMainCliArgs(unittest.TestCase):
         config = main.load_config(["--video-path", "sample.mp4"])
         self.assertEqual(config.video_path, "sample.mp4")
 
-    def test_user_main_reports_eof_when_input_is_non_interactive(self) -> None:
+    def test_user_main_starts_webcam_after_popup_selection(self) -> None:
         with (
             patch("main.sys.argv", ["main.py"]),
-            patch("builtins.input", side_effect=EOFError),
-            patch("builtins.print") as print_mock,
-            self.assertRaises(SystemExit) as exit_context,
+            patch("main._select_video_source", return_value=(True, None)),
+            patch("main.cli_main") as cli_main,
         ):
             main.user_main()
 
-        self.assertEqual(exit_context.exception.code, 2)
-        self.assertIn("--video-path", print_mock.call_args.args[0])
+        cli_main.assert_called_once_with([])
 
-    def test_user_main_reports_eof_when_video_path_is_missing(self) -> None:
+    def test_user_main_starts_video_selected_from_popup(self) -> None:
         with (
             patch("main.sys.argv", ["main.py"]),
-            patch("builtins.input", side_effect=["1", EOFError]),
-            patch("builtins.print") as print_mock,
-            self.assertRaises(SystemExit) as exit_context,
+            patch("main._select_video_source", return_value=(True, __file__)),
+            patch("main.cli_main") as cli_main,
         ):
             main.user_main()
 
-        self.assertEqual(exit_context.exception.code, 2)
-        self.assertEqual(
-            print_mock.call_args.args[0],
-            "Error: No video path was provided.",
+        cli_main.assert_called_once_with(["--video-path", str(Path(__file__).resolve())])
+
+    def test_user_main_does_not_start_runtime_when_popup_is_cancelled(self) -> None:
+        with (
+            patch("main.sys.argv", ["main.py"]),
+            patch("main._select_video_source", return_value=(False, None)),
+            patch("main.cli_main") as cli_main,
+        ):
+            main.user_main()
+
+        cli_main.assert_not_called()
+
+    def test_video_button_opens_file_picker_and_returns_selected_path(self) -> None:
+        root = MagicMock()
+        buttons: list[SimpleNamespace] = []
+
+        def make_button(*args: object, command: object, **kwargs: object) -> MagicMock:
+            button = MagicMock()
+            button.command = command
+            buttons.append(button)
+            return button
+
+        root.mainloop.side_effect = lambda: buttons[1].command()
+
+        tkinter_module = ModuleType("tkinter")
+        tkinter_module.Tk = MagicMock(return_value=root)
+        ttk_module = SimpleNamespace(
+            Frame=MagicMock(return_value=MagicMock()),
+            Label=MagicMock(return_value=MagicMock()),
+            Button=make_button,
         )
+        filedialog_module = SimpleNamespace(
+            askopenfilename=MagicMock(return_value="C:/videos/sample.mp4")
+        )
+        tkinter_module.ttk = ttk_module
+        tkinter_module.filedialog = filedialog_module
+
+        with patch.dict(
+            sys.modules,
+            {
+                "tkinter": tkinter_module,
+                "tkinter.ttk": ttk_module,
+                "tkinter.filedialog": filedialog_module,
+            },
+        ):
+            selection_made, video_path = main._select_video_source()
+
+        self.assertTrue(selection_made)
+        self.assertEqual(video_path, "C:/videos/sample.mp4")
+        filedialog_module.askopenfilename.assert_called_once()
 
     def test_parse_cli_args_agent_ops_overrides(self) -> None:
         # Performs test parse cli args agent ops overrides logic.
