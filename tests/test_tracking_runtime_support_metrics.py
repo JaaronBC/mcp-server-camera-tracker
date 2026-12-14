@@ -463,6 +463,69 @@ class TestTrackingRuntimeSupportMetrics(unittest.TestCase):
         self.assertEqual(set(state.track_trails.keys()), {"2"})
         self.assertEqual(state.track_trails["2"][-1], (2.2, 2.4))
 
+    def test_commit_state_retains_stale_trail_within_grace_then_prunes(self) -> None:
+        class _Lock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        class _Frame:
+            shape = (480, 640, 3)
+
+        state = types.SimpleNamespace(
+            lock=_Lock(),
+            latest_annotated_frame=None,
+            frame_height=0,
+            frame_width=0,
+            last_live_frame_time=0.0,
+            last_observation_time=0.0,
+            camera_status="",
+            detector_status="",
+            active_tracks={},
+            latest_tracking_display_identity_by_track={},
+            latest_tracking_agent_observation=None,
+            track_trails={
+                "gone": deque([(0.0, 0.0), (0.2, 0.3)], maxlen=8),
+            },
+            track_trail_stale_since_by_track={},
+            tracking_missing_track_grace_seconds=1.5,
+        )
+
+        commit_live_tracking_frame_state(
+            state=state,
+            now=1001.0,
+            annotated_frame=_Frame(),
+            tracks={},
+            tracking_agent_observation=None,
+            trail_length=8,
+            display_identity_by_track=None,
+        )
+        self.assertIn("gone", state.track_trails)
+
+        commit_live_tracking_frame_state(
+            state=state,
+            now=1002.0,
+            annotated_frame=_Frame(),
+            tracks={},
+            tracking_agent_observation=None,
+            trail_length=8,
+            display_identity_by_track=None,
+        )
+        self.assertIn("gone", state.track_trails)
+
+        commit_live_tracking_frame_state(
+            state=state,
+            now=1002.6,
+            annotated_frame=_Frame(),
+            tracks={},
+            tracking_agent_observation=None,
+            trail_length=8,
+            display_identity_by_track=None,
+        )
+        self.assertNotIn("gone", state.track_trails)
+
 
 if __name__ == "__main__":
     unittest.main()

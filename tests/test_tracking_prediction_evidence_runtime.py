@@ -362,6 +362,10 @@ class TestTrackingPredictionEvidenceRuntime(unittest.TestCase):
             state.latest_tracking_prediction_evidence_unresolved[-1].get("diagnostic_reason"),
             "identity_registry_unavailable",
         )
+        self.assertIn("track:1", state.latest_tracking_prediction_evidence_by_identity)
+        fallback_record = state.latest_tracking_prediction_evidence_by_identity["track:1"]
+        self.assertEqual(fallback_record.get("source_yolo_track_id"), "1")
+        self.assertIsNone(fallback_record.get("app_identity_id"))
 
         state.calibration_status = "invalid"
         state.latest_tracking_estimate_proposals = {"generated_at": 1000.8, "accepted": []}

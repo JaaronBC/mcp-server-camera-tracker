@@ -160,6 +160,21 @@ class TestProviderCallBudget(unittest.TestCase):
         self.assertFalse(three.allowed)
         self.assertEqual(three.reason, "global_limit_exhausted")
 
+    def test_global_usd_limit_blocks_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env = _env_for_budget(
+                temp_dir,
+                PROVIDER_CALL_BUDGET_TOTAL_USD_LIMIT="0.10",
+                PROVIDER_CALL_BUDGET_DEFAULT_ESTIMATED_CALL_USD="0.06",
+            )
+            with patch.dict(os.environ, env, clear=False):
+                first = provider_call_budget.reserve_provider_call_attempt(provider_call_budget.ROLE_TRACKING_VLM)
+                second = provider_call_budget.reserve_provider_call_attempt(provider_call_budget.ROLE_TRACKING_VLM)
+
+        self.assertTrue(first.allowed)
+        self.assertFalse(second.allowed)
+        self.assertEqual(second.reason, "global_usd_limit_exhausted")
+
     def test_concurrent_attempts_respect_budget(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             env = _env_for_budget(
@@ -265,6 +280,93 @@ class TestProviderCallBudget(unittest.TestCase):
         self.assertTrue(first.allowed)
         self.assertFalse(second.allowed)
         self.assertEqual(second.reason, "global_limit_exhausted")
+
+    def test_finalize_settles_with_usage_pricing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env = _env_for_budget(
+                temp_dir,
+                PROVIDER_CALL_BUDGET_TOTAL_USD_LIMIT="5",
+                PROVIDER_CALL_BUDGET_DEFAULT_ESTIMATED_CALL_USD="0.20",
+                PROVIDER_CALL_BUDGET_MODEL_PRICING_USD_JSON=json.dumps(
+                    {
+                        "gemini-3.5-flash-lite": {
+                            "input_per_1m": 0.10,
+                            "output_per_1m": 0.40,
+                        }
+                    }
+                ),
+            )
+            with patch.dict(os.environ, env, clear=False):
+                reservation = provider_call_budget.reserve_provider_call_attempt(
+                    provider_call_budget.ROLE_OBSERVATION_TEXT,
+                    model="gemini-3.5-flash-lite",
+                )
+                self.assertTrue(reservation.allowed)
+
+                provider_call_budget.finalize_provider_call_attempt(
+                    reservation,
+                    outcome="ok",
+                    latency_ms=1.0,
+                    usage={
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 1000,
+                        "total_tokens": 2000,
+                    },
+                )
+                totals = provider_call_budget.read_budget_totals()
+
+        self.assertAlmostEqual(totals["totals"]["reserved_usd_total"], 0.0, places=9)
+        self.assertAlmostEqual(totals["totals"]["spent_usd_total"], 0.0005, places=9)
+        self.assertAlmostEqual(
+            totals["totals"]["per_role_spent_usd"][provider_call_budget.ROLE_OBSERVATION_TEXT],
+            0.0005,
+            places=9,
+        )
+
+    def test_finalize_error_uses_conservative_reserved_cost(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env = _env_for_budget(
+                temp_dir,
+                PROVIDER_CALL_BUDGET_TOTAL_USD_LIMIT="5",
+                PROVIDER_CALL_BUDGET_DEFAULT_ESTIMATED_CALL_USD="0.07",
+            )
+            with patch.dict(os.environ, env, clear=False):
+                reservation = provider_call_budget.reserve_provider_call_attempt(
+                    provider_call_budget.ROLE_REASONING_TEXT,
+                    model="gemini-3.5-flash-lite",
+                )
+                self.assertTrue(reservation.allowed)
+
+                provider_call_budget.finalize_provider_call_attempt(
+                    reservation,
+                    outcome="error",
+                    latency_ms=1.0,
+                    usage=None,
+                    error_code="timeout",
+                )
+                totals = provider_call_budget.read_budget_totals()
+
+        self.assertAlmostEqual(totals["totals"]["reserved_usd_total"], 0.0, places=9)
+        self.assertAlmostEqual(totals["totals"]["spent_usd_total"], 0.07, places=9)
+        self.assertAlmostEqual(
+            totals["totals"]["per_role_spent_usd"][provider_call_budget.ROLE_REASONING_TEXT],
+            0.07,
+            places=9,
+        )
+
+    def test_read_budget_totals_reports_remaining_usd_total(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env = _env_for_budget(
+                temp_dir,
+                PROVIDER_CALL_BUDGET_TOTAL_USD_LIMIT="1.00",
+                PROVIDER_CALL_BUDGET_DEFAULT_ESTIMATED_CALL_USD="0.25",
+            )
+            with patch.dict(os.environ, env, clear=False):
+                reservation = provider_call_budget.reserve_provider_call_attempt(provider_call_budget.ROLE_TRACKING_VLM)
+                self.assertTrue(reservation.allowed)
+                totals = provider_call_budget.read_budget_totals()
+
+        self.assertAlmostEqual(float(totals["remaining_usd_total"]), 0.75, places=9)
 
     def test_unrestricted_normal_mode(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

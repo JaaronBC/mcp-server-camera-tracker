@@ -52,6 +52,7 @@ OBSERVATION_TOOL_REQUESTS_PATH_ENV = "PHASE2D_TRACKING_DECISION_TOOL_REQUESTS_PA
 OBSERVATION_TOOL_RESULTS_PATH_ENV = "PHASE2D_TRACKING_DECISION_TOOL_RESULTS_PATH"
 OBSERVATION_TOOL_REQUEST_INDEX_PATH_ENV = "PHASE2D_TRACKING_DECISION_REQUEST_INDEX_PATH"
 OBSERVATION_TOOL_RESULT_INDEX_PATH_ENV = "PHASE2D_TRACKING_DECISION_RESULT_INDEX_PATH"
+OBSERVATION_FOLLOW_UP_SELF_DECISION_ENABLED_ENV = "OBSERVATION_FOLLOW_UP_SELF_DECISION_ENABLED"
 
 _PENDING_OBSERVATION_TOOL_FOLLOWUPS: dict[str, dict[str, Any]] = {}
 _OBSERVATION_FOLLOWUP_RESULT_ALLOWED_STATUSES = frozenset(
@@ -88,6 +89,10 @@ def _observation_tool_requests_enabled() -> bool:
         raw = os.getenv(OBSERVATION_TOOL_REQUESTS_ENABLED_ENV, "1")
     raw = raw.strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+def _observation_follow_up_self_decision_enabled() -> bool:
+    raw = os.getenv(OBSERVATION_FOLLOW_UP_SELF_DECISION_ENABLED_ENV, "0")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _resolve_observation_ipc_paths() -> tuple[Path, Path, Path, Path]:
@@ -484,6 +489,54 @@ def _observation_prediction_supported(summary_payload: dict[str, Any] | None) ->
     return True
 
 
+def _observation_reassociation_signal_present(summary_payload: dict[str, Any] | None) -> bool:
+    if not isinstance(summary_payload, dict):
+        return False
+
+    signal_terms = (
+        "identity",
+        "id_switch",
+        "possible_id_switch",
+        "reassociate",
+        "reassociation",
+        "occlusion",
+        "ambiguous",
+    )
+
+    def _has_term(value: Any) -> bool:
+        if not isinstance(value, str):
+            return False
+        normalized = value.strip().lower()
+        if not normalized:
+            return False
+        return any(term in normalized for term in signal_terms)
+
+    uncertainties = _coerce_str_list(summary_payload.get("uncertainties"))
+    if any(_has_term(item) for item in uncertainties):
+        return True
+
+    tracking_context = summary_payload.get("tracking_agent_context")
+    if isinstance(tracking_context, dict):
+        if any(_has_term(item) for item in _coerce_str_list(tracking_context.get("uncertainties"))):
+            return True
+        selected_updates = tracking_context.get("selected_updates")
+        if isinstance(selected_updates, list):
+            for item in selected_updates:
+                if not isinstance(item, dict):
+                    continue
+                if any(_has_term(v) for v in _coerce_str_list(item.get("rejection_reasons"))):
+                    return True
+                if any(_has_term(v) for v in _coerce_str_list(item.get("uncertainties"))):
+                    return True
+
+    latest_snapshot = summary_payload.get("latest_track_snapshot")
+    if isinstance(latest_snapshot, dict):
+        if any(_has_term(item) for item in _coerce_str_list(latest_snapshot.get("quality_flags"))):
+            return True
+
+    return False
+
+
 def _infer_observation_decision_from_summary(
     *,
     summary_payload: dict[str, Any] | None,
@@ -499,6 +552,26 @@ def _infer_observation_decision_from_summary(
 
     needs_more_observations = bool(summary_payload.get("needs_more_observations", False))
     track_id = _coerce_nonempty_str(summary_payload.get("track_id"))
+    reassociation_signal = _observation_reassociation_signal_present(summary_payload)
+    if reassociation_signal and request_evidence_on_uncertainty and track_id is not None:
+        return {
+            "action": OBSERVATION_ACTION_REQUEST_ADDITIONAL_TRACKING_EVIDENCE,
+            "reason": "identity_reassociation_candidate_requires_evidence",
+            "uncertainty": _coerce_str_list(summary_payload.get("uncertainties")),
+            "tool_requests": [
+                {
+                    "request_id": None,
+                    "tool_name": OBSERVATION_TOOL_GET_TRACK_EVIDENCE_HISTORY,
+                    "arguments": {
+                        "track_id": track_id,
+                        "max_messages": 5,
+                        "max_history_records": 12,
+                        "max_scan_records": 120,
+                    },
+                }
+            ],
+        }
+
     if needs_more_observations and request_evidence_on_uncertainty and track_id is not None:
         return {
             "action": OBSERVATION_ACTION_REQUEST_ADDITIONAL_TRACKING_EVIDENCE,
@@ -883,33 +956,41 @@ def _evaluate_track_for_cycle(
                                     else None
                                 ),
                             )
-                            register_transport = _observation_ipc_transport()
-                            register_response = register_transport.dashboard_register_observation_follow_up_assessment(
-                                investigation_id=(
-                                    _coerce_nonempty_str(correlated_result.get("investigation_id"))
-                                    or ""
-                                ),
-                                request_id=(
-                                    _coerce_nonempty_str(correlated_result.get("request_id"))
-                                    or ""
-                                ),
-                                tool_name=(
-                                    _coerce_nonempty_str(correlated_result.get("tool_name"))
-                                    or OBSERVATION_TOOL_GET_TRACK_EVIDENCE_HISTORY
-                                ),
-                                idempotency_key=(
-                                    _coerce_nonempty_str(correlated_result.get("idempotency_key"))
-                                    or ""
-                                ),
-                                track_id=track_id,
-                                assessment=handoff_assessment,
-                            )
-                            result["observation_follow_up_handoff"] = {
-                                "published": bool(register_response.get("published", False)),
-                                "duplicate": bool(register_response.get("duplicate", False)),
-                                "rejected": bool(register_response.get("rejected", False)),
-                                "reason": register_response.get("reason"),
-                            }
+                            if _observation_follow_up_self_decision_enabled():
+                                result["observation_follow_up_handoff"] = {
+                                    "published": False,
+                                    "duplicate": False,
+                                    "rejected": False,
+                                    "reason": "self_decision_mode_enabled",
+                                }
+                            else:
+                                register_transport = _observation_ipc_transport()
+                                register_response = register_transport.dashboard_register_observation_follow_up_assessment(
+                                    investigation_id=(
+                                        _coerce_nonempty_str(correlated_result.get("investigation_id"))
+                                        or ""
+                                    ),
+                                    request_id=(
+                                        _coerce_nonempty_str(correlated_result.get("request_id"))
+                                        or ""
+                                    ),
+                                    tool_name=(
+                                        _coerce_nonempty_str(correlated_result.get("tool_name"))
+                                        or OBSERVATION_TOOL_GET_TRACK_EVIDENCE_HISTORY
+                                    ),
+                                    idempotency_key=(
+                                        _coerce_nonempty_str(correlated_result.get("idempotency_key"))
+                                        or ""
+                                    ),
+                                    track_id=track_id,
+                                    assessment=handoff_assessment,
+                                )
+                                result["observation_follow_up_handoff"] = {
+                                    "published": bool(register_response.get("published", False)),
+                                    "duplicate": bool(register_response.get("duplicate", False)),
+                                    "rejected": bool(register_response.get("rejected", False)),
+                                    "reason": register_response.get("reason"),
+                                }
 
                     observation_decision = _resolve_observation_decision(
                         summary_payload=summary_payload,

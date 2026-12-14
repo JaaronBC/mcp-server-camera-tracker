@@ -542,6 +542,82 @@ class TestObservationAutonomyCycle(unittest.TestCase):
         self.assertIn("obs-3", assessment.get("supporting_observation_ids", []))
         self.assertFalse(assessment.get("provenance", {}).get("identity_mutation_authorized", True))
 
+    def test_followup_self_decision_mode_skips_tracking_handoff_registration(self) -> None:
+        first_result = self._base_result(needs_more_observations=True, speed=1.0)
+        followup_result_event = {
+            "status": "ok",
+            "error_code": None,
+            "error": None,
+            "idempotency_key": "inv:req:get_track_evidence_history",
+            "result_payload": {
+                "available": True,
+                "state": "recorded_observation",
+                "messages": [
+                    {
+                        "message_id": "msg-1",
+                        "bounded_history": [
+                            {"observation_id": "obs-3"},
+                        ],
+                    }
+                ],
+            },
+        }
+        fake_transport = _FakeTransport(
+            submit_response={"accepted": True, "rejected": False, "duplicate": False, "reason": None},
+            latest_result=None,
+        )
+
+        with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+            with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
+                first_eval = ops._evaluate_track_for_cycle(
+                    "track-1",
+                    request_evidence_on_uncertainty=True,
+                    correlation_id="corr-followup-self-decision",
+                    cycle_id="cycle-followup-self-decision-1",
+                )
+
+        self.assertIn("observation_tool_request", first_eval["result"])
+        self.assertEqual(first_eval["result"]["observation_decision"].get("phase"), "tool_request_submitted")
+
+        fake_transport.latest_result = followup_result_event
+        follow_up_payload = {
+            "summary": "Evidence-grounded update.",
+            "measured_facts": ["deterministic_speed_preserved"],
+            "interpretations": ["additional_history_supports_assessment"],
+            "hypotheses": [],
+            "supporting_observation_ids": ["obs-1", "obs-2", "obs-3"],
+            "conflicting_evidence": [],
+            "uncertainties": [],
+            "needs_more_observations": False,
+        }
+        follow_up_meta = {
+            "status": "ok",
+            "model": "gpt-oss-120b",
+            "latency_ms": 8.0,
+            "error_code": None,
+            "attempts": 1,
+            "retry_count": 0,
+        }
+
+        with patch.dict("os.environ", {"OBSERVATION_FOLLOW_UP_SELF_DECISION_ENABLED": "1"}, clear=False):
+            with patch("camera_tracker.agents.orchestration.tools.ops._observation_ipc_transport", return_value=fake_transport):
+                with patch("camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning.simulate_reasoning_assessment", return_value=first_result):
+                    with patch(
+                        "camera_tracker.agents.orchestration.tools.ops.dashboard_reasoning._call_observation_agent_with_retry",
+                        return_value=(follow_up_payload, follow_up_meta),
+                    ):
+                        second_eval = ops._evaluate_track_for_cycle(
+                            "track-1",
+                            request_evidence_on_uncertainty=True,
+                            correlation_id="corr-followup-self-decision",
+                            cycle_id="cycle-followup-self-decision-2",
+                        )
+
+        self.assertIn("observation_follow_up_handoff", second_eval["result"])
+        self.assertEqual(second_eval["result"]["observation_follow_up_handoff"].get("reason"), "self_decision_mode_enabled")
+        self.assertFalse(second_eval["result"]["observation_follow_up_handoff"].get("published"))
+        self.assertEqual(len(fake_transport.registered_handoffs), 0)
+
     def test_followup_explicit_request_is_terminal_and_not_reissued(self) -> None:
         first_result = self._base_result(needs_more_observations=True, speed=1.0)
         fake_transport = _FakeTransport(
@@ -677,6 +753,32 @@ class TestObservationAutonomyCycle(unittest.TestCase):
             request_evidence_on_uncertainty=False,
         )
         self.assertEqual(decision.get("action"), ops.OBSERVATION_ACTION_INCONCLUSIVE)
+
+    def test_requests_evidence_for_reassociation_signal_even_without_needs_more_observations(self) -> None:
+        decision = ops._infer_observation_decision_from_summary(
+            summary_payload={
+                "track_id": "track-1",
+                "needs_more_observations": False,
+                "sample_count": 4,
+                "speed": 1.2,
+                "uncertainties": [],
+                "tracking_agent_context": {
+                    "available": True,
+                    "uncertainties": ["possible_id_switch"],
+                    "selected_updates": [],
+                },
+            },
+            request_evidence_on_uncertainty=True,
+        )
+
+        self.assertEqual(
+            decision.get("action"),
+            ops.OBSERVATION_ACTION_REQUEST_ADDITIONAL_TRACKING_EVIDENCE,
+        )
+        self.assertEqual(
+            decision.get("reason"),
+            "identity_reassociation_candidate_requires_evidence",
+        )
 
     def test_numeric_fabrication_attempt_does_not_override_deterministic_values(self) -> None:
         fallback_summary = {

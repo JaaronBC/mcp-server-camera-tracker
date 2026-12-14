@@ -100,7 +100,7 @@ async def run_tracking_cycle(
     detect_objects_tool_name: str = DETECT_OBJECTS_TOOL_NAME,
     result_text_fn: Callable[[Any], str] = get_result_text,
     emit: Callable[[str], None] | None = None,
-) -> None:
+) -> dict[str, Any] | None:
     # Runs one tracking analysis cycle and emits movement output.
     try:
         result = await session.call_tool(
@@ -113,7 +113,7 @@ async def run_tracking_cycle(
             f"({type(error).__name__}): {error}",
             emit,
         )
-        return
+        return {"status": "tool_call_failed", "error": f"{type(error).__name__}:{error}"}
 
     frame_data = result_text_fn(result)
     payload = get_result_json_object(result)
@@ -122,20 +122,31 @@ async def run_tracking_cycle(
         status = payload.get("status")
         if status == "dashboard_stopped":
             _emit_message("Movement analysis stopped: dashboard not running.", emit)
-            return
+            return {
+                "status": "dashboard_stopped",
+                "dashboard_running": False,
+                "error": payload.get("error"),
+            }
         if status == "frame_timeout":
             _emit_message(
                 "Movement analysis timeout: dashboard running but no frame received.",
                 emit,
             )
-            return
+            return {
+                "status": "frame_timeout",
+                "dashboard_running": bool(payload.get("dashboard_running", True)),
+                "error": payload.get("error"),
+            }
 
     if getattr(result, "is_error", False):
         _emit_message(f"Movement analysis failed: {frame_data}", emit)
+        return {"status": "tool_error", "error": frame_data}
     elif not frame_data:
         _emit_message("Movement analysis returned no frame data.", emit)
+        return {"status": "empty_frame_data"}
     else:
         _emit_message(f"\nYOLO frame:\n{frame_data}", emit)
+        return {"status": "ok"}
 
 
 __all__ = [

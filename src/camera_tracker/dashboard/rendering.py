@@ -635,23 +635,37 @@ def _resolve_prediction_overlay_status(
     if not running or camera_status == "stopped" or detector_status == "stopped":
         return "prediction unavailable: runtime stopped", (170, 170, 170)
 
-    if mapping_mode != "calibrated_ground_plane" or calibration_status != "loaded":
+    supported_mapping_modes = {
+        "calibrated_ground_plane",
+        "relative_image_plane",
+        "simulation_fallback",
+    }
+    if mapping_mode not in supported_mapping_modes:
         return "prediction unavailable: unsupported coordinate mode", (0, 180, 255)
+    if mapping_mode == "calibrated_ground_plane" and calibration_status != "loaded":
+        return "prediction unavailable: calibration unavailable", (0, 180, 255)
 
     diagnostics = estimate_diagnostics if isinstance(estimate_diagnostics, dict) else {}
     current_valid_count = int(diagnostics.get("current_valid_count", 0) or 0)
     expired_count = int(diagnostics.get("expired_count", 0) or 0)
     rejected_or_invalid_count = int(diagnostics.get("rejected_or_invalid_count", 0) or 0)
+    rejected_reason_counts = diagnostics.get("rejected_reason_counts")
+    rejected_reason_counts = rejected_reason_counts if isinstance(rejected_reason_counts, dict) else {}
 
     if current_valid_count <= 0:
         if rejected_or_invalid_count > 0:
             return "prediction unavailable: estimate rejected", (0, 140, 255)
         if expired_count > 0:
             return "prediction unavailable: estimate expired", (0, 180, 255)
-        return "prediction unavailable: no estimate generated", (170, 170, 170)
+        if int(rejected_reason_counts.get("estimation_not_warranted", 0) or 0) > 0:
+            return "prediction idle: no occlusion trigger", (170, 170, 170)
+        if int(rejected_reason_counts.get("insufficient_or_invalid_history_or_horizon", 0) or 0) > 0:
+            return "prediction idle: awaiting occlusion evidence", (170, 170, 170)
+        return "prediction idle: awaiting occlusion evidence", (170, 170, 170)
 
     promoted_count = len(prediction_evidence_by_identity) if isinstance(prediction_evidence_by_identity, dict) else 0
-    return f"prediction available: {promoted_count} overlay candidate(s)", (180, 220, 180)
+    display_candidate_count = max(promoted_count, current_valid_count)
+    return f"prediction available: {display_candidate_count} overlay candidate(s)", (180, 220, 180)
 
 
 def _draw_synthetic_projection_legend(panel) -> None:
@@ -864,7 +878,14 @@ def _collect_prediction_radar_overlays(
     mapping_mode: str,
     calibration_status: str,
 ) -> list[dict]:
-    if mapping_mode != "calibrated_ground_plane" or calibration_status != "loaded":
+    supported_mapping_modes = {
+        "calibrated_ground_plane",
+        "relative_image_plane",
+        "simulation_fallback",
+    }
+    if mapping_mode not in supported_mapping_modes:
+        return []
+    if mapping_mode == "calibrated_ground_plane" and calibration_status != "loaded":
         return []
     if not isinstance(prediction_evidence_by_identity, dict):
         return []
@@ -893,15 +914,56 @@ def _collect_prediction_radar_overlays(
             or abs(float(now) - float(predicted_for)) > horizon_limit
             or not isinstance(source_track_id, str)
             or not source_track_id.strip()
-            or coordinate_system != "calibrated_ground_plane"
-            or not isinstance(estimated_ground_position, dict)
-            or not isinstance(estimated_ground_position.get("x"), (int, float))
-            or not isinstance(estimated_ground_position.get("z"), (int, float))
-            or not isinstance(coordinate_unit, str)
-            or not coordinate_unit.strip()
-            or coordinate_unit == "relative_units"
         ):
             continue
+
+        has_estimated_ground = (
+            isinstance(estimated_ground_position, dict)
+            and isinstance(estimated_ground_position.get("x"), (int, float))
+            and isinstance(estimated_ground_position.get("z"), (int, float))
+        )
+        has_coordinate_unit = isinstance(coordinate_unit, str) and bool(coordinate_unit.strip())
+
+        if mapping_mode == "calibrated_ground_plane":
+            if (
+                coordinate_system != "calibrated_ground_plane"
+                or not has_coordinate_unit
+                or coordinate_unit == "relative_units"
+                or not has_estimated_ground
+            ):
+                continue
+        else:
+            if coordinate_system not in {"relative_image_plane", "simulation_fallback"}:
+                continue
+
+        if has_estimated_ground:
+            estimated_point = (
+                float(estimated_ground_position.get("x")),
+                float(estimated_ground_position.get("z")),
+            )
+        elif mapping_mode in {"relative_image_plane", "simulation_fallback"}:
+            estimated_point = None
+        else:
+            continue
+
+        if estimated_point is None and mapping_mode in {"relative_image_plane", "simulation_fallback"}:
+            trail_for_estimation = trails.get(source_track_id)
+            if isinstance(trail_for_estimation, deque) and len(trail_for_estimation) >= 2:
+                previous_point = trail_for_estimation[-2]
+                latest_point = trail_for_estimation[-1]
+                if (
+                    isinstance(previous_point, tuple)
+                    and len(previous_point) == 2
+                    and isinstance(previous_point[0], (int, float))
+                    and isinstance(previous_point[1], (int, float))
+                    and isinstance(latest_point, tuple)
+                    and len(latest_point) == 2
+                    and isinstance(latest_point[0], (int, float))
+                    and isinstance(latest_point[1], (int, float))
+                ):
+                    dx = float(latest_point[0]) - float(previous_point[0])
+                    dz = float(latest_point[1]) - float(previous_point[1])
+                    estimated_point = (float(latest_point[0]) + dx, float(latest_point[1]) + dz)
 
         confirmed_point: tuple[float, float] | None = None
         source_track = tracks.get(source_track_id)
@@ -921,7 +983,12 @@ def _collect_prediction_radar_overlays(
                     and isinstance(last[1], (int, float))
                 ):
                     confirmed_point = (float(last[0]), float(last[1]))
-        if confirmed_point is None:
+
+        if estimated_point is None and isinstance(confirmed_point, tuple):
+            estimated_point = confirmed_point
+        if confirmed_point is None and isinstance(estimated_point, tuple):
+            confirmed_point = estimated_point
+        if confirmed_point is None or not isinstance(estimated_point, tuple):
             continue
 
         uncertainty = record.get("uncertainty")
@@ -938,10 +1005,7 @@ def _collect_prediction_radar_overlays(
             {
                 "source_track_id": source_track_id,
                 "confirmed_point": confirmed_point,
-                "estimated_point": (
-                    float(estimated_ground_position.get("x")),
-                    float(estimated_ground_position.get("z")),
-                ),
+                "estimated_point": estimated_point,
                 "label": label,
             }
         )

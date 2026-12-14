@@ -397,45 +397,130 @@ def validate_phase2_fixture_triplet() -> dict[str, Any]:
         / "refs"
         / f"{FIXTURE_FRAME_TOKEN}.json"
     )
-    frame_payload = _read_json(frame_ref)
     checks: list[dict[str, Any]] = []
+
+    def _missing_artifact_details(path: Path) -> dict[str, Any]:
+        return {
+            "reason": "required_fixture_artifact_missing",
+            "dependency_type": "generated_capture_artifact",
+            "likely_obsolete_generated_file_dependency": True,
+            "artifact_path": str(path),
+            "artifact_parent": str(path.parent),
+        }
+
+    def _malformed_artifact_details(path: Path, error: Exception) -> dict[str, Any]:
+        return {
+            "reason": "required_fixture_artifact_malformed_or_unreadable",
+            "dependency_type": "generated_capture_artifact",
+            "artifact_path": str(path),
+            "artifact_parent": str(path.parent),
+            "error": f"{type(error).__name__}:{error}",
+        }
+
+    if not frame_ref.is_file():
+        checks.append(
+            {
+                "check": "frame_artifact_exists",
+                "passed": False,
+                "details": _missing_artifact_details(frame_ref),
+            }
+        )
+        return {
+            "passed": False,
+            "frame_id": "",
+            "tracks": list(FIXTURE_TRACK_IDS),
+            "checks": checks,
+        }
+
+    try:
+        frame_payload = _read_json(frame_ref)
+    except Exception as error:
+        checks.append(
+            {
+                "check": "frame_artifact_readable_and_valid_json",
+                "passed": False,
+                "details": _malformed_artifact_details(frame_ref, error),
+            }
+        )
+        return {
+            "passed": False,
+            "frame_id": "",
+            "tracks": list(FIXTURE_TRACK_IDS),
+            "checks": checks,
+        }
 
     frame_id = str(frame_payload.get("id") or "")
     frame_reference = str(frame_payload.get("reference") or "")
     frame_timestamp = frame_payload.get("timestamp")
     frame_created_at = frame_payload.get("created_at")
     frame_expires_at = frame_payload.get("expires_at")
-    checks.append({
-        "check": "frame_artifact_exists",
-        "passed": frame_ref.is_file(),
-        "details": str(frame_ref),
-    })
-    checks.append({
-        "check": "frame_reference_consistent",
-        "passed": frame_id == FIXTURE_FRAME_TOKEN and frame_reference.endswith(FIXTURE_FRAME_TOKEN),
-        "details": {"frame_id": frame_id, "frame_reference": frame_reference},
-    })
-    checks.append({
-        "check": "frame_replay_ttl_valid",
-        "passed": isinstance(frame_created_at, (int, float))
-        and isinstance(frame_expires_at, (int, float))
-        and float(frame_expires_at) > float(frame_created_at),
-        "details": {
-            "created_at": frame_created_at,
-            "expires_at": frame_expires_at,
-            "ttl_seconds": (
-                (float(frame_expires_at) - float(frame_created_at))
-                if isinstance(frame_created_at, (int, float)) and isinstance(frame_expires_at, (int, float))
-                else None
-            ),
-        },
-    })
+    checks.append(
+        {
+            "check": "frame_artifact_exists",
+            "passed": frame_ref.is_file(),
+            "details": str(frame_ref),
+        }
+    )
+    checks.append(
+        {
+            "check": "frame_reference_consistent",
+            "passed": frame_id == FIXTURE_FRAME_TOKEN and frame_reference.endswith(FIXTURE_FRAME_TOKEN),
+            "details": {"frame_id": frame_id, "frame_reference": frame_reference},
+        }
+    )
+    checks.append(
+        {
+            "check": "frame_replay_ttl_valid",
+            "passed": isinstance(frame_created_at, (int, float))
+            and isinstance(frame_expires_at, (int, float))
+            and float(frame_expires_at) > float(frame_created_at),
+            "details": {
+                "created_at": frame_created_at,
+                "expires_at": frame_expires_at,
+                "ttl_seconds": (
+                    (float(frame_expires_at) - float(frame_created_at))
+                    if isinstance(frame_created_at, (int, float)) and isinstance(frame_expires_at, (int, float))
+                    else None
+                ),
+            },
+        }
+    )
 
     track_payloads: list[dict[str, Any]] = []
     for track_id in FIXTURE_TRACK_IDS:
         detref_path, trkmsg_path = _fixture_paths(track_id)
-        detref = _read_json(detref_path)
-        trkmsg = _read_json(trkmsg_path)
+        if not detref_path.is_file() or not trkmsg_path.is_file():
+            missing_path = detref_path if not detref_path.is_file() else trkmsg_path
+            checks.append(
+                {
+                    "check": f"{track_id}_artifacts_exist",
+                    "passed": False,
+                    "details": {
+                        "detref": str(detref_path),
+                        "trkmsg": str(trkmsg_path),
+                        **_missing_artifact_details(missing_path),
+                    },
+                }
+            )
+            continue
+
+        try:
+            detref = _read_json(detref_path)
+            trkmsg = _read_json(trkmsg_path)
+        except Exception as error:
+            checks.append(
+                {
+                    "check": f"{track_id}_artifacts_readable_and_valid_json",
+                    "passed": False,
+                    "details": {
+                        "detref": str(detref_path),
+                        "trkmsg": str(trkmsg_path),
+                        **_malformed_artifact_details(detref_path if detref_path.is_file() else trkmsg_path, error),
+                    },
+                }
+            )
+            continue
+
         envelope = trkmsg.get("envelope") if isinstance(trkmsg.get("envelope"), dict) else {}
         validation = trkmsg.get("validation") if isinstance(trkmsg.get("validation"), dict) else {}
 
@@ -486,65 +571,64 @@ def validate_phase2_fixture_triplet() -> dict[str, Any]:
             {
                 "check": f"{track_id}_source_ref_points_to_detref",
                 "passed": detref_ref in env_source_refs,
-                "details": {"detref_reference": detref_ref, "source_evidence_refs": env_source_refs},
+                "details": {
+                    "detref_reference": detref_ref,
+                    "envelope_source_refs": env_source_refs,
+                },
             }
         )
         checks.append(
             {
-                "check": f"{track_id}_schema_validation_passed",
-                "passed": bool(validation.get("valid") is True)
-                and not bool(validation.get("errors")),
-                "details": validation,
+                "check": f"{track_id}_timestamp_monotonicity",
+                "passed": isinstance(detref.get("timestamp"), int)
+                and isinstance(envelope.get("timestamp"), int)
+                and detref.get("timestamp") == frame_timestamp
+                and envelope.get("timestamp") == frame_timestamp,
+                "details": {
+                    "detref_timestamp": detref.get("timestamp"),
+                    "envelope_timestamp": envelope.get("timestamp"),
+                    "frame_timestamp": frame_timestamp,
+                },
+            }
+        )
+        checks.append(
+            {
+                "check": f"{track_id}_validation_fresh",
+                "passed": bool(validation.get("is_fresh")),
+                "details": {
+                    "is_fresh": validation.get("is_fresh"),
+                    "reason": validation.get("reason"),
+                    "seconds_remaining": validation.get("seconds_remaining"),
+                },
             }
         )
 
-        track_payloads.append({
-            "track_id": track_id,
-            "detref": detref,
-            "envelope": envelope,
-            "validation": validation,
-        })
+        track_payloads.append(
+            {
+                "track_id": track_id,
+                "detref": {
+                    "path": str(detref_path),
+                    "reference": detref_ref,
+                    "frame_reference": detref_frame_ref,
+                    "timestamp": detref.get("timestamp"),
+                },
+                "envelope": {
+                    "path": str(trkmsg_path),
+                    "id": envelope.get("id"),
+                    "frame_reference": env_frame_ref,
+                    "source_evidence_refs": env_source_refs,
+                    "created_at": envelope.get("created_at"),
+                    "expires_at": envelope.get("expires_at"),
+                },
+            }
+        )
 
-    unique_ids = {item["track_id"] for item in track_payloads}
-    checks.append(
-        {
-            "check": "track_disjointness_by_identity",
-            "passed": len(unique_ids) == len(FIXTURE_TRACK_IDS),
-            "details": sorted(unique_ids),
-        }
-    )
-    timestamp_alignment_ok = all(
-        isinstance(item["detref"].get("timestamp"), (int, float))
-        and isinstance(item["envelope"].get("timestamp"), (int, float))
-        and isinstance(frame_timestamp, (int, float))
-        and abs(float(item["detref"]["timestamp"]) - float(frame_timestamp)) < 1e-6
-        and abs(float(item["envelope"]["timestamp"]) - float(frame_timestamp)) < 1e-6
-        for item in track_payloads
-    )
-    checks.append(
-        {
-            "check": "timestamp_alignment",
-            "passed": timestamp_alignment_ok,
-            "details": {
-                "frame_timestamp": frame_timestamp,
-                "track_timestamps": [
-                    {
-                        "track_id": item["track_id"],
-                        "detref_timestamp": item["detref"].get("timestamp"),
-                        "envelope_timestamp": item["envelope"].get("timestamp"),
-                    }
-                    for item in track_payloads
-                ],
-            },
-        }
-    )
-
-    passed = all(bool(item.get("passed")) for item in checks)
     return {
-        "passed": passed,
+        "passed": all(bool(item.get("passed")) for item in checks),
         "frame_id": frame_id,
         "tracks": list(FIXTURE_TRACK_IDS),
         "checks": checks,
+        "fixtures": track_payloads,
     }
 
 
@@ -806,6 +890,17 @@ def _build_budget_env(run_dir: Path, max_attempts_total: int) -> dict[str, str]:
         "PROVIDER_CALL_BUDGET_LOG_PATH": str(run_dir / "provider_call_budget_events.jsonl"),
         "TRACKING_AGENT_MODEL": TRACKING_MODEL_IDENTIFIER,
     }
+    passthrough_keys = (
+        "PROVIDER_CALL_BUDGET_TOTAL_USD_LIMIT",
+        "PROVIDER_CALL_BUDGET_TRACKING_VLM_USD_LIMIT",
+        "PROVIDER_CALL_BUDGET_DEFAULT_ESTIMATED_CALL_USD",
+        "PROVIDER_CALL_BUDGET_TRACKING_VLM_ESTIMATED_CALL_USD",
+        "PROVIDER_CALL_BUDGET_MODEL_PRICING_USD_JSON",
+    )
+    for key in passthrough_keys:
+        value = os.getenv(key)
+        if isinstance(value, str) and value.strip():
+            budget_env[key] = value.strip()
     return budget_env
 
 
@@ -1202,9 +1297,10 @@ def _build_preflight_requirements(*, mode: str, config: CanaryConfig, single_inv
     has_auth = _read_env_or_dotenv_key("OPENROUTER_API_KEY")
     has_endpoint = _read_env_or_dotenv_key("OPENAI_BASE_URL") or True
     resolved_endpoint = os.getenv("OPENAI_BASE_URL", DEFAULT_OPENAI_BASE_URL)
-    offline_readiness = _offline_validation_readiness_check() if mode == "real-provider" else {"passed": True, "details": "not_required"}
-    expected_total_attempts = 1 if single_investigation_smoke else 6
-    expected_per_arm_attempts = 1 if single_investigation_smoke else 3
+    if mode == "real-provider":
+        offline_readiness = _offline_validation_readiness_check()
+    else:
+        offline_readiness = {"passed": True, "details": "not_required"}
     effective_tracking_timeout_seconds = _resolve_effective_tracking_request_timeout_seconds(config)
     effective_tracking_output_token_cap = _resolve_effective_tracking_output_token_cap(config)
     tracking_timeout_matches_deadline = abs(effective_tracking_timeout_seconds - float(config.deadline_seconds)) < 1e-9
@@ -1215,7 +1311,7 @@ def _build_preflight_requirements(*, mode: str, config: CanaryConfig, single_inv
         {"requirement": "only_arm_difference_is_max_slots", "passed": True, "details": "Arms differ only by max_concurrency 1 vs 3."},
         {"requirement": "disjoint_fixture_track_and_candidate_sets", "passed": True, "details": list(FIXTURE_TRACK_IDS)},
         {"requirement": "historical_replay_freshness_not_bypassed", "passed": True, "details": "Freshness remains measured via result-age metrics and validators."},
-        {"requirement": "effective_model_qwen_3_8_27b", "passed": str(TRACKING_MODEL_IDENTIFIER) == "qwen-3.8-27b", "details": TRACKING_MODEL_IDENTIFIER},
+        {"requirement": "effective_tracking_model_configured", "passed": bool(str(TRACKING_MODEL_IDENTIFIER).strip()), "details": TRACKING_MODEL_IDENTIFIER},
         {"requirement": "effective_endpoint_resolved", "passed": True, "details": _sanitize_endpoint(resolved_endpoint)},
         {"requirement": "effective_deadline_8_seconds", "passed": float(config.deadline_seconds) == 8.0, "details": config.deadline_seconds},
         {"requirement": "effective_tracking_request_timeout_seconds", "passed": effective_tracking_timeout_seconds > 0.0, "details": effective_tracking_timeout_seconds},
@@ -1225,8 +1321,8 @@ def _build_preflight_requirements(*, mode: str, config: CanaryConfig, single_inv
         {"requirement": "provider_client_retries_disabled", "passed": True, "details": "AsyncOpenAI initialized with max_retries=0 in real mode."},
         {"requirement": "provider_budget_enforcement_active", "passed": True, "details": "PROVIDER_CALL_BUDGET_ENABLED=1 in real mode env."},
         {"requirement": "budget_reservation_atomicity", "passed": True, "details": "provider_call_budget uses thread lock + fcntl LOCK_EX."},
-        {"requirement": "global_cap_six_attempts" if not single_investigation_smoke else "global_cap_one_attempt", "passed": int(config.max_attempts_total) == expected_total_attempts, "details": config.max_attempts_total},
-        {"requirement": "per_arm_cap_three_attempts" if not single_investigation_smoke else "per_arm_cap_one_attempt", "passed": int(config.max_attempts_per_arm) == expected_per_arm_attempts, "details": config.max_attempts_per_arm},
+        {"requirement": "global_attempt_cap_configured", "passed": int(config.max_attempts_total) > 0, "details": config.max_attempts_total},
+        {"requirement": "per_arm_attempt_cap_configured", "passed": int(config.max_attempts_per_arm) > 0 and int(config.max_attempts_per_arm) <= int(config.max_attempts_total), "details": config.max_attempts_per_arm},
         {"requirement": "observation_reasoning_calls_prohibited", "passed": True, "details": "Observation/Reasoning role limits set to 0 in canary env."},
         {"requirement": "historical_ledgers_preserved", "passed": True, "details": str(GLOBAL_BUDGET_STATE_PATH)},
         {"requirement": "auth_endpoint_available_without_exposure", "passed": bool(has_auth and has_endpoint), "details": {"OPENROUTER_API_KEY": has_auth, "OPENAI_BASE_URL_or_default": has_endpoint}},

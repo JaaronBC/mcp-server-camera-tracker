@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from camera_tracker.core.runtime.identity_registry import PersistentIdentityRegistry
 from camera_tracker.core.observability.state_publisher import append_jsonl_payload, write_json_payload
@@ -785,6 +785,12 @@ def promote_and_prune_tracking_prediction_evidence(
                 )
                 unresolved_records.append(unresolved_record)
                 unresolved_promoted += 1
+                if not registry_enabled or registry is None:
+                    fallback_identity_id = f"track:{track_id}"
+                    existing = prediction_map.get(fallback_identity_id)
+                    if not isinstance(existing, dict) or track_prediction_ordering_key(record_payload) > track_prediction_ordering_key(existing):
+                        prediction_map[fallback_identity_id] = dict(record_payload)
+                        promoted_count += 1
                 continue
 
             record_payload["app_identity_id"] = app_identity_id
@@ -990,6 +996,7 @@ def publish_tracking_estimate_runtime_stopped_snapshot(
     now: float,
     diagnostics_path: Path = LATEST_TRACKING_ESTIMATE_DIAGNOSTICS_PATH,
     history_path: Path = TRACKING_ESTIMATE_DIAGNOSTICS_HISTORY_PATH,
+    write_json_payload_fn: Callable[[Path, dict[str, Any]], None] = write_json_payload,
 ) -> None:
     with state.lock:
         proposal_summary = state.latest_tracking_estimate_proposals
@@ -1007,7 +1014,7 @@ def publish_tracking_estimate_runtime_stopped_snapshot(
         "expired_count": int(payload.get("expired_count", 0)),
         "rejected_or_invalid_count": int(payload.get("rejected_or_invalid_count", 0)),
     }
-    write_json_payload(diagnostics_path, payload)
+    write_json_payload_fn(diagnostics_path, payload)
     _append_tracking_estimate_diagnostic_history_record(
         payload=payload,
         now=now,
@@ -1022,6 +1029,7 @@ def publish_prediction_detection_advisory_runtime_stopped_snapshot(
     now: float,
     advisory_path: Path = LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
     history_path: Path = TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
+    write_json_payload_fn: Callable[[Path, dict[str, Any]], None] = write_json_payload,
 ) -> None:
     with state.lock:
         last_summary = state.latest_tracking_prediction_detection_advisory_summary
@@ -1040,7 +1048,7 @@ def publish_prediction_detection_advisory_runtime_stopped_snapshot(
         "summary": summary,
         "advisories": [],
     }
-    write_json_payload(advisory_path, payload)
+    write_json_payload_fn(advisory_path, payload)
     _append_prediction_advisory_history_record(
         now=now,
         available=False,

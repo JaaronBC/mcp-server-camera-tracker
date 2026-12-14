@@ -229,7 +229,7 @@ def make_print_pipeline_contract_startup_snapshot(
 def make_monitor_movement(
     *,
     monitor_movement_fn: Callable[..., Awaitable[None]],
-    run_tracking_cycle_fn: Callable[..., Awaitable[None]],
+    run_tracking_cycle_fn: Callable[..., Awaitable[dict[str, Any] | None]],
     tracking_address: tuple[str, int],
     analysis_interval_seconds: float,
     detect_objects_tool_name: str,
@@ -265,8 +265,8 @@ def make_monitor_movement(
         decision_ipc_fixture_cycle_fn: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         decision_ipc_interval_seconds: float | None = None,
     ) -> None:
-        async def _run_tracking_cycle(session_handle: ClientSession, address: list[Any]) -> None:
-            await run_tracking_cycle_fn(
+        async def _run_tracking_cycle(session_handle: ClientSession, address: list[Any]) -> dict[str, Any] | None:
+            return await run_tracking_cycle_fn(
                 session_handle,
                 address=address,
                 detect_objects_tool_name=detect_objects_tool_name,

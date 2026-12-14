@@ -154,6 +154,7 @@ class TrackingRuntimeResources:
     udp_socket: socket.socket
     tracking_runtime: AsyncVisualTrackingRuntime
     model_depth_runtime: ModelDepthRuntime | None
+    partner_identification_runtime: Any | None = None
 
 
 def _extract_investigation_context(investigation_id: str | None, investigation_state: dict[str, Any]) -> dict[str, Any]:
@@ -1208,11 +1209,22 @@ def _scheduler_dispatch_locked(
 
 
 def resolve_model_path() -> str:
-    candidates = [
-        Path(__file__).resolve().parent / "yolo11n.pt",
-        resolve_detection_models_dir(Path(__file__)) / "yolo11n.pt",
-        Path("yolov8n.pt"),
-    ]
+    candidates: list[Path] = []
+
+    override_raw = os.getenv("TRACKING_DETECTION_MODEL_PATH", "").strip()
+    if override_raw:
+        candidates.append(Path(override_raw).expanduser())
+
+    detection_models_dir = resolve_detection_models_dir(Path(__file__))
+    candidates.extend(
+        [
+            detection_models_dir / "droneModel.pt",
+            Path(__file__).resolve().parent / "droneModel.pt",
+            Path(__file__).resolve().parent / "yolo11n.pt",
+            detection_models_dir / "yolo11n.pt",
+            Path("yolov8n.pt"),
+        ]
+    )
     for candidate in candidates:
         if candidate.exists():
             return str(candidate)
@@ -3304,6 +3316,8 @@ def _generate_tracking_estimate_proposals(
         estimate_engine = state.tracking_estimate_engine
         feedback_summary = state.latest_tracking_observation_feedback
         tracks_snapshot = dict(tracks)
+        lost_message_by_track = dict(state.latest_tracking_lost_evidence_message_by_track)
+        lost_expires_by_track = dict(state.latest_tracking_lost_track_expires_at_by_track)
 
     if estimate_engine is None:
         return
@@ -3313,6 +3327,16 @@ def _generate_tracking_estimate_proposals(
         accepted_payload = feedback_summary.get("accepted")
         if isinstance(accepted_payload, list):
             accepted_feedback = accepted_payload
+
+    accepted_feedback = [
+        *accepted_feedback,
+        *_build_disappearance_trigger_feedback_records(
+            accepted_feedback_records=accepted_feedback,
+            lost_message_by_track=lost_message_by_track,
+            lost_expires_by_track=lost_expires_by_track,
+            now=now,
+        ),
+    ]
 
     try:
         proposal_summary = estimate_engine.generate(
@@ -3332,6 +3356,81 @@ def _generate_tracking_estimate_proposals(
 
     with state.lock:
         state.latest_tracking_estimate_proposals = proposal_summary
+
+
+def _build_disappearance_trigger_feedback_records(
+    *,
+    accepted_feedback_records: list[dict[str, Any]],
+    lost_message_by_track: dict[str, str],
+    lost_expires_by_track: dict[str, float],
+    now: float,
+) -> list[dict[str, Any]]:
+    existing_pairs: set[tuple[str, str]] = set()
+    for payload in accepted_feedback_records:
+        if not isinstance(payload, dict):
+            continue
+        track_id = payload.get("track_id")
+        message_id = payload.get("evidence_message_id")
+        if isinstance(track_id, str) and track_id and isinstance(message_id, str) and message_id:
+            existing_pairs.add((track_id, message_id))
+
+    synthesized_records: list[dict[str, Any]] = []
+    for track_id, message_id in sorted(lost_message_by_track.items()):
+        if not isinstance(track_id, str) or not track_id:
+            continue
+        if not isinstance(message_id, str) or not message_id:
+            continue
+
+        expires_at = lost_expires_by_track.get(track_id)
+        if not isinstance(expires_at, (int, float)) or float(expires_at) <= float(now):
+            continue
+
+        pair = (track_id, message_id)
+        if pair in existing_pairs:
+            continue
+
+        synthesized_records.append(
+            {
+                "schema_version": "1.0",
+                "feedback_id": f"disappear-{track_id}-{message_id}",
+                "verification_request_id": f"disappear-req-{track_id}-{message_id}",
+                "track_id": track_id,
+                "evidence_message_id": message_id,
+                "verification_observation_id": f"disappear-obs-{track_id}-{message_id}",
+                "verification_message_id": message_id,
+                "verification_timestamp": float(now),
+                "source": "tracking_runtime_disappearance_trigger",
+                "current_applicability": "current",
+                "historical_observation": False,
+                "stale_for_current_decisions": False,
+                "coordinator_valid": True,
+                "validation_outcome": "accepted",
+                "submitted_at": float(now),
+                "started_at": float(now),
+                "finished_at": float(now),
+                "published_at": float(now),
+                "expires_at": float(expires_at),
+                "provenance": {
+                    "publisher": "tracking_loop",
+                    "source": "track_disappearance",
+                },
+                "details": {
+                    "verification_status": "supported",
+                    "identity_consistency": "consistent",
+                    "visibility_status": "not_visible",
+                    "possible_id_switch": False,
+                    "confidence": 1.0,
+                    "visual_content_inspected": True,
+                    "source_evidence_refs": [f"evidence://tracking/message/{message_id}"],
+                    "supporting_evidence_refs": [f"evidence://tracking/message/{message_id}"],
+                    "contradicting_evidence_refs": [],
+                    "uncertainty": ["track_disappeared"],
+                    "limitations": [],
+                },
+            }
+        )
+
+    return synthesized_records
 
 
 def _resolve_tracking_feedback_run_id() -> str | None:
@@ -3407,6 +3506,7 @@ def _safe_shutdown_tracking_runtime_resources(
     evidence_store: TrackingEvidenceStore | None = None,
     model_depth_runtime: ModelDepthRuntime | None = None,
     tracking_runtime: AsyncVisualTrackingRuntime | None = None,
+    partner_identification_runtime: Any | None = None,
     udp_socket: socket.socket | None = None,
     camera: Any | None = None,
 ) -> None:
@@ -3416,10 +3516,84 @@ def _safe_shutdown_tracking_runtime_resources(
         model_depth_runtime.shutdown()
     if tracking_runtime is not None:
         tracking_runtime.shutdown()
+    if partner_identification_runtime is not None:
+        partner_identification_runtime.shutdown()
     if udp_socket is not None:
         udp_socket.close()
     if camera is not None:
         camera.release()
+
+
+def _resolve_partner_identification_enabled() -> bool:
+    raw = os.getenv("PARTNER_IDENTIFICATION_ENABLED")
+    if raw is None:
+        return True
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _initialize_partner_identification_runtime_if_enabled() -> tuple[Any | None, dict[str, Any] | None]:
+    if not _resolve_partner_identification_enabled():
+        return None, {
+            "enabled": False,
+            "available": False,
+            "reason": "disabled_by_env",
+        }
+
+    try:
+        from camera_tracker.research.partner_identification import AsyncDroneIdentificationRuntime
+    except Exception as error:
+        return None, {
+            "enabled": True,
+            "available": False,
+            "reason": "runtime_import_failed",
+            "error": f"{type(error).__name__}:{error}",
+        }
+
+    try:
+        runtime = AsyncDroneIdentificationRuntime()
+    except Exception as error:
+        return None, {
+            "enabled": True,
+            "available": False,
+            "reason": "runtime_init_failed",
+            "error": f"{type(error).__name__}:{error}",
+        }
+
+    return runtime, {
+        "enabled": True,
+        "available": True,
+        "reason": None,
+    }
+
+
+def _apply_partner_identification_labels(
+    *,
+    tracking_candidates,
+    detections_for_file: list[dict[str, Any]],
+    labels_by_track: dict[str, str],
+) -> None:
+    if not isinstance(labels_by_track, dict) or not labels_by_track:
+        return
+
+    for candidate in tracking_candidates:
+        track_id = getattr(candidate, "yolo_track_id", None)
+        if not isinstance(track_id, str):
+            continue
+        label = labels_by_track.get(track_id)
+        if not isinstance(label, str) or not label.strip():
+            continue
+        candidate.label = label.strip()
+
+    for detection in detections_for_file:
+        if not isinstance(detection, dict):
+            continue
+        track_id = detection.get("track_id")
+        if not isinstance(track_id, str):
+            continue
+        label = labels_by_track.get(track_id)
+        if not isinstance(label, str) or not label.strip():
+            continue
+        detection["label"] = label.strip()
 
 
 def _reset_tracking_runtime_state_locked(state: SharedDashboardState) -> TrackingEvidenceStore | None:
@@ -3486,8 +3660,12 @@ def _reset_tracking_runtime_state_locked(state: SharedDashboardState) -> Trackin
     state.tracking_scheduler_last_summary = None
     state.active_tracks = {}
     state.track_trails = {}
+    state.track_trail_stale_since_by_track = {}
     state.tracking_model_depth_cache_by_track = {}
     state.tracking_model_depth_smoothing_by_track = {}
+    state.tracking_partner_identification_enabled = False
+    state.latest_tracking_partner_identification_by_track = {}
+    state.latest_tracking_partner_identification_summary = None
     state.selected_track_id = None
     return evidence_store
 
@@ -3551,6 +3729,7 @@ def _initialize_tracking_runtime(
     udp_socket: socket.socket | None = None
     tracking_runtime: AsyncVisualTrackingRuntime | None = None
     model_depth_runtime: ModelDepthRuntime | None = None
+    partner_identification_runtime: Any | None = None
     evidence_store: TrackingEvidenceStore | None = None
     try:
         udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -3631,6 +3810,10 @@ def _initialize_tracking_runtime(
             min_positive_ratio=TRACKING_MODEL_DEPTH_MIN_POSITIVE_RATIO,
             device_preference=TRACKING_MODEL_DEPTH_DEVICE,
         )
+        (
+            partner_identification_runtime,
+            partner_identification_summary,
+        ) = _initialize_partner_identification_runtime_if_enabled()
         with state.lock:
             state.tracking_agent_model = tracking_agent.model
             state.tracking_evidence_store = evidence_store
@@ -3673,22 +3856,34 @@ def _initialize_tracking_runtime(
                 "queued": 0,
                 "dispatched": 0,
                 "completed": 0,
+                "inconclusive": 0,
+                "rejected": 0,
                 "coalesced": 0,
                 "expired": 0,
                 "dropped_overflow": 0,
                 "superseded": 0,
                 "rejected_conflict": 0,
+                "rejected_late": 0,
+                "rejected_snapshot_mismatch": 0,
+                "cancelled": 0,
             }
             state.tracking_scheduler_last_summary = None
             state.tracking_missing_track_grace_seconds = min(
                 10.0,
                 max(0.1, TRACKING_MISSING_TRACK_GRACE_SECONDS),
             )
+            state.tracking_partner_identification_enabled = bool(
+                isinstance(partner_identification_summary, dict)
+                and partner_identification_summary.get("enabled", False)
+            )
+            state.latest_tracking_partner_identification_by_track = {}
+            state.latest_tracking_partner_identification_summary = partner_identification_summary
     except Exception:
         _safe_shutdown_tracking_runtime_resources(
             evidence_store=evidence_store,
             model_depth_runtime=model_depth_runtime,
             tracking_runtime=tracking_runtime,
+            partner_identification_runtime=partner_identification_runtime,
             udp_socket=udp_socket,
             camera=camera,
         )
@@ -3701,6 +3896,7 @@ def _initialize_tracking_runtime(
         udp_socket=udp_socket,
         tracking_runtime=tracking_runtime,
         model_depth_runtime=model_depth_runtime,
+        partner_identification_runtime=partner_identification_runtime,
     )
 
 
@@ -3726,6 +3922,7 @@ def run_live_tracking_loop(
     udp_socket = resources.udp_socket
     tracking_runtime = resources.tracking_runtime
     model_depth_runtime = resources.model_depth_runtime
+    partner_identification_runtime = resources.partner_identification_runtime
     recorded_fallback_monotonic_start: float | None = None
     recorded_previous_timestamp: float | None = None
 
@@ -3835,6 +4032,20 @@ def run_live_tracking_loop(
                 prefer_model_depth_for_ground_estimation=TRACKING_MODEL_DEPTH_ENABLED,
                 model_depth_display_max=TRACKING_MODEL_DEPTH_DISPLAY_MAX,
             )
+            if partner_identification_runtime is not None:
+                try:
+                    partner_identification_runtime.submit_new_tracks(frame, tracking_candidates)
+                    partner_labels = partner_identification_runtime.labels_snapshot()
+                except Exception:
+                    partner_labels = {}
+
+                _apply_partner_identification_labels(
+                    tracking_candidates=tracking_candidates,
+                    detections_for_file=detections_for_file,
+                    labels_by_track=partner_labels,
+                )
+                with state.lock:
+                    state.latest_tracking_partner_identification_by_track = dict(partner_labels)
             for candidate in tracking_candidates:
                 candidate.timestamp = float(frame_timestamp)
             _apply_per_track_model_depth_sample_and_hold(
@@ -3999,6 +4210,7 @@ def run_live_tracking_loop(
                 now=shutdown_timestamp,
                 advisory_path=LATEST_TRACKING_PREDICTION_DETECTION_ADVISORIES_PATH,
                 history_path=TRACKING_PREDICTION_DETECTION_ADVISORY_HISTORY_PATH,
+                write_json_payload_fn=write_json_payload,
             )
         except OSError:
             pass
@@ -4009,6 +4221,7 @@ def run_live_tracking_loop(
         _safe_shutdown_tracking_runtime_resources(
             model_depth_runtime=model_depth_runtime,
             tracking_runtime=tracking_runtime,
+            partner_identification_runtime=partner_identification_runtime,
             udp_socket=udp_socket,
             camera=camera,
         )

@@ -25,6 +25,8 @@ from camera_tracker.agents.orchestration.tools import ops
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FIXTURE_PATH = PROJECT_ROOT / "tests" / "fixtures" / "observation_autonomy" / "single_investigation_evidence_gap.json"
 DEFAULT_RUNS_DIR = PROJECT_ROOT / "experiments" / "observation_autonomy_provider_harness"
+EXPERIMENTAL_OBSERVATION_GEMINI_FLASH_LITE_MODEL = "gemini-3.5-flash-lite"
+OBSERVATION_HARNESS_EXPERIMENTAL_MODEL_ENV = "OBSERVATION_HARNESS_EXPERIMENTAL_MODEL"
 HARNESS_SECOND_PASS_TERMINAL_SYSTEM_PROMPT = (
     "You are the Observation/Behavior Agent in a terminal follow-up pass. "
     "Evidence retrieval is complete and no additional tool requests are permitted. "
@@ -153,6 +155,29 @@ def _budget_env(paths: HarnessPaths, budgets: HarnessBudgets) -> dict[str, str]:
         "PHASE2D_TRACKING_DECISION_REQUEST_INDEX_PATH": str(paths.request_index_path),
         "PHASE2D_TRACKING_DECISION_RESULT_INDEX_PATH": str(paths.result_index_path),
     }
+
+
+def _resolve_live_observation_model(live_observation_model: str | None = None) -> str | None:
+    raw_candidate = live_observation_model
+    if not isinstance(raw_candidate, str) or not raw_candidate.strip():
+        raw_candidate = os.getenv(OBSERVATION_HARNESS_EXPERIMENTAL_MODEL_ENV, "")
+
+    if not isinstance(raw_candidate, str):
+        return None
+
+    candidate = raw_candidate.strip()
+    if not candidate:
+        return None
+
+    normalized = candidate.lower().replace("_", "-")
+    if normalized in {
+        EXPERIMENTAL_OBSERVATION_GEMINI_FLASH_LITE_MODEL,
+        "gemini-flash-lite",
+        "gemini-35-flash-lite",
+    }:
+        return EXPERIMENTAL_OBSERVATION_GEMINI_FLASH_LITE_MODEL
+
+    raise ValueError("unsupported_live_observation_model")
 
 
 def _read_budget_state(path: Path) -> dict[str, Any]:
@@ -655,6 +680,7 @@ def run_single_investigation(
     run_dir: Path | None = None,
     preflight_only: bool = True,
     concise_prompts: bool = False,
+    live_observation_model: str | None = None,
     budgets: HarnessBudgets = HarnessBudgets(),
 ) -> dict[str, Any]:
     started_at = time.time()
@@ -698,6 +724,28 @@ def run_single_investigation(
     paths = _build_paths(run_dir=selected_run_dir)
     fixture = _load_fixture(fixture_path)
     budget_env = _budget_env(paths, budgets)
+    try:
+        selected_live_observation_model = _resolve_live_observation_model(live_observation_model)
+    except ValueError as error:
+        return {
+            "mode": "preflight" if preflight_only else "live_provider",
+            "live_mode_enabled": not preflight_only,
+            "prompt_mode": "concise_harness" if concise_prompts else "baseline",
+            "fixture_path": str(fixture_path),
+            "run_dir": str(selected_run_dir),
+            "status": "error",
+            "error": f"{type(error).__name__}:{error}",
+            "outcome": "failed_runtime_error",
+            "provider_configuration": {
+                "observation_model": live_observation_model,
+                "experimental_model_env": OBSERVATION_HARNESS_EXPERIMENTAL_MODEL_ENV,
+            },
+            "limitations": {
+                "supported_experimental_observation_models": [
+                    EXPERIMENTAL_OBSERVATION_GEMINI_FLASH_LITE_MODEL,
+                ]
+            },
+        }
 
     original_environ = dict(os.environ)
     os.environ.update(budget_env)
@@ -724,6 +772,10 @@ def run_single_investigation(
             "tracking_identity_mutation": "disabled",
             "mcp_tool_scope": ["get_track_evidence_history"],
             "ipc_scope": "harness_run_dir_only",
+        },
+        "provider_configuration": {
+            "observation_model": selected_live_observation_model,
+            "experimental_model_env": OBSERVATION_HARNESS_EXPERIMENTAL_MODEL_ENV,
         },
     }
 
@@ -849,10 +901,15 @@ def run_single_investigation(
                     retry_limit=0,
                     system_prompt=system_prompt,
                 )
+            live_call_kwargs: dict[str, Any] = {
+                "retry_limit": 0,
+                "system_prompt": system_prompt,
+            }
+            if isinstance(selected_live_observation_model, str) and selected_live_observation_model:
+                live_call_kwargs["model"] = selected_live_observation_model
             return agent_observation.call_observation_agent_with_retry(
                 payload,
-                retry_limit=0,
-                system_prompt=system_prompt,
+                **live_call_kwargs,
             )
 
         pass1_events_before = len(_read_budget_events(paths.budget_log_path))
@@ -1404,12 +1461,40 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fixture", default=str(DEFAULT_FIXTURE_PATH), help="Path to single investigation fixture JSON")
     parser.add_argument("--run-dir", default="", help="Optional explicit output run directory")
     parser.add_argument("--live", action="store_true", help="Enable real Observation provider calls")
+    parser.add_argument(
+        "--approve-live-provider",
+        action="store_true",
+        help="Required for --live because it may perform paid provider calls",
+    )
+    parser.add_argument(
+        "--observation-model",
+        default="",
+        help=(
+            "Optional isolated experimental Observation model override. "
+            "Currently supported: gemini-3.5-flash-lite"
+        ),
+    )
     parser.add_argument("--concise-prompts", action="store_true", help="Use harness-only concise prompt variants")
     return parser.parse_args(argv)
 
 
 def main_cli(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    if bool(args.live) and not bool(args.approve_live_provider):
+        print(
+            json.dumps(
+                {
+                    "status": "error",
+                    "mode": "live_provider",
+                    "error": "PermissionError:live_provider_mode_requires_approve_live_provider",
+                    "outcome": "failed_runtime_error",
+                },
+                indent=2,
+            ),
+            flush=True,
+        )
+        return 1
+
     fixture_path = Path(args.fixture).expanduser().resolve()
     run_dir = Path(args.run_dir).expanduser().resolve() if args.run_dir else None
     report = run_single_investigation(
@@ -1417,6 +1502,7 @@ def main_cli(argv: list[str] | None = None) -> int:
         run_dir=run_dir,
         preflight_only=not bool(args.live),
         concise_prompts=bool(args.concise_prompts),
+        live_observation_model=(args.observation_model.strip() if isinstance(args.observation_model, str) else None),
     )
     print(json.dumps(report, indent=2), flush=True)
     return 0 if report.get("status") == "ok" else 1

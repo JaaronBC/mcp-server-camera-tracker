@@ -87,6 +87,7 @@ class TestTrackingLoopVideoInput(unittest.TestCase):
         self.assertTrue(np.array_equal(state.latest_annotated_frame, annotated_frame))
         self.assertIsNone(state.input_error)
         self.assertEqual(state.camera_status, "stopped")
+        self.assertIn("rejected", state.tracking_scheduler_accounting)
 
     def test_raw_frame_does_not_overwrite_existing_annotated_frame_during_inference(self) -> None:
         existing_annotated = np.full((24, 32, 3), 101, dtype=np.uint8)

@@ -41,6 +41,7 @@ class RuntimeServices:
         *,
         server_path: Path,
         python_executable: str,
+        server_env: dict[str, str] | None = None,
         stdio_client_fn: Callable[..., Any],
         client_session_cls: type[ClientSession],
         startup_runner: Callable[[ClientSession, RuntimeConfig], Awaitable[None]],
@@ -55,7 +56,7 @@ class RuntimeServices:
         self._server_params = StdioServerParameters(
             command=python_executable,
             args=[str(server_path)],
-            env=dict(os.environ),
+            env=dict(server_env) if isinstance(server_env, dict) else dict(os.environ),
             cwd=str(server_path.parent),
         )
         self._stdio_client_fn = stdio_client_fn
@@ -114,6 +115,7 @@ async def initialize_services(
     *,
     server_path: Path,
     python_executable: str,
+    server_env: dict[str, str] | None = None,
     stdio_client_fn: Callable[..., Any],
     client_session_cls: type[ClientSession],
     startup_runner: Callable[[ClientSession, RuntimeConfig], Awaitable[None]],
@@ -123,6 +125,7 @@ async def initialize_services(
         logger,
         server_path=server_path,
         python_executable=python_executable,
+        server_env=server_env,
         stdio_client_fn=stdio_client_fn,
         client_session_cls=client_session_cls,
         startup_runner=startup_runner,

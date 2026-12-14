@@ -343,15 +343,35 @@ def commit_live_tracking_frame_state(
             if isinstance(display_identity_by_track, dict)
             else {}
         )
+        trail_stale_since_by_track = getattr(state, "track_trail_stale_since_by_track", None)
+        if not isinstance(trail_stale_since_by_track, dict):
+            trail_stale_since_by_track = {}
+            setattr(state, "track_trail_stale_since_by_track", trail_stale_since_by_track)
+        trail_grace_seconds = max(
+            0.0,
+            float(getattr(state, "tracking_missing_track_grace_seconds", 0.0) or 0.0),
+        )
         active_track_ids = set(tracks.keys())
         stale_track_ids = [
             track_id for track_id in state.track_trails.keys() if track_id not in active_track_ids
         ]
         for track_id in stale_track_ids:
-            state.track_trails.pop(track_id, None)
+            if trail_grace_seconds <= 0.0:
+                state.track_trails.pop(track_id, None)
+                trail_stale_since_by_track.pop(track_id, None)
+                continue
+
+            stale_since = trail_stale_since_by_track.get(track_id)
+            if not isinstance(stale_since, (int, float)):
+                trail_stale_since_by_track[track_id] = float(now)
+                continue
+            if (float(now) - float(stale_since)) >= trail_grace_seconds:
+                state.track_trails.pop(track_id, None)
+                trail_stale_since_by_track.pop(track_id, None)
         if tracking_agent_observation is not None:
             state.latest_tracking_agent_observation = tracking_agent_observation.to_dict()
         for track_key, snapshot in tracks.items():
+            trail_stale_since_by_track.pop(track_key, None)
             if track_key not in state.track_trails or not isinstance(state.track_trails[track_key], deque):
                 state.track_trails[track_key] = deque(maxlen=trail_length)
             state.track_trails[track_key].append(

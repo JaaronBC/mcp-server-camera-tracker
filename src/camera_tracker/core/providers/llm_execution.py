@@ -51,7 +51,10 @@ async def execute_provider_chat_completion(
     classify_error_code = classify_error_code_fn or llm_call.classify_llm_error
 
     try:
-        reservation = provider_call_budget.reserve_or_raise(provider_budget_role)
+        reservation = provider_call_budget.reserve_or_raise(
+            provider_budget_role,
+            model=model,
+        )
     except provider_call_budget.ProviderCallBudgetExceeded:
         return ProviderExecutionFailure(
             kind="budget_exhausted",
@@ -329,6 +332,7 @@ async def invoke_json_chat_completion(
     telemetry_role: str,
     telemetry_stage: str,
     create_client_fn: Callable[[], Any],
+    response_format: dict[str, Any] | None = None,
     extra_request_kwargs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     provider_result = await execute_provider_chat_completion(
@@ -343,7 +347,7 @@ async def invoke_json_chat_completion(
         telemetry_stage=telemetry_stage,
         correlation_id=None,
         max_output_tokens=max_output_tokens,
-        response_format=None,
+        response_format=(dict(response_format) if isinstance(response_format, dict) else None),
         create_client_fn=create_client_fn,
         extra_request_kwargs=extra_request_kwargs,
     )

@@ -36,6 +36,16 @@ class TestOrchestrationReasoning(unittest.TestCase):
         self.assertFalse(result["available"])
         self.assertEqual(result["error"], "radar_state_unavailable")
 
+    def test_reasoning_returns_unavailable_when_radar_state_json_is_partial(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            radar_path = Path(temp_dir) / "latest_radar_state.json"
+            radar_path.write_text("{", encoding="utf-8")
+            with patch("camera_tracker.agents.reasoning.tools._shared.RADAR_STATE_PATH", radar_path):
+                result = orchestration_reasoning.simulate_reasoning_assessment("track-1")
+
+        self.assertFalse(result["available"])
+        self.assertEqual(result["error"], "radar_state_unavailable")
+
     def test_reasoning_returns_unavailable_when_radar_state_stale(self) -> None:
         # Performs test reasoning returns unavailable when radar state stale logic.
         payload = {

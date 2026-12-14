@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import json
 import tempfile
 import time
@@ -615,13 +616,26 @@ class TestPredictionAvailabilityStatus(unittest.TestCase):
             running=True,
             camera_status="running",
             detector_status="running",
-            mapping_mode="relative_image_plane",
+            mapping_mode="unsupported_mode",
             calibration_status="loaded",
             estimate_diagnostics=None,
             prediction_evidence_by_identity={},
         )
 
         self.assertIn("unsupported coordinate mode", line)
+
+    def test_prediction_status_calibrated_requires_loaded_calibration(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="calibrated_ground_plane",
+            calibration_status="unavailable",
+            estimate_diagnostics=None,
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("calibration unavailable", line)
 
     def test_prediction_status_no_generated_estimate(self) -> None:
         line, _ = rendering._resolve_prediction_overlay_status(
@@ -638,7 +652,43 @@ class TestPredictionAvailabilityStatus(unittest.TestCase):
             prediction_evidence_by_identity={},
         )
 
-        self.assertIn("no estimate generated", line)
+        self.assertIn("awaiting occlusion evidence", line)
+
+    def test_prediction_status_idle_no_occlusion_trigger(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="calibrated_ground_plane",
+            calibration_status="loaded",
+            estimate_diagnostics={
+                "current_valid_count": 0,
+                "expired_count": 0,
+                "rejected_or_invalid_count": 0,
+                "rejected_reason_counts": {"estimation_not_warranted": 3},
+            },
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("no occlusion trigger", line)
+
+    def test_prediction_status_idle_awaiting_occlusion_evidence(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="calibrated_ground_plane",
+            calibration_status="loaded",
+            estimate_diagnostics={
+                "current_valid_count": 0,
+                "expired_count": 0,
+                "rejected_or_invalid_count": 0,
+                "rejected_reason_counts": {"insufficient_or_invalid_history_or_horizon": 2},
+            },
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("awaiting occlusion evidence", line)
 
     def test_prediction_status_rejected_estimate(self) -> None:
         line, _ = rendering._resolve_prediction_overlay_status(
@@ -657,6 +707,23 @@ class TestPredictionAvailabilityStatus(unittest.TestCase):
 
         self.assertIn("estimate rejected", line)
 
+    def test_prediction_status_uses_valid_count_when_promoted_map_empty(self) -> None:
+        line, _ = rendering._resolve_prediction_overlay_status(
+            running=True,
+            camera_status="running",
+            detector_status="running",
+            mapping_mode="relative_image_plane",
+            calibration_status="loaded",
+            estimate_diagnostics={
+                "current_valid_count": 3,
+                "expired_count": 0,
+                "rejected_or_invalid_count": 0,
+            },
+            prediction_evidence_by_identity={},
+        )
+
+        self.assertIn("3 overlay candidate", line)
+
     def test_prediction_status_expired_estimate(self) -> None:
         line, _ = rendering._resolve_prediction_overlay_status(
             running=True,
@@ -674,6 +741,154 @@ class TestPredictionAvailabilityStatus(unittest.TestCase):
 
         self.assertIn("estimate expired", line)
 
+
+class TestPredictionRadarOverlays(unittest.TestCase):
+    def test_collect_prediction_overlays_supports_relative_mode(self) -> None:
+        now = time.time()
+        tracks = {
+            "track-1": RadarTrackSnapshot(
+                track_id="track-1",
+                timestamp=now,
+                pixel_position=None,
+                ground_position=GroundPosition(x=1.0, z=2.0),
+                ground_coordinate_unit="relative_units",
+                position_kind="relative_ground_estimate",
+                quality_flags=[],
+                confidence=None,
+                relative_depth=None,
+            )
+        }
+
+        overlays = rendering._collect_prediction_radar_overlays(
+            tracks=tracks,
+            trails={},
+            prediction_evidence_by_identity={
+                "id-1": {
+                    "expires_at": now + 1.0,
+                    "predicted_for_timestamp": now,
+                    "source_estimated_at": now - 0.1,
+                    "source_yolo_track_id": "track-1",
+                    "coordinate_system": "relative_image_plane",
+                    "coordinate_unit": "relative_units",
+                    "estimated_ground_position": {"x": 1.5, "z": 2.5},
+                    "uncertainty": ["temporary_occlusion"],
+                }
+            },
+            now=now,
+            mapping_mode="relative_image_plane",
+            calibration_status="unavailable",
+        )
+
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual(overlays[0]["source_track_id"], "track-1")
+
+
+    def test_collect_prediction_overlays_relative_mode_falls_back_to_confirmed_point(self) -> None:
+        now = time.time()
+        tracks = {
+            "track-1": RadarTrackSnapshot(
+                track_id="track-1",
+                timestamp=now,
+                pixel_position=None,
+                ground_position=GroundPosition(x=1.0, z=2.0),
+                ground_coordinate_unit="relative_units",
+                position_kind="relative_ground_estimate",
+                quality_flags=[],
+                confidence=None,
+                relative_depth=None,
+            )
+        }
+
+        overlays = rendering._collect_prediction_radar_overlays(
+            tracks=tracks,
+            trails={},
+            prediction_evidence_by_identity={
+                "track:1": {
+                    "expires_at": now + 1.0,
+                    "predicted_for_timestamp": now,
+                    "source_estimated_at": now - 0.1,
+                    "source_yolo_track_id": "track-1",
+                    "coordinate_system": "relative_image_plane",
+                    "coordinate_unit": None,
+                    "estimated_ground_position": None,
+                    "uncertainty": ["not_visible"],
+                }
+            },
+            now=now,
+            mapping_mode="relative_image_plane",
+            calibration_status="unavailable",
+        )
+
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual(overlays[0]["source_track_id"], "track-1")
+        self.assertEqual(overlays[0]["confirmed_point"], overlays[0]["estimated_point"])
+
+    def test_collect_prediction_overlays_uses_estimated_point_when_track_missing(self) -> None:
+        now = time.time()
+
+        overlays = rendering._collect_prediction_radar_overlays(
+            tracks={},
+            trails={},
+            prediction_evidence_by_identity={
+                "id-1": {
+                    "expires_at": now + 1.0,
+                    "predicted_for_timestamp": now,
+                    "source_estimated_at": now - 0.1,
+                    "source_yolo_track_id": "track-missing",
+                    "coordinate_system": "relative_image_plane",
+                    "coordinate_unit": "relative_units",
+                    "estimated_ground_position": {"x": 1.5, "z": 2.5},
+                    "uncertainty": ["temporary_occlusion"],
+                }
+            },
+            now=now,
+            mapping_mode="relative_image_plane",
+            calibration_status="unavailable",
+        )
+
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual(overlays[0]["source_track_id"], "track-missing")
+        self.assertEqual(overlays[0]["estimated_point"], (1.5, 2.5))
+        self.assertEqual(overlays[0]["confirmed_point"], (1.5, 2.5))
+
+    def test_collect_prediction_overlays_extrapolates_from_trail_in_relative_mode(self) -> None:
+        now = time.time()
+
+        overlays = rendering._collect_prediction_radar_overlays(
+            tracks={},
+            trails={
+                "track-1": deque(
+                    [
+                        (1.0, 2.0),
+                        (1.4, 2.6),
+                    ],
+                    maxlen=8,
+                )
+            },
+            prediction_evidence_by_identity={
+                "id-1": {
+                    "expires_at": now + 1.0,
+                    "predicted_for_timestamp": now,
+                    "source_estimated_at": now - 0.1,
+                    "source_yolo_track_id": "track-1",
+                    "coordinate_system": "relative_image_plane",
+                    "coordinate_unit": "relative_units",
+                    "estimated_ground_position": None,
+                    "uncertainty": ["temporary_occlusion"],
+                }
+            },
+            now=now,
+            mapping_mode="relative_image_plane",
+            calibration_status="unavailable",
+        )
+
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual(overlays[0]["confirmed_point"], (1.4, 2.6))
+        estimated_point = overlays[0]["estimated_point"]
+        self.assertIsInstance(estimated_point, tuple)
+        assert isinstance(estimated_point, tuple)
+        self.assertAlmostEqual(estimated_point[0], 1.8, places=6)
+        self.assertAlmostEqual(estimated_point[1], 3.2, places=6)
 
 if __name__ == "__main__":
     unittest.main()

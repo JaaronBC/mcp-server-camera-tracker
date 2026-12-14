@@ -800,6 +800,85 @@ class TestTrackingFeedbackDecisionLogging(unittest.TestCase):
             self.assertIn('"reason":"feedback_poll_failed"', lines[0])
 
 
+class TestDeterministicDisappearanceTrigger(unittest.TestCase):
+    def test_build_disappearance_trigger_feedback_records_skips_expired_and_duplicates(self) -> None:
+        records = tracking_loop._build_disappearance_trigger_feedback_records(
+            accepted_feedback_records=[
+                {
+                    "track_id": "track-1",
+                    "evidence_message_id": "msg-1",
+                }
+            ],
+            lost_message_by_track={
+                "track-1": "msg-1",
+                "track-2": "msg-2",
+                "track-3": "msg-3",
+            },
+            lost_expires_by_track={
+                "track-1": 1005.0,
+                "track-2": 1005.0,
+                "track-3": 999.0,
+            },
+            now=1000.0,
+        )
+
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.get("track_id"), "track-2")
+        self.assertEqual(record.get("evidence_message_id"), "msg-2")
+        self.assertEqual(record.get("source"), "tracking_runtime_disappearance_trigger")
+
+    def test_generate_estimate_proposals_includes_disappearance_trigger_feedback(self) -> None:
+        class _FakeEstimateEngine:
+            def __init__(self) -> None:
+                self.called_with: dict | None = None
+
+            def generate(self, *, accepted_feedback_records: list[dict], current_tracks: dict, now_timestamp: float) -> dict:
+                self.called_with = {
+                    "accepted_feedback_records": accepted_feedback_records,
+                    "current_tracks": current_tracks,
+                    "now_timestamp": now_timestamp,
+                }
+                return {
+                    "accepted": [],
+                    "accepted_count": 0,
+                    "rejected": [],
+                    "rejected_count": 0,
+                    "generated_at": now_timestamp,
+                }
+
+        state = SharedDashboardState()
+        fake_engine = _FakeEstimateEngine()
+        state.tracking_estimate_engine = fake_engine
+        state.latest_tracking_observation_feedback = {
+            "accepted": [],
+        }
+        state.latest_tracking_lost_evidence_message_by_track = {
+            "track-7": "msg-7",
+        }
+        state.latest_tracking_lost_track_expires_at_by_track = {
+            "track-7": 1005.0,
+        }
+
+        tracking_loop._generate_tracking_estimate_proposals(
+            state=state,
+            now=1000.0,
+            tracks={},
+        )
+
+        self.assertIsNotNone(fake_engine.called_with)
+        payload = fake_engine.called_with
+        assert payload is not None
+        accepted_feedback_records = payload.get("accepted_feedback_records")
+        self.assertIsInstance(accepted_feedback_records, list)
+        self.assertEqual(len(accepted_feedback_records), 1)
+        synthesized = accepted_feedback_records[0]
+        self.assertEqual(synthesized.get("track_id"), "track-7")
+        self.assertEqual(synthesized.get("evidence_message_id"), "msg-7")
+        self.assertEqual(synthesized.get("source"), "tracking_runtime_disappearance_trigger")
+        self.assertIsInstance(state.latest_tracking_estimate_proposals, dict)
+
+
 class TestTrackingFeedbackPathResolution(unittest.TestCase):
     def _reload_dashboard_modules(self) -> tuple[object, object]:
         config_module = importlib.import_module("camera_tracker.dashboard.config")

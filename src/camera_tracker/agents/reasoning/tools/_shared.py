@@ -261,7 +261,10 @@ def _load_radar_state() -> dict[str, Any] | None:
     if not RADAR_STATE_PATH.is_file():
         return None
 
-    payload = json.loads(RADAR_STATE_PATH.read_text(encoding="utf-8"))
+    try:
+        payload = json.loads(RADAR_STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
     if not isinstance(payload, dict):
         return None
     return payload

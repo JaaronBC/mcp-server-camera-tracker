@@ -84,6 +84,16 @@ def load_validated_envelope_by_message_id(
 
     try:
         payload = json.loads(envelope_path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ObservationEvidenceConsumptionError(
+            "envelope_unreadable",
+            "Envelope record could not be read from disk",
+            details={
+                "message_id": normalized_message_id,
+                "envelope_path": str(envelope_path),
+                "error": str(error),
+            },
+        ) from error
     except json.JSONDecodeError as error:
         raise ObservationEvidenceConsumptionError(
             "envelope_record_invalid_json",

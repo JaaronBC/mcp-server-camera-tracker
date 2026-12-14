@@ -45,6 +45,8 @@ class ObjectSpec:
     velocity: Vec2
     occlusion_windows: tuple[tuple[int, int], ...]
     invalid_reasoning_frames: tuple[int, ...] = ()
+    resolution_frames: tuple[int, ...] = ()
+    prediction_horizon_frames: int = 18
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,18 @@ class DeterministicEstimate:
     source_frames: tuple[int, ...]
     uncertainty: tuple[str, ...]
     provenance: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class PredictionLifecycle:
+    object_id: str
+    started_at_frame: int
+    expires_at_frame: int
+    update_interval_frames: int
+    source_observation_frame: int
+    source_observation_position: Vec2
+    path_by_frame: dict[int, Vec2]
+    terminated_by_resolution_at_frame: int | None = None
 
 
 @dataclass(frozen=True)
@@ -207,6 +221,7 @@ class HybridSimulationEngine:
         llm_max_calls: int = DEFAULT_SIM_LLM_MAX_CALLS,
         llm_system_prompt: str = DEFAULT_SIM_LLM_SYSTEM_PROMPT,
         llm_invoke_fn: Callable[..., tuple[dict[str, Any] | None, dict[str, Any]]] | None = None,
+        prediction_update_interval_frames: int = 6,
     ) -> None:
         self.specs = list(specs)
         self.frame_count = max(1, int(frame_count))
@@ -219,11 +234,18 @@ class HybridSimulationEngine:
         self.llm_max_calls = max(1, int(llm_max_calls))
         self.llm_system_prompt = str(llm_system_prompt).strip() or DEFAULT_SIM_LLM_SYSTEM_PROMPT
         self.llm_invoke_fn = llm_invoke_fn or invoke_llm_reasoning_with_shared_provider
+        self.prediction_update_interval_frames = max(1, int(prediction_update_interval_frames))
         self.reasoning_agent = MockReasoningAgent()
         self.predictors: dict[str, DeterministicTrackPredictor] = {
             spec.object_id: DeterministicTrackPredictor() for spec in self.specs
         }
         self.last_observed_frame_by_object: dict[str, int | None] = {
+            spec.object_id: None for spec in self.specs
+        }
+        self.last_observed_position_by_object: dict[str, Vec2 | None] = {
+            spec.object_id: None for spec in self.specs
+        }
+        self.active_prediction_lifecycle_by_object: dict[str, PredictionLifecycle | None] = {
             spec.object_id: None for spec in self.specs
         }
         self.current_frame = 0
@@ -400,6 +422,120 @@ class HybridSimulationEngine:
             confidence=confidence_value,
         )
 
+    def _build_prediction_path(
+        self,
+        *,
+        lifecycle_start_frame: int,
+        source_observation_frame: int,
+        source_observation_position: Vec2,
+        velocity: Vec2,
+        horizon_frames: int,
+    ) -> dict[int, Vec2]:
+        path: dict[int, Vec2] = {}
+        horizon = max(1, int(horizon_frames))
+        for offset in range(0, horizon + 1):
+            frame = int(lifecycle_start_frame + offset)
+            delta_from_source = int(frame - source_observation_frame)
+            path[frame] = Vec2(
+                x=float(source_observation_position.x + (velocity.x * delta_from_source)),
+                y=float(source_observation_position.y + (velocity.y * delta_from_source)),
+            )
+        return path
+
+    def _start_prediction_lifecycle_if_needed(
+        self,
+        *,
+        spec: ObjectSpec,
+        frame_index: int,
+    ) -> None:
+        existing = self.active_prediction_lifecycle_by_object.get(spec.object_id)
+        if existing is not None:
+            return
+
+        last_observed_frame = self.last_observed_frame_by_object.get(spec.object_id)
+        last_observed_position = self.last_observed_position_by_object.get(spec.object_id)
+        if not isinstance(last_observed_frame, int) or not isinstance(last_observed_position, Vec2):
+            return
+
+        horizon = min(max(1, int(spec.prediction_horizon_frames)), int(self.max_estimate_age_frames))
+        path = self._build_prediction_path(
+            lifecycle_start_frame=frame_index,
+            source_observation_frame=last_observed_frame,
+            source_observation_position=last_observed_position,
+            velocity=spec.velocity,
+            horizon_frames=horizon,
+        )
+        self.active_prediction_lifecycle_by_object[spec.object_id] = PredictionLifecycle(
+            object_id=spec.object_id,
+            started_at_frame=frame_index,
+            expires_at_frame=frame_index + horizon,
+            update_interval_frames=self.prediction_update_interval_frames,
+            source_observation_frame=last_observed_frame,
+            source_observation_position=last_observed_position,
+            path_by_frame=path,
+            terminated_by_resolution_at_frame=None,
+        )
+
+    def _terminate_prediction_lifecycle(self, *, object_id: str, resolution_frame: int | None = None) -> None:
+        active = self.active_prediction_lifecycle_by_object.get(object_id)
+        if active is None:
+            return
+        if isinstance(resolution_frame, int):
+            self.active_prediction_lifecycle_by_object[object_id] = PredictionLifecycle(
+                object_id=active.object_id,
+                started_at_frame=active.started_at_frame,
+                expires_at_frame=active.expires_at_frame,
+                update_interval_frames=active.update_interval_frames,
+                source_observation_frame=active.source_observation_frame,
+                source_observation_position=active.source_observation_position,
+                path_by_frame=dict(active.path_by_frame),
+                terminated_by_resolution_at_frame=resolution_frame,
+            )
+        self.active_prediction_lifecycle_by_object[object_id] = None
+
+    def _estimate_from_active_lifecycle(
+        self,
+        *,
+        spec: ObjectSpec,
+        frame_index: int,
+    ) -> DeterministicEstimate | None:
+        active = self.active_prediction_lifecycle_by_object.get(spec.object_id)
+        if active is None:
+            return None
+
+        if frame_index in set(spec.resolution_frames):
+            self._terminate_prediction_lifecycle(object_id=spec.object_id, resolution_frame=frame_index)
+            return None
+
+        if frame_index > int(active.expires_at_frame):
+            self._terminate_prediction_lifecycle(object_id=spec.object_id)
+            return None
+
+        elapsed = max(0, int(frame_index - active.started_at_frame))
+        slot = int(elapsed // active.update_interval_frames)
+        update_frame = int(active.started_at_frame + (slot * active.update_interval_frames))
+        if update_frame > active.expires_at_frame:
+            update_frame = int(active.expires_at_frame)
+
+        marker_position = active.path_by_frame.get(update_frame)
+        if not isinstance(marker_position, Vec2):
+            return None
+
+        return DeterministicEstimate(
+            position=marker_position,
+            predicted_for_frame=frame_index,
+            source_frames=(active.source_observation_frame, update_frame),
+            uncertainty=("temporary_occlusion", "deterministic_predicted_path"),
+            provenance={
+                "method": "predefined_motion_path_projection",
+                "source": "deterministic_predictor",
+                "prediction_lifecycle_started_at_frame": active.started_at_frame,
+                "prediction_lifecycle_expires_at_frame": active.expires_at_frame,
+                "prediction_update_interval_frames": active.update_interval_frames,
+                "marker_updated_at_frame": update_frame,
+            },
+        )
+
     def _build_step_state(self, *, spec: ObjectSpec, frame_index: int) -> ObjectStepState:
         predictor = self.predictors[spec.object_id]
         true_position = self._true_position(spec, frame_index)
@@ -419,8 +555,19 @@ class HybridSimulationEngine:
             )
             predictor.ingest_observation(observation)
             self.last_observed_frame_by_object[spec.object_id] = frame_index
+            self.last_observed_position_by_object[spec.object_id] = observed_position
+            self._terminate_prediction_lifecycle(object_id=spec.object_id)
 
-        estimate = predictor.predict(predicted_for_frame=frame_index)
+        if occluded:
+            self._start_prediction_lifecycle_if_needed(
+                spec=spec,
+                frame_index=frame_index,
+            )
+
+        estimate = self._estimate_from_active_lifecycle(
+            spec=spec,
+            frame_index=frame_index,
+        )
         last_observed_frame = self.last_observed_frame_by_object[spec.object_id]
         estimate_age = (
             int(frame_index - last_observed_frame)
@@ -438,17 +585,25 @@ class HybridSimulationEngine:
             uncertainty = ("sensor_noise_synthetic",)
         elif estimate is not None and estimate_age <= self.max_estimate_age_frames:
             representation_state = "estimated"
-            representation_reason = "temporary_observation_gap_with_valid_deterministic_estimate"
+            representation_reason = "temporary_observation_gap_with_active_prediction_lifecycle"
             provenance = {
                 "source": "deterministic_predictor",
                 "method": estimate.provenance.get("method"),
                 "source_frames": list(estimate.source_frames),
                 "predicted_for_frame": estimate.predicted_for_frame,
+                "marker_updated_at_frame": estimate.provenance.get("marker_updated_at_frame"),
+                "prediction_update_interval_frames": estimate.provenance.get("prediction_update_interval_frames"),
             }
             uncertainty = tuple(estimate.uncertainty)
         else:
             representation_state = "unknown"
-            representation_reason = "insufficient_valid_information"
+            active_lifecycle = self.active_prediction_lifecycle_by_object.get(spec.object_id)
+            if frame_index in set(spec.resolution_frames):
+                representation_reason = "prediction_lifecycle_terminated_by_resolution_event"
+            elif active_lifecycle is None and occluded:
+                representation_reason = "prediction_lifecycle_expired_or_unavailable"
+            else:
+                representation_reason = "insufficient_valid_information"
             provenance = {
                 "source": "none",
                 "last_observed_frame": last_observed_frame,

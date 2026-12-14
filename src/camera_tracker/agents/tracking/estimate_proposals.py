@@ -19,6 +19,7 @@ from camera_tracker.agents.observation.evidence_consumption import load_validate
 
 OCCLUSION_HINTS = ("occlusion", "occluded", "not_visible", "lost", "intermittent")
 IDENTITY_RISK_HINTS = ("identity", "id_switch", "track_swap", "misassociation")
+DISAPPEARANCE_TRIGGER_SOURCE = "tracking_runtime_disappearance_trigger"
 
 
 @dataclass(slots=True)
@@ -156,27 +157,36 @@ class TrackingEstimateProposalEngine:
                 visual_content_inspected=findings.visual_content_inspected,
             )
 
-            validation = self._coordinator.validate_tracking_estimate_proposal(
-                proposal,
-                evidence_by_message_id={evidence_record.message_id: evidence_record.envelope},
-                verification_by_observation_id={verification_envelope.observation_id: verification_envelope},
-                now_timestamp=float(now_timestamp),
-                max_verification_age_seconds=self._max_verification_age_seconds,
-            )
-            if not validation.valid:
-                rejected.append(
-                    {
-                        "feedback_id": feedback.feedback_id,
-                        "reason": "coordinator_rejected",
-                        "errors": list(validation.errors),
-                    }
+            if self._is_disappearance_trigger_feedback(feedback):
+                validation_payload: dict[str, Any] = {
+                    "valid": True,
+                    "errors": [],
+                    "warnings": [],
+                    "skipped_reason": "deterministic_local_disappearance_trigger",
+                }
+            else:
+                validation = self._coordinator.validate_tracking_estimate_proposal(
+                    proposal,
+                    evidence_by_message_id={evidence_record.message_id: evidence_record.envelope},
+                    verification_by_observation_id={verification_envelope.observation_id: verification_envelope},
+                    now_timestamp=float(now_timestamp),
+                    max_verification_age_seconds=self._max_verification_age_seconds,
                 )
-                continue
+                if not validation.valid:
+                    rejected.append(
+                        {
+                            "feedback_id": feedback.feedback_id,
+                            "reason": "coordinator_rejected",
+                            "errors": list(validation.errors),
+                        }
+                    )
+                    continue
+                validation_payload = validation.to_dict()
 
             accepted.append(
                 {
                     "proposal": proposal.to_dict(),
-                    "validation": validation.to_dict(),
+                    "validation": validation_payload,
                 }
             )
 
@@ -334,6 +344,8 @@ class TrackingEstimateProposalEngine:
         estimated_ground_position: GroundPoint | None = None
         coordinate_system = "relative_image_plane"
         ground_mode = "none"
+        estimation_method = "constant_velocity_extrapolation"
+        prediction_type = "constant_velocity_extrapolation"
         estimated_at = float(now_timestamp)
         horizon = float(self._prediction_horizon_seconds)
         predicted_for = estimated_at + horizon
@@ -343,7 +355,14 @@ class TrackingEstimateProposalEngine:
             predicted_for_timestamp=predicted_for,
         )
         if pixel_prediction is None:
-            return None
+            if self._is_disappearance_trigger_feedback(feedback):
+                pixel_prediction = self._hold_last_pixel(pixel_points)
+                if pixel_prediction is None:
+                    return None
+                estimation_method = "last_observation_hold"
+                prediction_type = "last_observation_hold"
+            else:
+                return None
 
         estimated_pixel_center = PixelPosition(
             x=pixel_prediction[0],
@@ -362,6 +381,16 @@ class TrackingEstimateProposalEngine:
             )
             coordinate_system = "calibrated_ground_plane"
             ground_mode = "calibrated_metric"
+        elif estimation_method == "last_observation_hold":
+            held_ground = self._hold_last_ground(ground_points)
+            if held_ground is not None:
+                estimated_ground_position = GroundPoint(
+                    x=held_ground[0],
+                    z=held_ground[1],
+                    unit=held_ground[2],
+                )
+                coordinate_system = "calibrated_ground_plane"
+                ground_mode = "calibrated_metric"
 
         expires_at = predicted_for + float(self._proposal_ttl_seconds)
 
@@ -387,14 +416,35 @@ class TrackingEstimateProposalEngine:
             expires_at=expires_at,
             uncertainty=deduped_uncertainty,
             provenance={
-                "prediction_type": "constant_velocity_extrapolation",
+                "prediction_type": prediction_type,
                 "source": "tracking_estimate_stage_c",
                 "is_prediction": "true",
             },
             estimated_pixel_center=estimated_pixel_center,
             estimated_ground_position=estimated_ground_position,
-            estimation_method="constant_velocity_extrapolation",
+            estimation_method=estimation_method,
         )
+
+    def _is_disappearance_trigger_feedback(self, feedback: TrackingObservationFeedbackRecord) -> bool:
+        return str(getattr(feedback, "source", "")).strip() == DISAPPEARANCE_TRIGGER_SOURCE
+
+    def _hold_last_pixel(self, points: list[tuple[float, float, float]]) -> tuple[float, float] | None:
+        ordered = self._sorted_unique_points(points)
+        if not ordered:
+            return None
+        _, x, y = ordered[-1]
+        if not math.isfinite(x) or not math.isfinite(y):
+            return None
+        return x, y
+
+    def _hold_last_ground(self, points: list[tuple[float, float, float, str]]) -> tuple[float, float, str] | None:
+        if not points:
+            return None
+        latest = points[-1]
+        x, z, unit = latest[1], latest[2], latest[3]
+        if not (math.isfinite(x) and math.isfinite(z) and isinstance(unit, str) and unit):
+            return None
+        return x, z, unit
 
     def _extrapolate_pixel(
         self,

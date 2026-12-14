@@ -47,6 +47,15 @@ TRACKING_DECISION_TOOL_ALLOWLIST = {
     "get_identity_snapshot",
     "get_track_evidence_history",
 }
+AUTHORITATIVE_LLM_MODEL = "gemini-3.5-flash-lite"
+AUTHORITATIVE_TRACKING_MODEL_ENV = "TRACKING_AGENT_MODEL"
+AUTHORITATIVE_OBSERVATION_MODEL_ENV = "OBSERVATION_AGENT_MODEL"
+AUTHORITATIVE_REASONING_MODEL_ENV = "REASONING_AGENT_MODEL"
+AUTHORITATIVE_OBSERVATION_VISUAL_MODEL_ENV = "OBSERVATION_AGENT_VISUAL_MODEL"
+AUTHORITATIVE_OBSERVATION_VISUAL_LEGACY_MODEL_ENV = "OBSERVATION_VISUAL_AGENT_MODEL"
+AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV = "TRACKING_DETECTION_MODEL_PATH"
+AUTHORITATIVE_TRACKING_DETECTION_MODEL_DEFAULT_PATH = PROJECT_ROOT / "models" / "detection" / "droneModel.pt"
+AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV = "PARTNER_IDENTIFICATION_ENABLED"
 
 
 def _env_flag_enabled(name: str, default: bool = False) -> bool:
@@ -175,6 +184,88 @@ def _resolve_tracking_decision_request_enabled(default: bool = True) -> tuple[bo
     if legacy is not None:
         return _env_flag_enabled("OBSERVATION_TOOL_REQUESTS_ENABLED", default), "observation_tool_requests_enabled", explicit, legacy
     return default, "default", explicit, legacy
+
+
+def _resolve_authoritative_server_environment() -> tuple[dict[str, str], dict[str, Any]]:
+    resolved_env = dict(os.environ)
+    diagnostics: dict[str, Any] = {
+        "timestamp": time.time(),
+        "authoritative_model": AUTHORITATIVE_LLM_MODEL,
+        "models": {},
+    }
+
+    def _resolve_model_env(key: str) -> str:
+        raw = resolved_env.get(key)
+        if isinstance(raw, str) and raw.strip():
+            value = raw.strip()
+            diagnostics["models"][key] = {"value": value, "source": "environment"}
+            return value
+
+        resolved_env[key] = AUTHORITATIVE_LLM_MODEL
+        diagnostics["models"][key] = {
+            "value": AUTHORITATIVE_LLM_MODEL,
+            "source": "authoritative_default",
+        }
+        return AUTHORITATIVE_LLM_MODEL
+
+    _resolve_model_env(AUTHORITATIVE_TRACKING_MODEL_ENV)
+    _resolve_model_env(AUTHORITATIVE_OBSERVATION_MODEL_ENV)
+    _resolve_model_env(AUTHORITATIVE_REASONING_MODEL_ENV)
+
+    preferred_visual = _resolve_model_env(AUTHORITATIVE_OBSERVATION_VISUAL_MODEL_ENV)
+    legacy_visual_raw = resolved_env.get(AUTHORITATIVE_OBSERVATION_VISUAL_LEGACY_MODEL_ENV)
+    legacy_visual = legacy_visual_raw.strip() if isinstance(legacy_visual_raw, str) and legacy_visual_raw.strip() else None
+    if legacy_visual is None or legacy_visual != preferred_visual:
+        resolved_env[AUTHORITATIVE_OBSERVATION_VISUAL_LEGACY_MODEL_ENV] = preferred_visual
+        diagnostics["models"][AUTHORITATIVE_OBSERVATION_VISUAL_LEGACY_MODEL_ENV] = {
+            "value": preferred_visual,
+            "source": "normalized_to_preferred_visual_model",
+        }
+    else:
+        diagnostics["models"][AUTHORITATIVE_OBSERVATION_VISUAL_LEGACY_MODEL_ENV] = {
+            "value": legacy_visual,
+            "source": "environment",
+        }
+
+    detection_model_raw = resolved_env.get(AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV)
+    if isinstance(detection_model_raw, str) and detection_model_raw.strip():
+        detection_model = str(Path(detection_model_raw.strip()).expanduser())
+        resolved_env[AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV] = detection_model
+        diagnostics["models"][AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV] = {
+            "value": detection_model,
+            "source": "environment",
+        }
+    else:
+        detection_model_default = str(AUTHORITATIVE_TRACKING_DETECTION_MODEL_DEFAULT_PATH.resolve())
+        if AUTHORITATIVE_TRACKING_DETECTION_MODEL_DEFAULT_PATH.is_file():
+            resolved_env[AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV] = detection_model_default
+            diagnostics["models"][AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV] = {
+                "value": detection_model_default,
+                "source": "authoritative_default",
+            }
+        else:
+            diagnostics["models"][AUTHORITATIVE_TRACKING_DETECTION_MODEL_ENV] = {
+                "value": detection_model_default,
+                "source": "authoritative_default_missing_artifact",
+            }
+
+        partner_identification_raw = resolved_env.get(AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV)
+        if isinstance(partner_identification_raw, str) and partner_identification_raw.strip():
+            normalized = partner_identification_raw.strip().lower()
+            enabled = normalized in {"1", "true", "yes", "on"}
+            resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = "1" if enabled else "0"
+            diagnostics["models"][AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = {
+                "value": resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV],
+                "source": "environment",
+            }
+        else:
+            resolved_env[AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = "1"
+            diagnostics["models"][AUTHORITATIVE_PARTNER_IDENTIFICATION_ENABLED_ENV] = {
+                "value": "1",
+                "source": "authoritative_default",
+            }
+
+    return resolved_env, diagnostics
 
 
 def _normalize_tracking_decision_startup_configuration() -> dict[str, Any]:
@@ -986,9 +1077,15 @@ async def run_system_with_config(config: runtime_app.RuntimeConfig) -> None:
     """Connect MCP runtime, wire agents/coordinator, run, and ensure cleanup."""
     logger = runtime_app.configure_logging(config)
     startup_diagnostics = _normalize_tracking_decision_startup_configuration()
+    server_env, model_diagnostics = _resolve_authoritative_server_environment()
     print(
         "[phase2d_tracking_decision_startup] "
         f"{json.dumps(startup_diagnostics, sort_keys=True)}",
+        flush=True,
+    )
+    print(
+        "[runtime_model_defaults] "
+        f"{json.dumps(model_diagnostics, sort_keys=True)}",
         flush=True,
     )
 
@@ -997,6 +1094,7 @@ async def run_system_with_config(config: runtime_app.RuntimeConfig) -> None:
         logger,
         server_path=SERVER_PATH,
         python_executable=sys.executable,
+        server_env=server_env,
         stdio_client_fn=stdio_client,
         client_session_cls=ClientSession,
         startup_runner=initialize_runtime_services,

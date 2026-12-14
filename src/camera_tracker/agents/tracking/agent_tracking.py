@@ -644,7 +644,7 @@ def _tracking_compact_decision_mode_enabled() -> bool:
 def _tracking_decision_required() -> bool:
     raw_value = os.getenv("TRACKING_AGENT_REQUIRE_DECISION")
     if not isinstance(raw_value, str):
-        return True
+        return _tracking_compact_decision_mode_enabled()
     return raw_value.strip().lower() in {"1", "true", "yes", "on"}
 
 

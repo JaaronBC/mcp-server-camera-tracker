@@ -128,7 +128,7 @@ async def monitor_movement(
     depth_coverage_summary_enabled: bool,
     depth_coverage_summary_every_cycles: int,
     depth_coverage_sample_limit: int,
-    run_tracking_cycle_fn: Callable[[ClientSession, list[Any]], Awaitable[None]],
+    run_tracking_cycle_fn: Callable[[ClientSession, list[Any]], Awaitable[dict[str, Any] | None]],
     run_agent_ops_pipeline_fn: Callable[..., Awaitable[dict[str, Any]]],
     emit: Callable[[str], None],
     verification_manager: VerificationQueueManager | None = None,
@@ -270,13 +270,20 @@ async def monitor_movement(
                                 )
                 agent_ops_cycle_task = None
 
+            tracking_cycle_payload: dict[str, Any] | None = None
             try:
-                await run_tracking_cycle_fn(session, address)
+                tracking_cycle_payload = await run_tracking_cycle_fn(session, address)
             except Exception as error:
                 emit(
                     "Movement analysis tool call failed "
                     f"({type(error).__name__}): {error}"
                 )
+
+            if isinstance(tracking_cycle_payload, dict):
+                cycle_status = tracking_cycle_payload.get("status")
+                if cycle_status == "dashboard_stopped":
+                    emit("Stopping movement analysis loop: dashboard has stopped.")
+                    break
 
             now = loop.time()
             if verification_manager is not None and verification_request_source_fn is not None:

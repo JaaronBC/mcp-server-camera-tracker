@@ -417,7 +417,7 @@ def get_track_evidence_history(
         }
 
     try:
-        envelope_paths = [path for path in envelopes_dir.glob("*.json") if path.is_file()]
+        candidate_paths = list(envelopes_dir.glob("*.json"))
     except OSError:
         return {
             "available": False,
@@ -430,14 +430,23 @@ def get_track_evidence_history(
             "mutation_authorization_reason": "read_only_track_evidence_history_tool",
         }
 
-    envelope_paths.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    envelope_paths_with_mtime: list[tuple[float, Path]] = []
+    for path in candidate_paths:
+        try:
+            if not path.is_file():
+                continue
+            envelope_paths_with_mtime.append((float(path.stat().st_mtime), path))
+        except OSError:
+            continue
+
+    envelope_paths_with_mtime.sort(key=lambda item: item[0], reverse=True)
 
     resolver = TrackingEvidenceResolver(EVIDENCE_ROOT_DIR)
     scanned_records = 0
     skipped_invalid_records = 0
     entries: list[dict[str, Any]] = []
 
-    for path in envelope_paths:
+    for _, path in envelope_paths_with_mtime:
         if scanned_records >= selected_max_scan_records:
             break
         scanned_records += 1

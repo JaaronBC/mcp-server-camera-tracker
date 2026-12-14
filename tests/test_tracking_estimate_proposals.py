@@ -81,6 +81,7 @@ def _feedback_record(
     *,
     track_id: str,
     message_id: str,
+    source: str = "reasoning_cycle",
     visibility_status: str = "occluded",
     identity_consistency: str = "consistent",
     verification_status: str = "supported",
@@ -99,7 +100,7 @@ def _feedback_record(
         "verification_observation_id": f"verify-{message_id}",
         "verification_message_id": message_id,
         "verification_timestamp": verification_timestamp,
-        "source": "reasoning_cycle",
+        "source": source,
         "current_applicability": "current",
         "historical_observation": False,
         "stale_for_current_decisions": False,
@@ -528,7 +529,7 @@ class TestTrackingEstimateProposals(unittest.TestCase):
                 [
                     {
                         "request_id": "req-14",
-                        "source": "reasoning_cycle",
+                        "source": source,
                         "track_id": "track-14",
                         "evidence_message_id": "msg-14",
                         "status": "completed",
@@ -866,6 +867,61 @@ class TestTrackingEstimateProposals(unittest.TestCase):
                     for item in over_boundary["rejected"]
                 )
             )
+
+    def test_disappearance_trigger_accepts_single_point_with_hold_method(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            envelope = _envelope(
+                message_id="msg-disappear-hold",
+                track_id="track-disappear-hold",
+                timestamp=1000.0,
+                pixel_center=PixelPosition(x=321.0, y=123.0),
+                ground_point=None,
+                position_kind="relative_ground_estimate",
+                history=[
+                    _history_record(
+                        observation_id="obs-disappear-hold",
+                        track_id="track-disappear-hold",
+                        timestamp=1000.0,
+                        pixel_x=321.0,
+                        pixel_y=123.0,
+                    ),
+                ],
+            )
+            _write_envelope_record(root, envelope)
+
+            engine = TrackingEstimateProposalEngine(
+                coordinator=AgentCoordinator(),
+                evidence_root_dir=root,
+                prediction_horizon_seconds=0.5,
+                max_effective_horizon_seconds=2.0,
+                max_verification_age_seconds=30.0,
+                max_evidence_age_seconds=30.0,
+            )
+
+            result = engine.generate(
+                accepted_feedback_records=[
+                    _feedback_record(
+                        track_id="track-disappear-hold",
+                        message_id="msg-disappear-hold",
+                        source="tracking_runtime_disappearance_trigger",
+                        visibility_status="not_visible",
+                        uncertainty=["not_visible"],
+                        verification_timestamp=1000.0,
+                    )
+                ],
+                current_tracks={"track-disappear-hold": object()},
+                now_timestamp=1001.0,
+            )
+
+            self.assertEqual(result["accepted_count"], 1)
+            proposal = result["accepted"][0]["proposal"]
+            validation = result["accepted"][0]["validation"]
+            self.assertEqual(proposal["estimation_method"], "last_observation_hold")
+            self.assertEqual(proposal["provenance"]["prediction_type"], "last_observation_hold")
+            self.assertAlmostEqual(float(proposal["estimated_pixel_center"]["x"]), 321.0, places=6)
+            self.assertAlmostEqual(float(proposal["estimated_pixel_center"]["y"]), 123.0, places=6)
+            self.assertEqual(validation.get("skipped_reason"), "deterministic_local_disappearance_trigger")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import unittest
 
 from scripts.hybrid_prediction_reasoning_simulation import (
@@ -221,6 +222,139 @@ class TestHybridPredictionReasoningSimulation(unittest.TestCase):
         self.assertEqual(runtime["llm_call_attempted_count"], 1)
         self.assertEqual(runtime["llm_call_failed_count"], 1)
         self.assertEqual(runtime["llm_fallback_count"], 1)
+
+    def test_estimated_marker_updates_every_six_frames(self) -> None:
+        spec = ObjectSpec(
+            object_id="obj-cadence",
+            initial_position=Vec2(0.0, 0.0),
+            velocity=Vec2(1.0, 0.0),
+            occlusion_windows=((2, 20),),
+            invalid_reasoning_frames=(),
+            prediction_horizon_frames=20,
+        )
+        engine = HybridSimulationEngine(
+            specs=[spec],
+            frame_count=22,
+            max_estimate_age_frames=20,
+            observation_noise_amplitude=0.0,
+            prediction_update_interval_frames=6,
+        )
+
+        estimated_positions_by_frame: dict[int, float] = {}
+        while True:
+            step = engine.step()
+            if step is None:
+                break
+            state = step[0]
+            if state.representation_state == "estimated" and state.estimate is not None:
+                estimated_positions_by_frame[state.frame_index] = state.estimate.position.x
+
+        self.assertAlmostEqual(estimated_positions_by_frame[2], 2.0, places=5)
+        self.assertAlmostEqual(estimated_positions_by_frame[7], 2.0, places=5)
+        self.assertAlmostEqual(estimated_positions_by_frame[8], 8.0, places=5)
+        self.assertAlmostEqual(estimated_positions_by_frame[13], 8.0, places=5)
+        self.assertAlmostEqual(estimated_positions_by_frame[14], 14.0, places=5)
+
+    def test_prediction_expiration_removes_estimated_marker(self) -> None:
+        spec = ObjectSpec(
+            object_id="obj-expire",
+            initial_position=Vec2(0.0, 0.0),
+            velocity=Vec2(1.0, 0.0),
+            occlusion_windows=((2, 18),),
+            invalid_reasoning_frames=(),
+            prediction_horizon_frames=6,
+        )
+        engine = HybridSimulationEngine(
+            specs=[spec],
+            frame_count=19,
+            max_estimate_age_frames=20,
+            observation_noise_amplitude=0.0,
+            prediction_update_interval_frames=6,
+        )
+
+        states_by_frame = {}
+        while True:
+            step = engine.step()
+            if step is None:
+                break
+            states_by_frame[step[0].frame_index] = step[0]
+
+        self.assertEqual(states_by_frame[8].representation_state, "estimated")
+        self.assertEqual(states_by_frame[9].representation_state, "unknown")
+        self.assertIsNone(states_by_frame[9].estimate)
+        self.assertIn("expired", states_by_frame[9].representation_reason)
+
+    def test_resolution_event_terminates_estimation_lifecycle(self) -> None:
+        spec = ObjectSpec(
+            object_id="obj-resolve",
+            initial_position=Vec2(0.0, 0.0),
+            velocity=Vec2(1.0, 0.0),
+            occlusion_windows=((2, 10),),
+            invalid_reasoning_frames=(),
+            resolution_frames=(5,),
+            prediction_horizon_frames=20,
+        )
+        engine = HybridSimulationEngine(
+            specs=[spec],
+            frame_count=12,
+            max_estimate_age_frames=20,
+            observation_noise_amplitude=0.0,
+            prediction_update_interval_frames=6,
+        )
+
+        states_by_frame = {}
+        while True:
+            step = engine.step()
+            if step is None:
+                break
+            states_by_frame[step[0].frame_index] = step[0]
+
+        self.assertEqual(states_by_frame[4].representation_state, "estimated")
+        self.assertEqual(states_by_frame[5].representation_state, "unknown")
+        self.assertIsNone(states_by_frame[5].estimate)
+        self.assertIn("resolution", states_by_frame[5].representation_reason)
+
+    def test_delayed_or_invalid_llm_responses_do_not_corrupt_deterministic_state(self) -> None:
+        spec = ObjectSpec(
+            object_id="obj-latency",
+            initial_position=Vec2(0.0, 0.0),
+            velocity=Vec2(1.0, 0.0),
+            occlusion_windows=((2, 8),),
+            invalid_reasoning_frames=(),
+            prediction_horizon_frames=12,
+        )
+
+        call_counter = {"count": 0}
+
+        def delayed_invalid_llm(**_kwargs):
+            call_counter["count"] += 1
+            if call_counter["count"] % 2 == 0:
+                time.sleep(0.01)
+            return {"state": "observed", "confidence": "bad", "explanation": ""}, {"status": "ok"}
+
+        engine = HybridSimulationEngine(
+            specs=[spec],
+            frame_count=10,
+            max_estimate_age_frames=12,
+            observation_noise_amplitude=0.0,
+            reasoning_mode="llm",
+            allow_paid_provider_requests=True,
+            llm_invoke_fn=delayed_invalid_llm,
+            prediction_update_interval_frames=6,
+        )
+
+        states: list[str] = []
+        while True:
+            step = engine.step()
+            if step is None:
+                break
+            states.append(step[0].representation_state)
+
+        self.assertEqual(states[0], "observed")
+        self.assertEqual(states[1], "observed")
+        self.assertEqual(states[2], "estimated")
+        self.assertEqual(states[8], "estimated")
+        self.assertEqual(states[9], "observed")
 
 
 if __name__ == "__main__":

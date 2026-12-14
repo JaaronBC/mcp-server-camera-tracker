@@ -4,11 +4,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from camera_tracker.agents.observation.evidence_consumption import (
     ObservationEvidenceConsumptionError,
     ObservationEvidenceRequest,
     consume_tracking_evidence_by_message_id,
+    load_validated_envelope_by_message_id,
 )
 
 
@@ -155,6 +157,28 @@ class TestObservationEvidenceConsumption(unittest.TestCase):
             self.assertEqual(len(package.bounded_history), 1)
             self.assertEqual(package.bounded_history[0].observation_id, "obs-b")
             self.assertIn("ground_position", package.measurement_provenance)
+
+    def test_load_validated_envelope_handles_unreadable_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            evidence_root, _, _ = self._build_valid_store(Path(temp_dir), message_id="msg-unreadable")
+            envelope_path = evidence_root / "envelopes" / "msg-unreadable.json"
+            original_read_text = Path.read_text
+
+            def _mock_read_text(path_obj: Path, *args, **kwargs):
+                if path_obj.resolve() == envelope_path.resolve():
+                    raise OSError("simulated transient read failure")
+                return original_read_text(path_obj, *args, **kwargs)
+
+            with (
+                patch.object(Path, "read_text", autospec=True, side_effect=_mock_read_text),
+                self.assertRaises(ObservationEvidenceConsumptionError) as context,
+            ):
+                load_validated_envelope_by_message_id(
+                    "msg-unreadable",
+                    evidence_root_dir=evidence_root,
+                )
+
+            self.assertEqual(context.exception.code, "envelope_unreadable")
 
     def test_missing_envelope_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

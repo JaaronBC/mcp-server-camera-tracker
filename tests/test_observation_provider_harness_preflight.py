@@ -230,6 +230,83 @@ class ObservationProviderHarnessPreflightTests(unittest.TestCase):
             self.assertEqual(report.get("mode"), "live_provider")
             self.assertGreaterEqual(captured_calls, 1)
 
+    def test_live_mode_gemini_flash_lite_override_is_passed_to_observation_call(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
+            run_dir = Path(temp_dir) / "gemini-run"
+            captured_kwargs: list[dict] = []
+
+            def _fake_call(user_payload: dict, **kwargs: dict):
+                captured_kwargs.append(dict(kwargs))
+                return (
+                    {
+                        "summary": "gemini compatibility response",
+                        "measured_facts": [],
+                        "interpretations": [],
+                        "hypotheses": [],
+                        "supporting_observation_ids": ["obs-100"],
+                        "conflicting_evidence": [],
+                        "uncertainties": [],
+                        "needs_more_observations": False,
+                        "decision": {
+                            "action": "assess_now",
+                            "reason": "enough_evidence",
+                            "uncertainty": [],
+                            "tool_requests": [],
+                        },
+                    },
+                    {
+                        "status": "ok",
+                        "model": "gemini-3.5-flash-lite",
+                        "latency_ms": 0.1,
+                        "error": None,
+                        "error_code": None,
+                        "attempts": 1,
+                        "retry_count": 0,
+                    },
+                )
+
+            with patch(
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry",
+                side_effect=_fake_call,
+            ):
+                report = run_single_investigation(
+                    fixture_path=self.fixture_path,
+                    run_dir=run_dir,
+                    preflight_only=False,
+                    live_observation_model="gemini-3.5-flash-lite",
+                )
+
+            self.assertEqual(report.get("status"), "ok")
+            self.assertEqual(report.get("mode"), "live_provider")
+            self.assertGreaterEqual(len(captured_kwargs), 1)
+            self.assertEqual(captured_kwargs[0].get("model"), "gemini-3.5-flash-lite")
+            provider_config = report.get("provider_configuration", {})
+            self.assertEqual(provider_config.get("observation_model"), "gemini-3.5-flash-lite")
+
+    def test_live_mode_invalid_experimental_model_fails_before_provider_call(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
+            run_dir = Path(temp_dir) / "invalid-model-run"
+            with patch(
+                "scripts.observation_autonomy_provider_harness.agent_observation.call_observation_agent_with_retry"
+            ) as call_mock:
+                report = run_single_investigation(
+                    fixture_path=self.fixture_path,
+                    run_dir=run_dir,
+                    preflight_only=False,
+                    live_observation_model="gemini-2.0-pro",
+                )
+
+            self.assertEqual(report.get("status"), "error")
+            self.assertIn("unsupported_live_observation_model", str(report.get("error")))
+            call_mock.assert_not_called()
+
+    def test_cli_live_mode_requires_explicit_approval_flag(self) -> None:
+        with patch("scripts.observation_autonomy_provider_harness.run_single_investigation") as run_mock:
+            exit_code = harness.main_cli(["--live"])
+
+        self.assertEqual(exit_code, 1)
+        run_mock.assert_not_called()
+
     def test_explicit_request_decision_demonstrates_tool_request_autonomy(self) -> None:
         with tempfile.TemporaryDirectory(prefix="obs-provider-harness-") as temp_dir:
             run_dir = Path(temp_dir) / "run"

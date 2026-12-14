@@ -207,6 +207,34 @@ class TestMainCliArgs(unittest.TestCase):
         self.assertEqual(normalized_request_env, "0")
         self.assertEqual(normalized_observation_env, "0")
 
+    def test_resolve_authoritative_server_environment_sets_tracking_detection_model_default(self) -> None:
+        if not main.AUTHORITATIVE_TRACKING_DETECTION_MODEL_DEFAULT_PATH.is_file():
+            self.skipTest("default drone detection model artifact missing")
+        default_model_path = str(main.AUTHORITATIVE_TRACKING_DETECTION_MODEL_DEFAULT_PATH.resolve())
+        with patch.dict("main.os.environ", {}, clear=False):
+            server_env, diagnostics = main._resolve_authoritative_server_environment()
+
+        self.assertEqual(
+            server_env.get("TRACKING_DETECTION_MODEL_PATH"),
+            default_model_path,
+        )
+        model_diagnostics = diagnostics.get("models", {})
+        self.assertEqual(
+            model_diagnostics.get("TRACKING_DETECTION_MODEL_PATH", {}).get("source"),
+            "authoritative_default",
+        )
+
+    def test_resolve_authoritative_server_environment_enables_partner_identification_by_default(self) -> None:
+        with patch.dict("main.os.environ", {}, clear=False):
+            server_env, diagnostics = main._resolve_authoritative_server_environment()
+
+        self.assertEqual(server_env.get("PARTNER_IDENTIFICATION_ENABLED"), "1")
+        model_diagnostics = diagnostics.get("models", {})
+        self.assertEqual(
+            model_diagnostics.get("PARTNER_IDENTIFICATION_ENABLED", {}).get("source"),
+            "authoritative_default",
+        )
+
 
 class TestShutdownLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_run_system_with_config_attempts_services_stop_when_operator_stop_fails(self) -> None:
